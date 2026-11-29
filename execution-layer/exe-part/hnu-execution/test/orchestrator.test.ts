@@ -1,9 +1,10 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { mkdtemp } from "node:fs/promises"
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Files } from "../src/files.ts"
+import { Http } from "../src/http.ts"
 import { MessageTools } from "../src/message-tools.ts"
 import { Orchestrator } from "../src/orchestrator.ts"
 import { newTicketId, routerSessionId, workerSessionId } from "../src/ids.ts"
@@ -46,6 +47,54 @@ test("notify 新建工单：接管、建单、启动 Worker（session 节点 + p
   assert.equal(JSON.parse(workerDelivery.text).input.kind, "package")
   assert.equal(JSON.parse(workerDelivery.text).note_id, `n-${ticketId}-${pkg}`)
   assert.equal(workerDelivery.mode, "queue")
+})
+
+test("同一宿主新建和恢复 Router、Worker 时都注入刚保存的完整记忆", async () => {
+  const original = "memory-original", related = "memory-related", tid = newTicketId(original)
+  const prompts: Record<string, string> = {}
+  const ask: Turn = async ({ spec, tool }) => {
+    prompts.originalRouter = spec.prompt
+    await tool("recordNotification", {
+      notification_id: "clarify-memory", code: "ROUTE_REVIEW", content: "要新建工单吗？",
+      occurred_at: "2026-11-17T20:30:00+08:00", package_ref: { id: original },
+    })
+  }
+  const { dot, o } = await setup({
+    [routerSessionId(original)]: [ask, async turn => {
+      prompts.resumedRouter = turn.spec.prompt
+      await createTurn(tid)(turn)
+    }],
+    [routerSessionId(related)]: [async ({ spec }) => {
+      prompts.newRouter = spec.prompt
+      return { text: JSON.stringify({ ticket_id: tid, package_ref: { id: related } }) }
+    }],
+    [workerSessionId(tid)]: [async ({ spec }) => { prompts.newWorker = spec.prompt },
+      async ({ spec }) => { prompts.resumedWorker = spec.prompt }],
+  })
+  const legacy = "旧偏好"
+  await writeFile(join(dot, "MEMORY.md"), legacy)
+  assert.equal((await o.notify({ id: original })).code, "OK")
+  await o.waitForPackageWork()
+
+  const memoryDir = join(dot, "memory")
+  await mkdir(join(memoryDir, "abilities"), { recursive: true })
+  await writeFile(join(memoryDir, "abilities", "slides.md"), "# 幻灯片规则\n")
+  const markdown = `\n[幻灯片](abilities/slides.md)\n\n${"请保留标题。\n".repeat(1000)}\n末段要求。  \n`
+  assert.ok(Buffer.byteLength(markdown) > 15 * 1024)
+  const http = new Http(o)
+  assert.deepEqual(await http.saveMemory({ expected_markdown: legacy, markdown }), { status: 200, body: { code: "OK", markdown } })
+
+  assert.equal((await o.handleNotification("clarify-memory", "新建")).code, "OK")
+  assert.equal((await o.notify({ id: related })).code, "OK")
+  await o.waitForPackageWork()
+
+  assert.ok(prompts.originalRouter.endsWith(legacy))
+  for (const turn of ["resumedRouter", "newWorker", "newRouter", "resumedWorker"]) {
+    const prompt = prompts[turn]
+    assert.ok(prompt.includes(memoryDir), `${turn} 的相对链接基于记忆目录`)
+    assert.ok(prompt.endsWith(markdown), `${turn} 保留记忆全文`)
+    assert.ok(!prompt.includes(legacy), `${turn} 采用正式文件`)
+  }
 })
 
 test("notify 去重：同包第二次返回 REPLAYED，不再启动 Router", async () => {
@@ -117,13 +166,13 @@ test("原操作号含分隔符时，Worker 收到合法 Note ID，并在投递�
   assert.equal(retry.note_id, first.note_id)
 })
 
-test("用户 stop：写 stop 节点、取消 Worker、工单隐藏", async () => {
+test("用户 stop：顶层记忆无法读取时仍取消 Worker 并隐藏工单", async () => {
   const pkg = "pkg-017", tid = newTicketId(pkg)
-  const { o, loop } = await setup({ [routerSessionId(pkg)]: [createTurn(tid)], [workerSessionId(tid)]: [async () => {}, async () => {}] })
+  const { dot, o, loop } = await setup({ [routerSessionId(pkg)]: [createTurn(tid)], [workerSessionId(tid)]: [async () => {}, async () => {}] })
   await o.notify({ id: pkg })
   await o.waitForPackageWork()
-  loop.sessions.add(workerSessionId(tid))
-  await o.action({ operation: "stop", operation_id: "u-021", ticket_id: tid })
+  await mkdir(join(dot, "memory", "MEMORY.md"), { recursive: true })
+  assert.equal((await o.action({ operation: "stop", operation_id: "u-021", ticket_id: tid })).code, "ACCEPTED")
   const t = (await o.getTicket(tid))!
   assert.equal(t.description.visible, 0)
   assert.equal(t.nodes.at(-1)!.kind, "stop")

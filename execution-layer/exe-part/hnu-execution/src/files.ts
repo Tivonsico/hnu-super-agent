@@ -2,7 +2,7 @@
 // 写入一律先写同目录临时文件并同步，再 rename 发布并同步父目录。
 import { promises as fs } from "node:fs"
 import { randomUUID } from "node:crypto"
-import { dirname, join } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { workerSessionId } from "./ids.ts"
 import type { CommitAck, MergeTicketsArgs } from "./io.ts"
@@ -18,6 +18,8 @@ export type CommittedNote = { note_id: string; ticket_id: string; node_id: strin
 const noteCommits = "memory/notes"
 
 export type Saved = { state: "fresh" | "replay"; saved: unknown } | { state: "conflict" }
+type UserMemory = { markdown: string; path: string }
+type SavedUserMemory = { code: "OK" | "REPLAYED"; markdown: string } | StoreError<"CONFLICT">
 type AppendTicketNodeArgs = { ticket_id: string; node: Node; workspace?: string }
 type WriteError = StoreError<"INVALID_INPUT" | "REF_NOT_FOUND" | "CONFLICT" | "STORE_UNAVAILABLE">
 
@@ -57,6 +59,30 @@ export class Files {
   artifactPath = (id: string): string => join(this.superdot, "artifacts", id)
   notePath = (id: string): string => join(this.superdot, "memory", "notes", `${id}.json`)
   sessionPath = (id: string): string => join(this.superdot, "sessions", `${encodeURIComponent(id)}.jsonl`)
+
+  private userMemoryPath = (): string => resolve(this.superdot, "memory", "MEMORY.md")
+
+  private async findUserMemory(): Promise<UserMemory | undefined> {
+    for (const path of [this.userMemoryPath(), resolve(this.superdot, "MEMORY.md")]) {
+      const data = await read(path)
+      if (data !== undefined) return { markdown: data.toString("utf8"), path }
+    }
+  }
+
+  async readUserMemory(): Promise<UserMemory> {
+    return await this.findUserMemory() ?? { markdown: "", path: this.userMemoryPath() }
+  }
+
+  saveUserMemory(expectedMarkdown: string, markdown: string): Promise<SavedUserMemory> {
+    const path = this.userMemoryPath()
+    return this.serializeWrite(path, async () => {
+      const current = await this.findUserMemory()
+      if (current?.path === path && current.markdown === markdown) return { code: "REPLAYED", markdown }
+      if ((current?.markdown ?? "") !== expectedMarkdown) return { code: "CONFLICT" }
+      await publish(path, markdown)
+      return { code: "OK", markdown }
+    })
+  }
 
   async lines(id: string): Promise<[TicketHeader, ...Node[]] | undefined> {
     const data = await read(this.ticketPath(id))

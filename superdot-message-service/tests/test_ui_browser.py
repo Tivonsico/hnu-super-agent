@@ -571,6 +571,75 @@ class QrViewportBrowserTest(unittest.TestCase):
                 safe_close(context)
                 browser.close()
 
+    def test_workbench_preserves_the_memory_draft_when_saved_text_has_changed(self) -> None:
+        original = "# 用户记忆\r\n\r\n初版。\r\n"
+        newer = "# 用户记忆\n\n另一处保存的正文。\n"
+        draft = "# 用户记忆\n\n" + "这段正文应完整保留。\n" * 700 + "\n[能力文档](abilities/report.md)\n\n末段。\n"
+        self.assertGreater(len(draft.encode("utf-8")), 15 * 1024)
+        markdown = original
+        writes = []
+
+        def memory(route):
+            nonlocal markdown
+            if route.request.method == "GET":
+                route.fulfill(json={"code": "OK", "markdown": markdown, "exceptions": []})
+                return
+            write = route.request.post_data_json
+            writes.append(write)
+            if write["markdown"] == markdown:
+                route.fulfill(json={"code": "REPLAYED", "markdown": markdown})
+            elif write["expected_markdown"] != markdown:
+                route.fulfill(status=409, json={"code": "CONFLICT"})
+            else:
+                markdown = write["markdown"]
+                route.fulfill(json={"code": "OK", "markdown": markdown})
+
+        with sync_playwright() as runner:
+            browser = runner.chromium.launch(channel=BROWSER_CHANNEL, headless=True)
+            context = browser.new_context()
+            page = context.new_page()
+            try:
+                page.route("**/api/execution/status", lambda r: r.fulfill(json={"configured": True}))
+                page.route("**/api/tickets", lambda r: r.fulfill(json={"code": "OK", "items": []}))
+                page.route("**/api/memory", memory)
+                open_authed_page(context, page, self.base, TOKEN)
+                open_memory = page.get_by_role("button", name="用户记忆")
+                editor = page.get_by_role("dialog", name="用户记忆")
+                input_box = editor.get_by_label("Markdown 正文")
+                save = editor.get_by_role("button", name="保存")
+                open_memory.click(timeout=5000)
+                expect(input_box).to_have_value(original.replace("\r\n", "\n"))
+                save.click()
+                expect(editor).to_be_hidden()
+
+                open_memory.click()
+                expect(input_box).to_have_value(original.replace("\r\n", "\n"))
+                input_box.fill(draft)
+                markdown = newer
+                save.click()
+                expect(editor.get_by_role("alert")).to_contain_text("草稿已保留")
+                expect(input_box).to_have_value(draft)
+                expect(save).to_be_disabled()
+
+                editor.get_by_role("button", name="读取最新正文").click()
+                expect(editor.get_by_label("已保存正文")).to_have_value(newer)
+                expect(input_box).to_have_value(draft)
+                merged = draft + "\n另一处保存的正文。\n"
+                input_box.fill(merged)
+                save.click()
+                expect(editor).to_be_hidden()
+
+                open_memory.click()
+                expect(input_box).to_have_value(merged)
+                self.assertEqual(writes, [
+                    {"expected_markdown": original, "markdown": original},
+                    {"expected_markdown": original, "markdown": draft},
+                    {"expected_markdown": newer, "markdown": merged},
+                ])
+            finally:
+                safe_close(context)
+                browser.close()
+
     def test_workbench_toolbar_hides_and_merges_without_losing_the_source(self) -> None:
         store = self.server.store
         store.insert_message(msg_id="qq:origin", group_id="class", content="命中的完整原话", source="onebot")

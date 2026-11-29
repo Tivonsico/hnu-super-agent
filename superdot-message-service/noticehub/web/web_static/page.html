@@ -1830,6 +1830,7 @@ html[data-theme=dark] .journey-step[data-state=current]{background:var(--paper-s
         <div id="workbench">
           <header class="wb-heading"><h1 class="whale-title"><span class="wb-heading-label">工单工作台</span><img src="/whale/done.png" width="68" height="68" alt=""></h1><div class="wb-actions">
             <button id="wb-notifications" class="btn" type="button" aria-expanded="false" aria-controls="wb-notices" hidden>通知</button>
+            <button id="wb-memory" class="btn" type="button" aria-haspopup="dialog" hidden>用户记忆</button>
             <button id="wb-archive" class="btn" type="button">终止与忽略</button>
             <button id="wb-new" class="btn primary" type="button">＋ 添加消息</button>
           </div></header>
@@ -1847,8 +1848,24 @@ html[data-theme=dark] .journey-step[data-state=current]{background:var(--paper-s
               <div class="wb-actions"><button type="button" class="btn" data-close>取消</button><button type="submit" class="btn primary">保存</button></div>
             </form>
           </dialog>
+          <dialog id="wb-memory-dialog" class="wb-dialog wb-memory-dialog" aria-labelledby="wb-memory-title">
+            <form>
+              <h2 id="wb-memory-title">用户记忆</h2>
+              <div class="wb-fields">
+                <label>Markdown 正文<textarea id="wb-memory-draft" rows="12" spellcheck="false" disabled></textarea></label>
+                <label hidden>已保存正文<textarea id="wb-memory-latest" rows="8" readonly></textarea></label>
+              </div>
+              <p role="alert"></p>
+              <div class="wb-actions">
+                <button type="button" class="btn" data-reload hidden>读取最新正文</button>
+                <button type="button" class="btn" data-close>取消</button>
+                <button type="submit" class="btn primary" disabled>保存</button>
+              </div>
+            </form>
+          </dialog>
         </div>
         <script src="/js/workbench.js"></script>
+        <script src="/js/workbench-memory.js"></script>
         <details id="task-extras" class="surface secondary-disclosure"><summary>置顶日程与本周小结</summary>
           <div class="bento">
     <section id="pinned-panel" class="pinned-panel" aria-labelledby="pinned-title">
@@ -2861,12 +2878,15 @@ function api(path, options) {
           INVALID_INPUT: '请求内容不符合接口要求，请检查后重试。',
           REF_NOT_FOUND: '找不到引用的记录，请刷新后重试。',
           CONFLICT: '当前操作与已保存的记录冲突，请刷新后核对。',
+          MEMORY_TOO_LARGE: '记忆正文超过保存上限，请缩短正文后重试。',
           STORE_UNAVAILABLE: '暂时无法读写存储，请稍后重试。',
           EXECUTION_UNAVAILABLE: '执行端暂不可用，请检查连接后重试。'
         };
-        var day2Route = /^\/api\/(tickets|notifications|packages|raw|execution)(?:[/?]|$)/.test(path);
+        var day2Route = /^\/api\/(tickets|notifications|packages|raw|execution|memory)(?:[/?]|$)/.test(path);
         var detail = body && (body.error || (day2Route ? executionErrors[body.code] : ''));
-        throw new Error(friendlyError(detail || 'HTTP ' + response.status));
+        var requestError = new Error(friendlyError(detail || 'HTTP ' + response.status));
+        requestError.code = body && body.code;
+        throw requestError;
       }).catch(function (error) {
         if (error && error.message && error.message !== 'Unexpected end of JSON input') throw error;
         throw new Error(friendlyError('HTTP ' + response.status));
@@ -2888,7 +2908,9 @@ function api(path, options) {
       cancelError.requestCancelled = true;
       throw cancelError;
     }
-    throw new Error(friendlyError((error && error.message) || error));
+    var requestError = new Error(friendlyError((error && error.message) || error));
+    if (error && typeof error.code === 'string') requestError.code = error.code;
+    throw requestError;
   });
 }
 

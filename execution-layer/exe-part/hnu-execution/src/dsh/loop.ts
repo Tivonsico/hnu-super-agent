@@ -94,6 +94,21 @@ export class DshAgentLoop implements AgentLoop {
     const current = { spec }
     this.installed.set(agentCtx, current)
     agentCtx.systemPrompt.section({ name: "hnu-exec", order: 9999, interpolate: false, text: () => current.spec.prompt, ...(spec.role === "router" ? { complete: true } : {}) })
+    let proposedPrompt: string | undefined
+    let sentPrompt: string | undefined
+    agentCtx.on("agent/pre-step", async ({ agent }, next) => {
+      const prompt = current.spec.prompt
+      const decision = await next()
+      if (decision.kind !== "enter") return decision
+      proposedPrompt = prompt
+      // 让 DSH 用本轮完整提示替换历史中的旧提示，避免旧记忆留在模型请求中。
+      return sentPrompt !== prompt && agent.session.requestHeader()
+        ? { ...decision, startsRequestSeries: true }
+        : decision
+    })
+    agentCtx.on("agent/assistant-stream", ({ frame }) => {
+      if (frame.type === "start") sentPrompt = proposedPrompt
+    })
     for (const tool of spec.tools) this.registerTool(agentCtx, {
       ...tool,
       execute: args => {

@@ -16,6 +16,7 @@ GET_ROUTES: dict[str, tuple[str, bool]] = {
     "/api/desktop-pet/state": ("_route_get_desktop_pet_state", True),
     "/api/execution/status": ("_route_get_execution_status", False),
     "/api/tickets": ("_route_execution_proxy", False),
+    "/api/memory": ("_route_execution_proxy", False),
     "/api/notifications": ("_route_execution_proxy", False),
     '/': ('_route_get_', False),  # GET
     '/api/app/qr.png': ('_route_get_api_app_qr_png', False),  # GET
@@ -98,6 +99,7 @@ POST_ROUTES: dict[str, tuple[str, bool]] = {
     "/api/raw/download": ("_route_post_raw_download", False),
     "/api/dsh/session": ("_route_open_worker", False),
     "/api/tickets/actions": ("_route_execution_proxy", False),
+    "/api/memory": ("_route_execution_proxy", False),
     '/api/chaoxing/auto_cookie': ('_route_post_api_chaoxing_auto_cookie', False),  # POST
     '/api/chaoxing/cookie/validate': ('_route_post_api_chaoxing_cookie_validate', False),  # POST
     '/api/dingtalk/scan': ('_route_post_api_dingtalk_scan', False),  # POST

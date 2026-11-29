@@ -39,6 +39,20 @@ export class Http {
     return { status: 200, body: { code: "OK", items: (await this.o.listTickets()).map(ticket => ({ ticket })) } }
   }
 
+  // GET /api/memory
+  async memory(): Promise<Reply> {
+    const { markdown } = await this.o.readUserMemory()
+    return { status: 200, body: { code: "OK", markdown, exceptions: [] } }
+  }
+
+  // POST /api/memory
+  async saveMemory(body: unknown): Promise<Reply> {
+    const { expected_markdown, markdown } = (body ?? {}) as { expected_markdown?: unknown; markdown?: unknown }
+    if (typeof expected_markdown !== "string" || typeof markdown !== "string") return err({ code: "INVALID_INPUT" })
+    const result = await this.o.saveUserMemory(expected_markdown, markdown)
+    return isErr(result) ? err(result) : { status: 200, body: result }
+  }
+
   // GET /api/memory/notes/{note_id}
   async note(id: string): Promise<Reply> {
     const r = await this.o.readCommittedNote({ note_id: id })
@@ -66,6 +80,8 @@ export function route(http: Http, method: string, segments: string[], query: Rec
   if (method === "POST" && segments.length === 2 && at(0) === "tickets" && at(1) === "actions") return http.actions(body() as SteerRequest)
   if (method === "GET" && segments.length === 1 && at(0) === "tickets") return http.tickets()
   if (method === "GET" && segments.length === 2 && at(0) === "tickets") return http.ticket(at(1))
+  if (method === "GET" && segments.length === 1 && at(0) === "memory") return http.memory()
+  if (method === "POST" && segments.length === 1 && at(0) === "memory") return http.saveMemory(body())
   if (method === "GET" && segments.length === 3 && at(0) === "memory" && at(1) === "notes") return http.note(at(2))
   if (method === "GET" && segments.length === 1 && at(0) === "notifications") return http.notifications(query.state as "pending" | "handled" | undefined)
   if (method === "POST" && segments.length === 3 && at(0) === "notifications" && at(2) === "handle") return http.handle(at(1), body() as { answer?: string })

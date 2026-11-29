@@ -16,7 +16,6 @@ import { Files } from "../src/files.ts"
 import { MessageTools } from "../src/message-tools.ts"
 import { Orchestrator } from "../src/orchestrator.ts"
 import { DshAgentLoop } from "../src/dsh/loop.ts"
-import { loadPrompts } from "../src/prompts.ts"
 
 // 环境变量配置优先；已有联调配置文件继续可用。
 const raw = process.env.DEEPSEEK_API_KEY ? "" : readFileSync(new URL("../../../API_KEY.txt", import.meta.url), "utf8")
@@ -60,8 +59,7 @@ export async function makeOrchestrator(store) {
 
   const loop = new DshAgentLoop(ctx, { provider: "deepseek-official", model: MODEL })
   const files = new Files(superdot)
-  const prompts = await loadPrompts(superdot)
-  const o = new Orchestrator({ superdot, files, loop, store: new MessageTools(store), prompts })
+  const o = new Orchestrator({ superdot, files, loop, store: new MessageTools(store) })
   return { o, root, superdot, files, ctx, dispose: async () => { await ctx.fiber._unload() } }
 }
 

@@ -1,7 +1,8 @@
-"""同源工单、笔记和通知接口，按执行宿主契约转发。"""
+"""同源工单、记忆和通知接口，按执行宿主契约转发。"""
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import stat
@@ -9,8 +10,13 @@ from pathlib import Path
 from typing import BinaryIO
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
+from noticehub.execution.client import RESPONSE_LIMIT
+
 RECORD_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 OPERATIONS = {"supplement", "feedback", "stop", "resume", "recover", "merge", "confirm"}
+# 保存请求含旧正文与新正文。新正文须为后续读取的回执字段留出空间。
+MAX_MEMORY_BODY_BYTES = 2 * RESPONSE_LIMIT
+MAX_MEMORY_MARKDOWN_BYTES = RESPONSE_LIMIT - 1024
 
 
 def forward(execution, method: str, path: str, request_url: str, read_body) -> tuple[int, dict]:
@@ -31,7 +37,7 @@ def forward(execution, method: str, path: str, request_url: str, read_body) -> t
             return 400, {"code": "INVALID_INPUT"}
         path = prefix + record_id
     elif method == "POST":
-        if path != "/api/tickets/actions":
+        if path not in ("/api/tickets/actions", "/api/memory"):
             parts = path.split("/")
             if len(parts) != 5 or parts[-1] != "handle":
                 return 404, {"code": "REF_NOT_FOUND"}
@@ -40,7 +46,14 @@ def forward(execution, method: str, path: str, request_url: str, read_body) -> t
                 return 400, {"code": "INVALID_INPUT"}
             path = "/api/notifications/" + quote(notice_id, safe="") + "/handle"
         try:
-            payload = read_body()
+            if path == "/api/memory":
+                payload = read_body(max_bytes=MAX_MEMORY_BODY_BYTES)
+                markdown = payload.get("markdown")
+                if (isinstance(markdown, str)
+                        and len(json.dumps(markdown, ensure_ascii=False).encode("utf-8")) > MAX_MEMORY_MARKDOWN_BYTES):
+                    return 400, {"code": "MEMORY_TOO_LARGE"}
+            else:
+                payload = read_body()
         except ValueError:
             return 400, {"code": "INVALID_INPUT"}
         if path == "/api/tickets/actions":

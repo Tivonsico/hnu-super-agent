@@ -10,7 +10,7 @@ Day 2 的包级交接、原件读取和工单转发见 [三方联调](../guides/
 
 Web 路由以 [routes.py](../../../noticehub/web/routes.py) 为准。精确路径和前缀路径分别登记，每条包含处理方法和是否免鉴权。新增或移除接口时一起更新本页。
 
-## 消息包、工单与通知
+## 消息包、工单、记忆与通知
 
 这些接口沿用网页鉴权。POST 请求使用 `Content-Type: application/json`。浏览器发送 `Origin` 时，它必须与消息服务的访问地址一致。执行宿主读取消息服务时可以使用 `X-Token`。
 
@@ -25,10 +25,14 @@ Web 路由以 [routes.py](../../../noticehub/web/routes.py) 为准。精确路�
 | `GET` | `/api/tickets` | 无 | 执行端工单列表。 |
 | `GET` | `/api/tickets/{id}` | 执行端工单 ID | `{code:"OK",ticket}`。 |
 | `POST` | `/api/tickets/actions` | `operation`、`operation_id` 及操作字段 | 由执行端确认操作，保留其状态码和回执。 |
+| `GET` | `/api/memory` | 无 | `{code:"OK",markdown,exceptions}`。`markdown` 是顶层记忆全文，`exceptions` 当前为空列表。 |
+| `POST` | `/api/memory` | `{expected_markdown,markdown}`，分别是读取时的正文和要保存的全文 | 回 200 `{code:"OK",markdown}`，已保存相同正文的重试回 `REPLAYED`。旧正文与当前值冲突时回 409 `{code:"CONFLICT"}`，可重读后合并草稿。 |
 | `GET` | `/api/memory/notes/{id}` | 工单节点引用的 Note ID | `{code:"OK",note}`。`note` 含原正文和 `evidence_refs`。缺少正式 Note 或已提交的工单引用时回 404 `REF_NOT_FOUND`。 |
 | `GET` | `/api/notifications` | `state` 可选，取 `pending` 或 `handled` | 执行端通知列表。 |
 | `POST` | `/api/notifications/{id}/handle` | 通知 ID，JSON 对象 `{}` 或 `{answer}` | 执行端处理回执。 |
 | `GET` | `/api/artifacts/{ticket_id}/{filename}` | 执行端成果节点中登记的文件 | 附件字节。部署需配置 `NOTICEHUB_EXECUTION_DATA_ROOT`。 |
+
+记忆保存请求的 JSON 上限为 16 MiB，可同时提交旧正文和新正文。新正文的 JSON 字符串按 UTF-8 计算，上限为 8 MiB 减 1 KiB。正文超限时回 400 `MEMORY_TOO_LARGE`，已保存的正文可继续读取。
 
 读包和批读原件均返回带时区的 `sent_at`。匹配用户已确认渠道账号的发言返回 `sender_is_confirmed_user: true`。该字段缺失或为 `false` 时，调用方仍可读取原文，发言人的本人账号归属尚未确认。消息存储暂不可用时，两个接口均返回 503 `STORE_UNAVAILABLE`。
 

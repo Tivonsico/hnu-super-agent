@@ -2,23 +2,30 @@
 import { readFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { Files } from "./files.ts"
 import type { Prompts } from "./orchestrator.ts"
 
 const here = dirname(fileURLToPath(import.meta.url))
 const promptsDir = join(here, "..", "prompts")
 
-const read = async (path: string): Promise<string> => {
-  try { return (await readFile(path, "utf8")).trim() } catch { return "" }
+const readTemplate = async (role: keyof Prompts): Promise<string> =>
+  (await readFile(join(promptsDir, `${role}.md`), "utf8")).trim()
+
+function withMemory(template: string, { markdown, path }: { markdown: string; path: string }): string {
+  if (!markdown) return template
+  return `${template}\n\n## 用户记忆（MEMORY.md）\n用 \`read\` 读取相对链接时，以 \`${dirname(path)}\` 为基准。\n\n${markdown}`
 }
 
-// memoryPath 指向 superdot 下的 MEMORY.md（用户顶层记忆，可被用户与 Dreamer 编辑）。
+export async function loadRolePrompt(files: Files, role: keyof Prompts, template?: string): Promise<string> {
+  const [base, memory] = await Promise.all([template ?? readTemplate(role), files.readUserMemory()])
+  return withMemory(base, memory)
+}
+
 export async function loadPrompts(superdot: string): Promise<Prompts> {
   const [router, worker, memory] = await Promise.all([
-    read(join(promptsDir, "router.md")),
-    read(join(promptsDir, "worker.md")),
-    read(join(superdot, "MEMORY.md")),
+    readTemplate("router"),
+    readTemplate("worker"),
+    new Files(superdot).readUserMemory(),
   ])
-  const withMemory = (role: string): string =>
-    memory ? `${role}\n\n## 用户记忆（MEMORY.md）\n${memory}` : role
-  return { router: withMemory(router), worker: withMemory(worker) }
+  return { router: withMemory(router, memory), worker: withMemory(worker, memory) }
 }

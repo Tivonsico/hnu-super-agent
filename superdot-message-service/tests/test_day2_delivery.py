@@ -127,6 +127,7 @@ class Day2HttpTest(TestCase):
         self.replayed = threading.Event()
         self.tickets = {}
         self.notes = {}
+        self.memory_markdown = ""
         test = self
 
         class ExecutionFixture(BaseHTTPRequestHandler):
@@ -152,6 +153,12 @@ class Day2HttpTest(TestCase):
                         return
                     self.respond(200, {"code": "REPLAYED", "package_ref": ref})
                     test.replayed.set()
+                elif self.path == "/api/memory":
+                    if payload["expected_markdown"] != test.memory_markdown:
+                        self.respond(409, {"code": "CONFLICT"})
+                        return
+                    test.memory_markdown = payload["markdown"]
+                    self.respond(200, {"code": "OK", "markdown": test.memory_markdown})
                 else:
                     self.respond(202, {"code": "ACCEPTED", "operation_id": payload["operation_id"],
                                        "ticket_id": payload["ticket_id"]})
@@ -160,6 +167,8 @@ class Day2HttpTest(TestCase):
                 self.assert_authorized()
                 if self.path == "/api/notifications?state=pending":
                     self.respond(200, {"code": "OK", "items": [{"id": "notice-1"}]})
+                elif self.path == "/api/memory":
+                    self.respond(200, {"code": "OK", "markdown": test.memory_markdown, "exceptions": []})
                 elif self.path.startswith("/api/memory/notes/"):
                     note = test.notes.get(self.path.removeprefix("/api/memory/notes/"))
                     if note:
@@ -309,6 +318,37 @@ class Day2HttpTest(TestCase):
         self.assertEqual(self.request(path, authenticated=False)[0], 401)
         self.assertEqual(self.request("/api/memory/notes/missing"), (404, {"code": "REF_NOT_FOUND"}))
         self.assertEqual(self.request("/api/memory/notes/%2E%2E%2Fnotes"), (400, {"code": "INVALID_INPUT"}))
+
+    def test_workbench_passes_full_memory_and_conflicts_through_the_same_origin_proxy(self):
+        path = "/api/memory"
+        self.assertEqual(self.request(path, authenticated=False)[0], 401)
+        self.assertEqual(self.request(path), (200, {"code": "OK", "markdown": "", "exceptions": []}))
+
+        original = "\r\n" + "例" * 12_000 + "\r\n[能力](abilities/writing.md)\r\n"
+        updated = original + "记住末段。\n"
+        first = {"expected_markdown": "", "markdown": original}
+        second = {"expected_markdown": original, "markdown": updated}
+        self.assertEqual(self.request(path, first, authenticated=False)[0], 401)
+        self.assertEqual(self.request(path, first, extra_headers={"Origin": "https://example.test"})[0], 400)
+        self.assertEqual(self.request(path, first, extra_headers={"Origin": self.base_url}),
+                         (200, {"code": "OK", "markdown": original}))
+        self.assertEqual(self.request(path, second), (200, {"code": "OK", "markdown": updated}))
+        self.assertEqual(self.request(path, first), (409, {"code": "CONFLICT"}))
+        self.assertEqual(self.request(path), (200, {"code": "OK", "markdown": updated, "exceptions": []}))
+
+    def test_workbench_can_edit_large_memory_and_rejects_unreadable_drafts(self):
+        path = "/api/memory"
+        original = "a" * (5 * 1024 * 1024) + "\n原正文末段\n"
+        updated = original + "记住这条补充。\n"
+        self.assertEqual(self.request(path, {"expected_markdown": "", "markdown": original})[0], 200)
+        self.assertEqual(self.request(path, {"expected_markdown": original, "markdown": updated})[0], 200)
+
+        oversized = "\n" * (4 * 1024 * 1024)  # JSON 中每个换行占两个字节。
+        status, body = self.request(path, {"expected_markdown": updated, "markdown": oversized})
+        self.assertEqual((status, body.get("code")), (400, "MEMORY_TOO_LARGE"))
+        status, body = self.request(path)
+        self.assertEqual((status, body.get("code")), (200, "OK"))
+        self.assertTrue(body["markdown"] == updated, "拒绝超限草稿后，已保存正文应保持完整")
 
     def test_tokenless_loopback_rejects_an_unrecognized_host_header(self):
         self.web.server.token = ""

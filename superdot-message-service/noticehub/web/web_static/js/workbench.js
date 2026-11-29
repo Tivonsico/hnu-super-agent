@@ -9,7 +9,7 @@ window.superdotWorkbench = (function () {
   var heading = root.querySelector('.wb-heading-label') || root.querySelector('h1');
   var archiveButton = root.querySelector('#wb-archive');
   var addMessageButton = root.querySelector('#wb-new');
-  var dialog = root.querySelector('dialog');
+  var dialog = root.querySelector('.wb-dialog:not(.wb-memory-dialog)');
   var form = dialog.querySelector('form');
   var status = root.querySelector('.wb-status');
   var board = null;
@@ -17,6 +17,7 @@ window.superdotWorkbench = (function () {
   var artifactsAvailable = false;
   var noticePanel = root.querySelector('.wb-notices');
   var noticeButton = root.querySelector('#wb-notifications');
+  var memoryButton = root.querySelector('#wb-memory');
   var notices = [];
   var noticeError = '';
   var noticeState = 'pending';
@@ -311,6 +312,7 @@ window.superdotWorkbench = (function () {
     archiveButton.textContent = archive ? '返回工单工作台' : archiveLabel;
     addMessageButton.textContent = execution ? '＋ 新任务' : '＋ 添加消息';
     noticeButton.hidden = !execution;
+    memoryButton.hidden = !execution;
     addMessageButton.hidden = archive;
     nav.replaceChildren();
     Object.keys(groups).forEach(function (key) {

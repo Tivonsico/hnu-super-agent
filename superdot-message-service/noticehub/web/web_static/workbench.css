@@ -103,6 +103,7 @@
 .wb-fields input { width: 100%; font: inherit; color: inherit; background: var(--paper-raise, #fff); border: 1px solid var(--wb-edge); border-radius: 6px; padding: 7px 8px; }
 .wb-dialog [role=alert] { color: var(--red, #a52c33); }
 .wb-dialog .wb-actions { justify-content: flex-end; }
+.wb-memory-dialog { width: min(760px, calc(100% - 28px)); max-height: calc(100dvh - 28px); }
 @media (max-width: 800px) {
   .wb-grid { grid-template-columns: 1fr; }
   .wb-filters { flex-wrap: wrap; }

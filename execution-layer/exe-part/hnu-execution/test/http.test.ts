@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { mkdtemp } from "node:fs/promises"
+import { mkdtemp, readFile, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Files } from "../src/files.ts"
@@ -32,6 +32,45 @@ const setup = async () => {
 }
 const call = (http: Http, method: string, path: string, body: unknown = {}, query: Record<string, string> = {}) =>
   route(http, method, path.split("/").filter(Boolean), query, () => body)!
+
+test("工作台保存和回读完整的顶层 Markdown，过期草稿返回 409", async () => {
+  const { http } = await setup()
+  const markdown = "  # 工作偏好\r\n\r\n" + "保留原文。\r\n".repeat(1500) + "\r\n末段  \r\n"
+  assert.ok(Buffer.byteLength(markdown) > 15 * 1024)
+  assert.deepEqual(await call(http, "GET", "/memory"), { status: 200, body: { code: "OK", markdown: "", exceptions: [] } })
+  const draft = { expected_markdown: "", markdown }
+  assert.deepEqual(await call(http, "POST", "/memory", draft), { status: 200, body: { code: "OK", markdown } })
+  assert.deepEqual(await call(http, "POST", "/memory", draft), { status: 200, body: { code: "REPLAYED", markdown } })
+  assert.deepEqual(await call(http, "POST", "/memory", { expected_markdown: "", markdown: "另一份草稿" }), {
+    status: 409, body: { code: "CONFLICT" },
+  })
+  assert.deepEqual(await call(http, "GET", "/memory"), { status: 200, body: { code: "OK", markdown, exceptions: [] } })
+})
+
+test("清空顶层记忆后，工作台读到空正文，保留旧文件", async () => {
+  const { http, files } = await setup()
+  const legacy = join(files.superdot, "MEMORY.md")
+  await writeFile(legacy, "旧偏好\n")
+  assert.deepEqual(await call(http, "GET", "/memory"), { status: 200, body: { code: "OK", markdown: "旧偏好\n", exceptions: [] } })
+  assert.deepEqual(await call(http, "POST", "/memory", { expected_markdown: "旧偏好\n", markdown: "" }), {
+    status: 200, body: { code: "OK", markdown: "" },
+  })
+  assert.deepEqual(await call(http, "GET", "/memory"), { status: 200, body: { code: "OK", markdown: "", exceptions: [] } })
+  assert.equal(await readFile(join(files.superdot, "memory", "MEMORY.md"), "utf8"), "")
+  assert.equal(await readFile(legacy, "utf8"), "旧偏好\n")
+})
+
+test("同一基线并发保存不同草稿，只发布一份", async () => {
+  const { http } = await setup()
+  const responses = await Promise.all(["草稿一", "草稿二"].map(markdown =>
+    call(http, "POST", "/memory", { expected_markdown: "", markdown })))
+  assert.deepEqual(responses.map(({ status }) => status).sort(), [200, 409])
+  const markdown = responses[0].status === 200 ? "草稿一" : "草稿二"
+  assert.deepEqual(await call(http, "GET", "/memory"), { status: 200, body: { code: "OK", markdown, exceptions: [] } })
+  assert.deepEqual(await call(http, "POST", "/memory", { markdown: "缺少编辑基线" }), {
+    status: 400, body: { code: "INVALID_INPUT" },
+  })
+})
 
 test("notify 200 OK，重投 200 REPLAYED", async () => {
   const { http, pkg } = await setup()

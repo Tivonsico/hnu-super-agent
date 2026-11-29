@@ -10,6 +10,7 @@ import { Notifications } from "./notifications.ts"
 import { MemoryReviews } from "./memory-review.ts"
 import { MessageTools } from "./message-tools.ts"
 import { readNoteEvidence } from "./note-evidence.ts"
+import { loadRolePrompt } from "./prompts.ts"
 import { routerTools, workerTools, NATIVE_TOOLS } from "./tools.ts"
 import { deliveryRequestId, downloadOperationId, newTicketId, routerSessionId, workerSessionId } from "./ids.ts"
 import type { AgentLoop, AgentSpec, Tool } from "./ports.ts"
@@ -25,7 +26,7 @@ export type OrchestratorDeps = {
   files: Files
   loop: AgentLoop
   store: MessageTools
-  prompts: Prompts
+  prompts?: Prompts
   clock?: () => string
 }
 type Err = StoreError
@@ -61,7 +62,7 @@ export class Orchestrator {
   private files: Files
   private loop: AgentLoop
   private store: MessageTools
-  private prompts: Prompts
+  private prompts?: Prompts
   private clock: () => string
   private tickets: Tickets
   readonly notices: Notifications
@@ -109,7 +110,7 @@ export class Orchestrator {
     const attempt = await this.files.getRecord<{ n: number }>("router-attempt-" + deliveryKind, attemptKey)
     const requestId = deliveryRequestId(sessionId, deliveryKind, attemptKey)
     const end = await this.routerSlots.run(async () => {
-      const agent = await this.spawn({ sessionId, role: "router", cwd: this.superdot, prompt: this.prompts.router, tools })
+      const agent = await this.spawn({ sessionId, role: "router", cwd: this.superdot, prompt: await this.rolePrompt("router"), tools })
       try {
         await agent.send(attempt ? requestId + "-" + attempt.n : requestId, JSON.stringify(binding), "queue")
         return await agent.idle()
@@ -258,6 +259,8 @@ export class Orchestrator {
   // —— 视图 ——
   getTicket = (id: string) => this.tickets.ticket(id)
   readCommittedNote = (args: { note_id: string }) => this.files.readCommittedNote(args)
+  readUserMemory = () => this.files.readUserMemory()
+  saveUserMemory = (expectedMarkdown: string, markdown: string) => this.files.saveUserMemory(expectedMarkdown, markdown)
   readNoteEvidence = ({ note_id }: { note_id: string }) => readNoteEvidence(note_id, this.files, this.store, this.loop)
   listTickets = () => this.tickets.all()
   listNotifications = (state?: "pending" | "handled") => this.notices.list(state)
@@ -323,7 +326,7 @@ export class Orchestrator {
       // 包号和操作号可以含路径分隔符，此时用本轮投递键命名 Note。
       note_id: ID.test(noteId) ? noteId : `n-${requestId}`, input,
     }
-    const spec = this.workerSpec(ticketId, binding.note_id)
+    const spec = await this.workerSpec(ticketId, binding.note_id)
     const exists = await this.loop.exists(sessionId)
     const agent = exists ? await this.loop.resume(spec) : await this.loop.create(spec)
     try {
@@ -333,7 +336,11 @@ export class Orchestrator {
     } finally { await agent.dispose() }
   }
 
-  private workerSpec(ticketId: string, boundNoteId: string): AgentSpec {
+  private rolePrompt(role: AgentSpec["role"]): Promise<string> {
+    return loadRolePrompt(this.files, role, this.prompts?.[role])
+  }
+
+  private async workerSpec(ticketId: string, boundNoteId: string): Promise<AgentSpec> {
     const sessionId = workerSessionId(ticketId)
     const tools = workerTools({
       msg: this.store, tickets: this.tickets, notices: this.notices, ticketId,
@@ -341,7 +348,7 @@ export class Orchestrator {
       authorizeDownload: raw => this.allowed.has(raw),
       onNoteCommitted: () => this.memory.check(),
     })
-    return { sessionId, role: "worker", cwd: this.workspace(ticketId), prompt: this.prompts.worker, tools }
+    return { sessionId, role: "worker", cwd: this.workspace(ticketId), prompt: await this.rolePrompt("worker"), tools }
   }
 
   async nativeWorkerSpec(sessionId: string): Promise<AgentSpec | undefined> {
@@ -352,7 +359,7 @@ export class Orchestrator {
     if (!ticket?.nodes.some(node => node.kind === "session" && node.refs.some(ref =>
       ref.kind === "session" && ref.role === "worker" && ref.id === sessionId))) return
     const boundNoteId = "n-" + ticketId + "-" + randomUUID()
-    const spec = this.workerSpec(ticketId, boundNoteId)
+    const spec = await this.workerSpec(ticketId, boundNoteId)
     spec.prompt += "\n\n当前工单会话绑定：" + JSON.stringify({
       ticket_id: ticketId, session_id: sessionId, superdot: this.superdot, ticket_path: this.files.ticketPath(ticketId),
       workspace: spec.cwd, note_id: boundNoteId,
@@ -363,7 +370,8 @@ export class Orchestrator {
   private async cancelWorker(ticketId: string): Promise<void> {
     const sessionId = workerSessionId(ticketId)
     if (!(await this.loop.exists(sessionId))) return
-    const agent = await this.loop.resume({ sessionId, role: "worker", cwd: this.workspace(ticketId), prompt: this.prompts.worker, tools: [] })
+    // 终止不投递新一轮输入，记忆文件读失败时也要取消 Worker。
+    const agent = await this.loop.resume({ sessionId, role: "worker", cwd: this.workspace(ticketId), prompt: "", tools: [] })
     agent.cancel()
     await agent.dispose()
   }

@@ -10,11 +10,10 @@ import { MessageTools } from "../message-tools.ts"
 import { Orchestrator } from "../orchestrator.ts"
 import { Http, route } from "../http.ts"
 import { DshAgentLoop } from "./loop.ts"
-import { loadPrompts } from "../prompts.ts"
 import type { MessageStore } from "../ports.ts"
 import type { Prompts } from "../orchestrator.ts"
 
-// prompts 省略时从 prompts/ 加载角色模板并注入 MEMORY.md。
+// prompts 可覆盖 prompts/ 下的角色模板。每次启动或恢复会话都加载 MEMORY.md。
 export type HnuConfig = { superdot: string; store?: MessageStore; messageServiceUrl?: string; executionToken?: string; webToken?: string; prompts?: Prompts }
 
 export const name = "hnu-execution"
@@ -35,7 +34,6 @@ export async function apply(ctx: Context, config: HnuConfig): Promise<void> {
   }))
   const files = new Files(config.superdot)
   installNativeInput(ctx, files)
-  const prompts = config.prompts ?? await loadPrompts(config.superdot)
   const store = config.store ?? new HttpMessageStore(
     config.messageServiceUrl ?? process.env.SUPERDOT_MESSAGE_SERVICE_URL ?? "http://127.0.0.1:8766",
     config.executionToken ?? process.env.NOTICEHUB_EXECUTION_TOKEN,
@@ -45,7 +43,7 @@ export async function apply(ctx: Context, config: HnuConfig): Promise<void> {
   const loop = new DshAgentLoop(ctx)
   const o = new Orchestrator({
     superdot: config.superdot, files, loop,
-    store: new MessageTools(store), prompts,
+    store: new MessageTools(store), prompts: config.prompts,
   })
   await loop.restoreNativeWorkers(id => o.nativeWorkerSpec(id))
   ctx.effect(() => () => o.memory.stop())
@@ -62,7 +60,7 @@ export async function apply(ctx: Context, config: HnuConfig): Promise<void> {
   }
   const http = new Http(o)
   // 对外接口只在回环 Web 服务上提供。
-  const disposers = ["/api/tickets", "/api/notifications", "/api/router", "/api/memory/notes"].map(path => ctx.webServer.register({
+  const disposers = ["/api/tickets", "/api/notifications", "/api/router", "/api/memory"].map(path => ctx.webServer.register({
     kind: "prefix", path,
     handler: async (req: IncomingMessage, res: ServerResponse) => {
       const url = new URL(req.url ?? "/", "http://localhost")
