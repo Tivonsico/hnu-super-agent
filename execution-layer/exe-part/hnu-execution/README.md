@@ -1,76 +1,60 @@
-# HNU 执行层（胡帆负责部分）
+# hnu-execution
 
-从看门狗唤醒后的解析、判断、工具调用，到 Worker、工单交互与本侧读写。寄生于 DSH，按
-`PRD初稿_2026-11-16/流程图` 的 05/06 图与两份接口文档实现，不改动 DSH 与 DSSA 原始代码。
+HNU Super Agent 执行层（负责人：胡帆）。实现 05 / 06 流程图与两份接口文档约定的全部执行层能力：消息包异步接管与重启恢复、Router 判重路由与复判、Worker 同单会话续跑与并发 `steer`、追加式工单存储与固定合并计划、跨模块通知服务与进程内定时回执重试、附件三态授权下载、分层提示词动态加载、DSH 适配与 Cordis 插件挂载。
 
 ## 分层
 
-纯核心 + 端口 + DSH 适配，仿 DSSA 的组织。核心无 DSH 依赖，可脱离 DSH 单测。
-
-| 文件 | 职责 |
-|---|---|
-| `src/types.ts` | 工单、节点、原始记录、证据引用等数据类型。 |
-| `src/io.ts` | 对外输入输出：绑定、steer 请求、通知，字段同 06 `$defs`。 |
-| `src/ids.ts` | 稳定 ID：`key()`=sha256(JSON) 前 32 位，及各派生 ID。 |
-| `src/files.ts` | superdot 文件存储：工单 JSONL（临时文件+rename）、操作、成果、Note、宿主记录。幂等写入。 |
-| `src/tickets.ts` | 工单写入与读取：createTicket / appendTicketNote / mergeTickets / 候选。 |
-| `src/notifications.ts` | 通知登记、查询、处理、回执投递。所有来源共用。 |
-| `src/message-tools.ts` | 消息层读取：readPackage / readRawInBatch / askDownloadFile，批读排序去重。 |
-| `src/tools.ts` | 按角色构造 HNU 工具定义与原生工具名单（06 `agentTools`）。 |
-| `src/validate.ts` | 工具执行时的校验：引用形状、节点约束、成果与 Note 草稿位置、调用方与本单本包的绑定。 |
-| `src/prompts.ts` | 加载 `prompts/` 下的角色模板，并注入 superdot 下的 `MEMORY.md`。 |
-| `prompts/router.md`、`prompts/worker.md` | Router 与 Worker 的角色提示词。 |
-| `src/orchestrator.ts` | 执行宿主：Router/Worker 生命周期、用户操作节点、确认、下载授权、通知回执。 |
-| `src/http.ts` | 对外 HTTP：notify / tickets.actions / confirm / 视图 / notifications。框架无关。 |
-| `src/ports.ts` | 外部能力接口：`MessageStore`（消息层）、`AgentLoop`（DSH 适配）。 |
-| `src/dsh/loop.ts` | `AgentLoop` 的 DSH 实现：映射 Agent 生命周期、工具注册、幂等投递。 |
-| `src/dsh/plugin.ts` | Cordis 插件入口：挂接 superdot、Web 服务、消息层。 |
-
-## 设计约束（忠实于会议最终共识）
-
-- **单写者**：宿主写固定头、session 与用户操作节点；Worker 用工具写
-  input/result/blocked/unblocked/note。两者不同时写同一工单。
-- **Router 只建单或归入**：判重用候选标题/简述，归入交由目标 Worker 追加 input。
-  这条边界在工具层同样生效：Router 没有写文件和写工单的工具，`bash` 中的写入命令会被拒绝；
-  `createTicket` 只接受本轮绑定的包号和工单号，并且要求本轮先调用过 `readCandidateTickets`。
-- **Worker 只写本单**：`appendTicketNote` 只接受本单号，`refs` 必须符合 06 的 `EvidenceRef`；
-  成果文件要放在 `workspace/artifacts/`，Note 草稿要放在 `workspace/notes/<note_id>.json`；
-  `mergeTickets` 只能由目标单的 Worker 调用，参数要与已保存的原操作一致。
-  校验不通过时回 `INVALID_INPUT` 或 `REF_NOT_FOUND`，并附 `detail` 说明，供模型修正。
-- **每单一个 Worker Session 复用**：`worker-<ticket_id>`；首次派工开新一轮（queue），
-  之后归入的新包和用户操作都用 steer。
-- **追加式 JSONL**：工单只追加不改，原字节保留为前缀。可见性由节点顺序计算。
-- **幂等**：接管按包 ID、操作按 operation_id、节点按 node_id、通知按 notification_id
-  去重；同内容重放回 REPLAYED，异内容回 CONFLICT。
-- **通知→前端→回执**：worker/router/Dreamer/DataBase 发通知，用户处理后回执投递回原来源。
-
-## 与 SuperDot 消息服务联调
-
-执行层插件接受 `superdot`（执行数据目录）和 `messageServiceUrl`（消息服务的 HTTP 源地址）。省略地址时读取环境变量 `SUPERDOT_MESSAGE_SERVICE_URL`，默认使用 `http://127.0.0.1:8766`。插件会通过 `GET /api/packages/{id}` 和 `POST /api/raw/batch` 回读消息。测试可继续通过 `store` 注入内存实现。
-
-消息服务的 `NOTICEHUB_EXECUTION_URL` 指向执行宿主的回环 HTTP 源地址。消息服务启用 Web 令牌时，在执行宿主配置相同的 `NOTICEHUB_WEB_TOKEN`（插件字段 `webToken`），请求会携带 `X-Token`。附件下载还需要两侧设置相同的 `NOTICEHUB_EXECUTION_TOKEN`。宿主核实用户授权后，适配器调用 `POST /api/raw/download` 并返回消息服务给出的本机绝对路径，两侧进程需要能读取同一份附件。
-
-包号写入执行层的持久队列后，宿主即向消息服务确认接管。Router 在后台派工，失败后间隔 5 秒重试。重启时继续使用原来的 `superdot` 目录，插件会恢复未完成的包。
-
-## 测试
-
-纯核心与宿主编排用内存/临时目录与 `FakeLoop`（仿 DSSA 的假宿主）驱动，零网络、零 API key。
-
 ```
-npm ci          # Node.js 24.9 或更高版本，按锁文件安装 DSH 依赖
-npm test        # node --test --experimental-strip-types 'test/*.test.ts'
+src/
+  types.ts, io.ts, ids.ts               06 数据类型、绑定与稳定 ID
+  ports.ts                              外部依赖端口（MessageStore、AgentLoop）
+  files.ts                              superdot 文件存储（按路径串行锁、原子发布、会话软链）
+  tickets.ts, notifications.ts          工单读写、固定合并计划、通知登记与持久化回执
+  message-tools.ts                      readPackage / readRawInBatch（时刻排序）/ askDownloadFile
+  validate.ts, tools.ts                 工具定义与执行期约束校验
+  prompts.ts                            三层提示词与 MEMORY.md / 模板覆盖动态拼装
+  orchestrator.ts                       执行宿主：异步待办队列、活跃句柄复用、启动恢复与定时重试
+  http.ts                               对外 HTTP 接口（与 Web 框架解耦）
+  dsh/loop.ts, dsh/plugin.ts            DSH 适配、读写守卫、瞬断退避重试、Skills 与插件入口
+prompts/
+  shared.md, router.md, worker.md       内置共用规则与 Router / Worker 默认模板
+test/                                   静态差分 Benchmark（80 条 / 29 族）与双端封装工具
+  dataset.json                          80 条手工编纂的差分用例（7 模块 × 6 侧重点 / 29 边界族，含 51 条 LIVE，占比 63.7%）
+  types.ts, trace.ts, runner.ts         无侵入执行流采集器、筛选器与离线/真模型执行引擎
+  benchmark.test.ts                     node:test 桥接入口（保持 npm test 一键跑全量离线基准）
+  agent-cli.ts                          【封装 1 · Agent/开发者 CLI】筛选抽样、轨迹排错、JSON 与基线对比
+  viewer.ts                             【封装 2 · 用户可视化工作台】本机 Web 可视化执行流与静态 HTML 导出
+live/                                   原有真实 DeepSeek 模型独立冒烟脚本（router 10 项、worker 18 项）
 ```
 
-用例覆盖：文件存储与幂等、通知流转、工单写入与合并、消息批读排序、工具集与
-授权、工具层校验与 Router 写入拦截、提示词加载、Router/Worker 全流程（新建/归入/补充/终止/
-确认/下载授权）、HTTP 状态码。
+## 运行 Benchmark
 
-### 真实模型测试
+### 1. 一键全量离线验收（零网络、零 API key，约 8.5 秒）
 
-`live/` 下的脚本挂载真实 DSH 栈，用 DeepSeek 模型驱动 Router 和 Worker。需要网络，
-通过环境变量 `DEEPSEEK_API_KEY` 提供令牌，可用 `DEEPSEEK_MODEL` 指定模型。默认使用官方 Messages 接口和 `deepseek-flash`。已有的仓库根目录 `API_KEY.txt` 配置仍可使用。真实模型测试单独运行。
-
+```bash
+npm test
 ```
-node --experimental-strip-types live/router.mjs   # 新建、归入、忽略
-node --experimental-strip-types live/worker.mjs   # 成果与 note、补充、反馈、确认、下载授权、终止与恢复、合并
+
+### 2. Agent / 开发者 CLI（自定义筛选、抽样、轨迹与基线比对）
+
+```bash
+npm run bench -- --stats                                # 查看 7 模块 × 6 侧重点与 LIVE 占比矩阵
+npm run bench -- --list                                 # 列出全部 80 条静态差分用例（含所属场景族）
+npm run bench -- --family R2,B1,N1 --list               # 按边界差分场景族前缀筛选
+npm run bench -- -m timing,router -f timing-conflict -n 3 --trace
+npm run bench -- --id RT-01,ND-01 --json report.json    # 输出结构化 JSON 报告
+npm run bench -- --live --id RT-02,WK-08,ND-02 --trace  # 对 51 条 liveReady 用例按需跑真实 DeepSeek 模型
 ```
+
+### 3. 用户可视化执行流工作台（全程查看消息流向与每个角色的行动）
+
+```bash
+npm run bench:ui                                        # 启动本机 Web 工作台 http://127.0.0.1:4173
+node --experimental-strip-types test/viewer.ts --open   # 启动并自动打开浏览器
+node --experimental-strip-types test/viewer.ts --export /tmp/hnu-bench.html --family R2,N1  # 按场景族导出离线 HTML 报告
+```
+
+## 配套文档
+
+- 成果汇报与架构说明：[../执行层工作汇报.md](../执行层工作汇报.md)
+- 迭代节点、接口核查台账与改动记录：[../执行层迭代开发进度文档.md](../执行层迭代开发进度文档.md)

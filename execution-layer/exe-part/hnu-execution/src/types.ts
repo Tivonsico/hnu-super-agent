@@ -55,7 +55,13 @@ export type Ticket = TicketHeader & {
   note_refs: Ref[]
   nodes: Node[]
 }
-export type Candidate = { ticket_id: string; title: string; description: { text: string; visible: 1 } }
+export type Candidate = {
+  ticket_id: string
+  title: string
+  description: { text: string; visible: 1 }
+  latest_package_ref: Ref | null
+  awaiting_result_confirmation: boolean
+}
 
 export type Note = {
   note_id: string

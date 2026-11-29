@@ -1,8 +1,17 @@
 # SuperDot · 从群消息到工单交付
 
+| 模块 | 负责人 | 代码入口 |
+|---|---|---|
+| 消息层和前端 | 贾天瑞 | [message-layer](message-layer/) |
+| 执行层 | 胡帆 | [execution-layer/exe-part/hnu-execution](execution-layer/exe-part/hnu-execution/) |
+| 存储与记忆 | 支凌宇 | [storage-layer/src](storage-layer/src/) |
+
+消息服务保存渠道原始记录，存储层维护记忆条目、证据和审核逻辑。执行层通过原模块入口调用存储层。首次整合后的开发以 main 为共同基线；每人从 main 开分支，在负责的目录内修改，联调后向 main 提交 PR。跨层接口有变化时，由对应负责人同步修改。
+
+
 在群里收到一份作业通知，随后老师又更正了截止时间。SuperDot 把通知、补充说明和附件整理成消息包，由 Router 判断该新建工单，还是交给已有工单的 Worker。打开工作台，就能沿着同一条记录回看原话、补充材料和下载成果。
 
-![SuperDot 工作台演示，左侧为工单列表，右侧为来源消息与处理记录](docs/images/workbench.png)
+![SuperDot 工作台演示，左侧为工单列表，右侧为来源消息与处理记录](execution-layer/legacy/docs/images/workbench.png)
 
 *工作台界面示意，使用演示数据。*
 
@@ -34,8 +43,8 @@ flowchart LR
 
 | 在哪里看 | 能做什么 | 对应源码 |
 |---|---|---|
-| 设置 | 选择会话或课程，按渠道配置关键词、发送者和收集时间 | [消息规则](superdot-message-service/noticehub/rules/) |
-| 收件箱 | 查看哪句话触发了组包，区分触发前的历史和后续补充 | [消息服务](superdot-message-service/) |
+| 设置 | 选择会话或课程，按渠道配置关键词、发送者和收集时间 | [消息规则](message-layer/noticehub/rules/) |
+| 收件箱 | 查看哪句话触发了组包，区分触发前的历史和后续补充 | [消息服务](message-layer/) |
 | 工单详情 | 阅读节点、追加要求、确认成果、打开 Worker 会话 | [执行宿主](execution-layer/exe-part/hnu-execution/) |
 | DSH 会话 | 查看 Router 和 Worker 如何调用工具、读取材料及写入成果 | [角色提示词](execution-layer/exe-part/hnu-execution/prompts/) |
 
@@ -44,23 +53,23 @@ flowchart LR
 准备 Python 3.12、Node.js 24.9 或以上版本、npm 和 DeepSeek Harness Web CLI。以下命令从仓库根目录执行。已有配置的目录会沿用原文件。
 
 ```sh
-cd superdot-message-service
+cd message-layer
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 test -e .env || cp .env.example .env
 .venv/bin/python main.py run
 ```
 
-打开启动日志中的控制台地址。先选一个渠道，保存监听范围，再检查收件箱。使用已有执行宿主时可配置 `NOTICEHUB_EXECUTION_URL`。首次启动、渠道授权方式与数据目录见[消息服务说明](superdot-message-service/README.md)。
+打开启动日志中的控制台地址。先选一个渠道，保存监听范围，再检查收件箱。使用已有执行宿主时可配置 `NOTICEHUB_EXECUTION_URL`。首次启动、渠道授权方式与数据目录见[消息服务说明](message-layer/README.md)。
 
 ## 如何验证
 
 | 验证对象 | 工作目录 | 命令 |
 |---|---|---|
-| 消息筛选、封包和投递回执 | `superdot-message-service` | `.venv/bin/python -m unittest tests.test_message_packages tests.test_day2_delivery` |
+| 消息筛选、封包和投递回执 | `message-layer` | `.venv/bin/python -m unittest tests.test_message_packages tests.test_day2_delivery` |
 | 工单、权限边界、Router 和 Worker 编排 | `execution-layer/exe-part/hnu-execution` | `npm ci && npm test` |
 
-[消息层分支](https://github.com/Tivonsico/hnu-super-agent/tree/message-layer) · [执行层分支](https://github.com/Tivonsico/hnu-super-agent/tree/execution-layer) · [消息与执行接口](superdot-message-service/docs/wiki/guides/day2-integration.md)
+[消息层分支](https://github.com/Tivonsico/hnu-super-agent/tree/message-layer) · [执行层分支](https://github.com/Tivonsico/hnu-super-agent/tree/execution-layer) · [消息与执行接口](message-layer/docs/wiki/guides/day2-integration.md)
 
 ---
 
@@ -69,9 +78,10 @@ test -e .env || cp .env.example .env
 
 ## 启动
 
-在 macOS 上完成[首次安装](docs/setup.md)后，从仓库根目录运行下面一行。把仓库名换成当前 GitHub CLI 账号有写权限的开发仓库。
+在 macOS 上完成[首次安装](execution-layer/legacy/docs/setup.md)后，从仓库根目录运行下面一行。把仓库名换成当前 GitHub CLI 账号有写权限的开发仓库。
 
 ```sh
+cd execution-layer/legacy
 HNU_DSSA_GITHUB_REPO=你的账号/你的开发仓库 node dsh/start.mjs
 ```
 
@@ -90,7 +100,7 @@ flowchart LR
     G --> H[本地 Markdown 提纲]
 ```
 
-[查看 SuperDot 总体设计图（含开发中的模块）](docs/images/architecture.svg)
+[查看 SuperDot 总体设计图（含开发中的模块）](execution-layer/legacy/docs/images/architecture.svg)
 
 ## 关键设计
 

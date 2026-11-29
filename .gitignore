@@ -1,7 +1,6 @@
-/.local/
-/dsh-superagent-prototype/
-/notice-hub/
-/NapCatQQ/
+/execution-layer/legacy/.local/
+/execution-layer/legacy/notice-hub/
+/execution-layer/legacy/NapCatQQ/
 node_modules/
 .venv/
 __pycache__/
@@ -12,4 +11,3 @@ __pycache__/
 *.sqlite-shm
 *.sqlite-wal
 *.log
-/plugins/hnu-companion/node_modules

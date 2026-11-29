@@ -41,7 +41,8 @@ export async function apply(ctx: Context, config: HnuConfig): Promise<void> {
     config.webToken ?? process.env.NOTICEHUB_WEB_TOKEN,
     process.env.SUPERDOT_CALLBACK_TOKEN_FILE,
   )
-  const loop = new DshAgentLoop(ctx)
+  const model = process.env.HNU_EXECUTION_MODEL
+  const loop = new DshAgentLoop(ctx, model ? { provider: "deepseek-official", model } : {})
   const o = new Orchestrator({
     superdot: config.superdot, files, loop,
     store: new MessageTools(store), prompts: config.prompts,

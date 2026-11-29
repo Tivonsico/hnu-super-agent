@@ -81,7 +81,11 @@ export class Tickets {
     const out: Candidate[] = []
     for (const id of await this.files.ticketIds()) {
       const t = await this.files.ticket(id)
-      if (t && t.description.visible === 1) out.push({ ticket_id: t.ticket_id, title: t.title, description: t.description })
+      if (t && t.description.visible === 1) out.push({
+        ticket_id: t.ticket_id, title: t.title, description: t.description,
+        latest_package_ref: t.package_refs.at(-1) ?? null,
+        awaiting_result_confirmation: Boolean(t.review.result_node_id),
+      })
     }
     return out
   }

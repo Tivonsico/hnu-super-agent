@@ -135,6 +135,11 @@ export class DshAgentLoop implements AgentLoop {
   private wrap(handle: AgentHandle): Agent {
     const agent = handle.agent
     const ctx = this.ctx
+    const { provider, model } = this.model
+    if (provider && model && !agent.session.requestHeader() &&
+        !agent.session.snapshotEvents().some(event => event.type === "model/selection")) {
+      agent.session.append("model/selection", { provider, model })
+    }
     return {
       async send(requestId, text, mode) {
         if (await holds(ctx, agent, requestId)) { await ctx.sessionPersistence.flush(); return }

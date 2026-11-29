@@ -37,6 +37,13 @@ test("Router 工具集与 06 contract.agentTools 一致（HNU 自有工具）", 
   assert.deepEqual(router(await setup()).map(t => t.name), ["readPackage", "readRawInBatch", "readCandidateTickets", "createTicket", "recordNotification"])
 })
 
+test("Router 可从相近候选回查上一条消息包并核对发送人、时间与原文", async t => {
+  const s = await setup(t)
+  await make(s)
+  const result = await byName(router(s), "readCandidateTickets").execute({})
+  assert.deepEqual((result as { latest_package_ref: unknown }[])[0].latest_package_ref, { id: "pkg-017" })
+})
+
 test("Worker 工具集与 06 contract.agentTools 一致（HNU 自有工具）", async () => {
   assert.deepEqual(worker(await setup()).map(t => t.name), ["readPackage", "readRawInBatch", "readNoteWithEvidence", "askDownloadFile", "appendTicketNote", "mergeTickets", "recordNotification"])
 })
