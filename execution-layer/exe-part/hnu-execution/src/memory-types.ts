@@ -1,5 +1,11 @@
 type MemoryScope = { scope: "global" } | { scope: "ability"; ability_id: string; ability_title?: string }
 
+export type MemoryEntryRef =
+  | { scope: "global"; entry_id: string }
+  | { scope: "ability"; ability_id: string; entry_id: string }
+
+export type MemoryException = { applies_when: string; rule: MemoryEntryRef }
+
 export type EvidenceSelection = { note_id: string; kind: "message" | "operation"; id: string }
 
 export type MemoryEdit = MemoryScope & {
@@ -10,6 +16,7 @@ export type MemoryEdit = MemoryScope & {
   evidence: EvidenceSelection[]
   history?: EvidenceSelection[]
   distinct_from?: string[]
+  exception?: MemoryException
 }
 
 export type MemorySource = EvidenceSelection & { text: string; occurred_at: string | null; sender?: string }
@@ -24,4 +31,5 @@ export type MemoryEntry = MemoryScope & {
   sources: MemorySource[]
   corrected_by_user: boolean
   active: boolean
+  exception?: MemoryException
 }

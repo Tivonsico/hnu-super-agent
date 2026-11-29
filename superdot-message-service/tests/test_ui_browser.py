@@ -787,6 +787,57 @@ class QrViewportBrowserTest(unittest.TestCase):
                 safe_close(context)
                 browser.close()
 
+    def test_workbench_shows_scoped_memory_exceptions_and_their_sources(self) -> None:
+        ability = {"ability_id": "slides", "title": "汇报演示文稿"}
+        general = {"scope": "ability", "ability_id": "slides", "entry_id": "closing", "text": "末页用待确认事项",
+                   "note_ids": [], "sources": [], "active": True, "corrected_by_user": False}
+        quote = "今后只有毕业答辩末页用致谢。"
+        defense = {**general, "entry_id": "defense-closing", "text": "末页用致谢", "note_ids": ["note-defense"],
+                   "sources": [{"note_id": "note-defense", "kind": "operation", "id": "defense",
+                                "text": quote, "occurred_at": "2026-11-23T09:00:00+08:00"}],
+                   "exception": {"applies_when": "毕业答辩",
+                                 "rule": {"scope": "ability", "ability_id": "slides", "entry_id": "closing"}}}
+        language = {"scope": "global", "entry_id": "language", "text": "用中文答复",
+                    "note_ids": [], "sources": [], "active": True, "corrected_by_user": False}
+        abstract = {**language, "entry_id": "abstract-language", "text": "用英文撰写",
+                    "exception": {"applies_when": "英文摘要", "rule": {"scope": "global", "entry_id": "language"}}}
+
+        with sync_playwright() as runner:
+            browser = runner.chromium.launch(channel=BROWSER_CHANNEL, headless=True)
+            context = browser.new_context()
+            page = context.new_page()
+            try:
+                page.route("**/api/execution/status", lambda r: r.fulfill(json={"configured": True}))
+                page.route("**/api/tickets", lambda r: r.fulfill(json={"code": "OK", "items": []}))
+                page.route("**/api/memory", lambda r: r.fulfill(json={"code": "OK", "markdown": "", "exceptions": []}))
+                page.route("**/api/memory/entries", lambda r: r.fulfill(json={"code": "OK", "items": [language, abstract]}))
+                page.route("**/api/memory/abilities", lambda r: r.fulfill(json={"code": "OK", "items": [ability]}))
+                page.route("**/api/memory/abilities/slides",
+                           lambda r: r.fulfill(json={"code": "OK", **ability, "entries": [general, defense]}))
+                open_authed_page(context, page, self.base, TOKEN)
+                page.get_by_role("button", name="用户记忆", exact=True).click()
+                editor = page.get_by_role("dialog", name="用户记忆")
+                editor.get_by_text("已整理偏好", exact=True).click()
+                editor.get_by_text("用中文答复", exact=True).click()
+                expect(editor.get_by_text("条目 ID · 全局 · language", exact=True)).to_be_visible()
+                editor.get_by_text("用英文撰写", exact=True).click()
+                expect(editor.get_by_text("适用场景 · 英文摘要", exact=True)).to_be_visible()
+                expect(editor.get_by_text("覆盖规则 · 全局 · language", exact=True)).to_be_visible()
+
+                editor.get_by_text("汇报演示文稿", exact=True).click()
+                editor.get_by_text("末页用待确认事项", exact=True).click()
+                expect(editor.get_by_text("条目 ID · 能力 · slides/closing", exact=True)).to_be_visible()
+                editor.get_by_text("末页用致谢", exact=True).click()
+                expect(editor.get_by_text("条目 ID · 能力 · slides/defense-closing", exact=True)).to_be_visible()
+                defense_entry = editor.locator("details").filter(has=page.locator("summary", has_text="末页用致谢")).last
+                expect(defense_entry.get_by_text("状态 · 生效", exact=True)).to_be_visible()
+                expect(editor.get_by_text("适用场景 · 毕业答辩", exact=True)).to_be_visible()
+                expect(editor.get_by_text("覆盖规则 · 能力 · slides/closing", exact=True)).to_be_visible()
+                expect(editor.get_by_text(quote, exact=True)).to_be_visible()
+            finally:
+                safe_close(context)
+                browser.close()
+
     def test_workbench_toolbar_hides_and_merges_without_losing_the_source(self) -> None:
         store = self.server.store
         store.insert_message(msg_id="qq:origin", group_id="class", content="命中的完整原话", source="onebot")

@@ -11,6 +11,7 @@ import { Orchestrator } from "../src/orchestrator.ts"
 import { Http, route } from "../src/http.ts"
 import { MessageTools } from "../src/message-tools.ts"
 import type { NoticeItem } from "../src/io.ts"
+import type { MemoryEntry } from "../src/memory-types.ts"
 import type { Note, RawRecord } from "../src/types.ts"
 import { FakeLoop } from "./fake-loop.ts"
 
@@ -119,6 +120,85 @@ test("确认后只提交有本人原话的条目，工作台回读正式 Note �
     sender: "self", occurred_at: longTerm.sent_at }])
   const note = (await call("memory", "notes", "n-once")).body as { note: Note }
   assert.equal(note.note.content, "以后都限三行。老师建议使用学校模板。")
+})
+
+test("场景例外引用同批或既有的一般规则，后续更改只更新例外", async t => {
+  const s = await fixture(t)
+  await s.create("A")
+  const originals = [
+    { id: "initial", content: "默认以待确认事项收尾，毕业答辩固定用致谢。", sent_at: start },
+    { id: "update", content: "以后毕业答辩末页改成鸣谢。", sent_at: "2026-11-10T09:00:00Z" },
+    { id: "global", content: "默认用中文，英文求职材料用英文。", sent_at: "2026-11-10T10:00:00Z" },
+  ].map(({ id, ...message }): RawRecord => ({
+    ...message, ref: { id }, type: "text", source: "qq", account_id: "self", conversation_id: "class",
+    message_id: id, sender_id: "self", sender_is_confirmed_user: true, reply_to_message_id: null,
+  }))
+  async function submitNote(id: string) {
+    const note_id = "n-" + id
+    const refs = [{ kind: "message" as const, id }]
+    assert.equal((await s.note("A", note_id, undefined, { content: "用户的长期要求", evidence_refs: refs })).code, "OK")
+    return { note_ids: [note_id], evidence: refs.map(ref => ({ ...ref, note_id })) }
+  }
+  const initial = await submitNote("initial")
+  const { host, answer } = openHost(s, s.files, new FakeLoop(), originals)
+  const ability = { scope: "ability" as const, ability_id: "slides", ability_title: "演示文稿" }
+  const general = { ...ability, entry_id: "closing", expected_text: null, text: "待确认事项", ...initial }
+  const rule = { scope: "ability", ability_id: "slides", entry_id: "closing" } as const
+  const exception = { applies_when: "毕业答辩", rule }
+  const scoped = { scope: ability.scope, ability_id: ability.ability_id, entry_id: "defense-closing",
+    expected_text: null, text: "致谢", exception, ...initial }
+  s.setTime("2026-11-09T09:00:00Z")
+  const first = { notification_id: "review-scoped-1" }
+  assert.equal((await host.memory.requestMemoryReview(first)).code, "OK")
+  assert.equal((await answer(first.notification_id, "allow")).status, 200)
+  const finish = (notification_id: string, edits: unknown[]) => host.memory.finishMemoryReview({ notification_id, edits })
+  assert.deepEqual(await finish(first.notification_id, [{ ...scoped, exception: { ...exception, applies_when: " " } }, general]),
+    { code: "INVALID_INPUT" })
+  assert.deepEqual(await finish(first.notification_id, [{ ...scoped, exception: { ...exception, rule: { ...rule, scope: "global" } } }, general]),
+    { code: "INVALID_INPUT" })
+  assert.deepEqual(await finish(first.notification_id, [scoped]), { code: "CONFLICT" })
+  assert.deepEqual(await finish(first.notification_id, [scoped, general]), {
+    code: "OK", ...first, state: "completed", result: { reviewed_count: 1, changed_entries: 2 },
+  })
+
+  const { http } = openHost(s)
+  const readSlides = async () => (await http.abilities("slides")).body as { entries: MemoryEntry[] }
+  const before = (await readSlides()).entries.find(entry => entry.entry_id === "closing")
+  assert.equal(before?.text, "待确认事项")
+  assert.equal(before.sources[0].text, originals[0].content)
+  assert.match(await s.files.readMemoryAbility("slides"), /"applies_when":"毕业答辩","rule":"ability:slides:closing"} -->\n- 致谢/)
+
+  s.setTime("2026-11-10T11:00:00Z")
+  const update = await submitNote("update")
+  const globalEvidence = await submitNote("global")
+  s.setTime("2026-11-17T11:00:00Z")
+  const second = { notification_id: "review-scoped-2" }
+  assert.equal((await host.memory.requestMemoryReview(second)).code, "OK")
+  assert.equal((await answer(second.notification_id, "allow")).status, 200)
+  const generalGlobal = { scope: "global", entry_id: "language", expected_text: null, text: "使用中文", ...globalEvidence }
+  const globalException = { applies_when: "英文求职材料", rule: { scope: "global", entry_id: "language" } }
+  const scopedGlobal = { ...generalGlobal, entry_id: "job-language", text: "使用英文", exception: globalException }
+  const edits = [
+    { ...ability, entry_id: "defense-closing", expected_text: "致谢", text: "鸣谢", ...update },
+    { ...ability, entry_id: "defense-speaker", expected_text: null, text: "以作者身份致谢", ...update,
+      exception: { ...exception, rule: { ...rule, entry_id: "defense-closing" } } },
+  ]
+  assert.deepEqual(await finish(second.notification_id, edits), { code: "CONFLICT" })
+  assert.deepEqual(await finish(second.notification_id, [{ ...scoped, ...update, entry_id: "duplicate-defense" }]),
+    { code: "CONFLICT" })
+  assert.deepEqual(await finish(second.notification_id, [edits[0], generalGlobal, scopedGlobal]), {
+    code: "OK", ...second, state: "completed", result: { reviewed_count: 2, changed_entries: 3 },
+  })
+  const after = (await readSlides()).entries
+  assert.deepEqual(after.find(entry => entry.entry_id === "closing"), before)
+  const updated = after.find(entry => entry.entry_id === "defense-closing")
+  assert.equal(updated?.text, "鸣谢")
+  assert.deepEqual(updated.exception, exception)
+  assert.deepEqual(updated.sources.map(source => source.text), originals.slice(0, 2).map(message => message.content))
+  const { items } = (await http.memoryEntries()).body as { items: MemoryEntry[] }
+  assert.deepEqual(items.filter(entry => entry.exception).map(entry => [entry.entry_id, entry.exception]), [["job-language", globalException]])
+  const { markdown } = await host.readUserMemory()
+  assert.match(markdown, /"applies_when":"英文求职材料","rule":"global:language"} -->\n- 使用英文/)
 })
 
 test("宿主重启后只补未写入的条目，保留新保存的顶层正文和原统计", async t => {

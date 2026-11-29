@@ -27,7 +27,7 @@ Web 路由以 [routes.py](../../../noticehub/web/routes.py) 为准。精确路�
 | `POST` | `/api/tickets/actions` | `operation`、`operation_id` 及操作字段 | 由执行端确认操作，保留其状态码和回执。 |
 | `GET` | `/api/memory` | 无 | `{code:"OK",markdown,exceptions}`。`markdown` 是顶层记忆全文，`exceptions` 当前为空列表。 |
 | `POST` | `/api/memory` | `{expected_markdown,markdown}`，分别是读取时的正文和要保存的全文 | 回 200 `{code:"OK",markdown}`，已保存相同正文的重试回 `REPLAYED`。旧正文与当前值冲突时回 409 `{code:"CONFLICT"}`，可重读后合并草稿。 |
-| `GET` | `/api/memory/entries` | 无 | `{code:"OK",items}`，返回仍在使用的全局偏好。 |
+| `GET` | `/api/memory/entries` | 无 | `{code:"OK",items}`，返回仍在使用的全局偏好及其例外。 |
 | `GET` | `/api/memory/abilities` | 无 | `{code:"OK",items}`，每项含 `ability_id` 和 `title`。 |
 | `GET` | `/api/memory/abilities/{id}` | 能力 ID | `{code:"OK",ability_id,title,entries}`。找不到能力时回 404 `REF_NOT_FOUND`。 |
 | `POST` | `/api/memory/abilities/{ability_id}/entries/{entry_id}` | `{expected_text,text}`，分别是读取时的正文和要保存的新正文。新正文须非空 | 回 200 `{code:"OK",entry}`，条目标记 `corrected_by_user:true`，保留来源。已保存相同人工结论的重试回 `REPLAYED`。旧正文与当前值冲突时回 409 `CONFLICT`。 |
@@ -39,6 +39,8 @@ Web 路由以 [routes.py](../../../noticehub/web/routes.py) 为准。精确路�
 顶层记忆和能力结论的保存请求均可同时提交旧正文和新正文，JSON 上限为 16 MiB。新正文以 JSON 字符串的 UTF-8 字节数为准，上限为 8 MiB 减 1 KiB。正文超限时回 400 `MEMORY_TOO_LARGE`，已保存的正文可继续读取。
 
 偏好条目含 `entry_id`、`scope`、`text`、`note_ids`、`sources`、`corrected_by_user` 和 `active`。每条来源含 `note_id`、`kind`、`id`、`text` 和 `occurred_at`，渠道消息可附 `sender`。没有可信时间时，`occurred_at` 为 `null`。
+
+场景例外额外含 `exception:{applies_when,rule}`。`applies_when` 是适用场景。`rule` 指向被覆盖的一般规则，取 `{scope:"global",entry_id}` 或 `{scope:"ability",ability_id,entry_id}`。
 
 全局偏好由用户改写后，`text` 返回当前正文，`corrected_by_user` 为 `true`。当前正文与上次自动写入的正文有差异时，`previous_text` 保留上次自动写入的正文。
 

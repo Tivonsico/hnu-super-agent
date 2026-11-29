@@ -325,13 +325,23 @@ function isEdit(value: unknown): value is MemoryEdit {
     (edit.expected_text === null || typeof edit.expected_text === "string") &&
     (edit.scope === "global" || (edit.scope === "ability" && typeof edit.ability_id === "string" && ID.test(edit.ability_id) &&
       (edit.ability_title === undefined || (typeof edit.ability_title === "string" && !!edit.ability_title.trim())))) &&
-    !Object.hasOwn(edit, "exception") && !Object.hasOwn(edit, "action") &&
+    (edit.exception === undefined || isException(edit.exception)) && !Object.hasOwn(edit, "action") &&
     !Object.hasOwn(edit, "sources") && !Object.hasOwn(edit, "history_sources") &&
     (edit.distinct_from === undefined || (edit.scope === "global" && Array.isArray(edit.distinct_from) &&
       edit.distinct_from.every(id => typeof id === "string" && ID.test(id)))) &&
     Array.isArray(edit.note_ids) && edit.note_ids.length > 0 && edit.note_ids.every(id => typeof id === "string" && ID.test(id)) &&
     Array.isArray(edit.evidence) && edit.evidence.length > 0 && edit.evidence.every(isSelection) &&
     (edit.history === undefined || (Array.isArray(edit.history) && edit.history.every(isSelection)))
+}
+
+function isException(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false
+  const { applies_when, rule } = value as Record<string, unknown>
+  if (typeof applies_when !== "string" || !applies_when.trim() || !rule || typeof rule !== "object") return false
+  const ref = rule as Record<string, unknown>
+  return typeof ref.entry_id === "string" && ID.test(ref.entry_id) &&
+    (ref.scope === "global" && !Object.hasOwn(ref, "ability_id") ||
+      ref.scope === "ability" && typeof ref.ability_id === "string" && ID.test(ref.ability_id))
 }
 
 function isSelection(value: unknown): value is EvidenceSelection {

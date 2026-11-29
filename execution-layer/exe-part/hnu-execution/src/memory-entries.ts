@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util"
 import { Conflict, ID, type Files, type SavedMemoryMarkdown } from "./files.ts"
 import { compareTimestamps } from "./message-tools.ts"
-import type { MemoryEntry, MemorySource, VerifiedMemoryEdit } from "./memory-types.ts"
+import type { MemoryEntry, MemoryEntryRef, MemorySource, VerifiedMemoryEdit } from "./memory-types.ts"
 import type { StoreError } from "./types.ts"
 
 type StoredEntry = MemoryEntry & { supported_at: string | null; user_text?: string }
@@ -23,7 +23,7 @@ type CorrectionResult = { code: "OK" | "REPLAYED"; entry: MemoryEntry } |
 // 消息服务代理为 8 MiB 读回回执预留 1 KiB，其余由 JSON 正文字符串使用。
 const memoryMarkdownLimit = 8 * 1024 * 1024 - 1024
 
-export const memoryEntryKey = (entry: { entry_id: string } & ({ scope: "global" } | { scope: "ability"; ability_id: string })) =>
+export const memoryEntryKey = (entry: MemoryEntryRef) =>
   entry.scope === "global" ? `global:${entry.entry_id}` : `ability:${entry.ability_id}:${entry.entry_id}`
 const sourceKey = (source: MemorySource) => `${source.note_id}:${source.kind}:${source.id}`
 const changesEntry = (before: StoredEntry | undefined, after: StoredEntry): boolean =>
@@ -35,7 +35,7 @@ function addBlock(document: string, block: string): string {
 
 function entryMarkers(id: string) {
   const marker = "memory-entry:" + id
-  return { start: "<!-- " + marker + " -->", end: "<!-- /" + marker + " -->" }
+  return { start: "<!-- " + marker, end: "<!-- /" + marker + " -->" }
 }
 
 const correctedMarker = "<!-- corrected-by-user -->\n"
@@ -48,7 +48,12 @@ function renderEntry(entry: MemoryEntry): string {
     ? abilitySources + entry.note_ids.map(id => `[${id}](../notes/${id}.json)`).join("、")
     : ""
   const corrected = entry.scope === "ability" && entry.corrected_by_user ? correctedMarker : ""
-  return `${start}\n${corrected}${bullet}${notes}\n${end}`
+  const exception = entry.exception
+    ? " exception=" + JSON.stringify({
+      applies_when: entry.exception.applies_when, rule: memoryEntryKey(entry.exception.rule),
+    }).replaceAll(">", "\\u003e")
+    : ""
+  return `${start}${exception} -->\n${corrected}${bullet}${notes}\n${end}`
 }
 
 const abilityTarget = (id: string) => "abilities/" + id + ".md"
@@ -62,7 +67,7 @@ function addAbilityLink(document: string, id: string, title: string): string {
 
 function entryBlock(document: string, id: string): string | undefined {
   const { start, end } = entryMarkers(id)
-  const first = new RegExp(`^${start}\\r?$`, "m").exec(document)
+  const first = new RegExp(`^${start}(?: exception=[^\\r\\n]*)? -->\\r?$`, "m").exec(document)
   if (!first) return
   const last = new RegExp(`^${end}\\r?$`, "gm")
   last.lastIndex = first.index + first[0].length
@@ -95,7 +100,9 @@ function restoresProtectedGlobal(edit: VerifiedMemoryEdit, entries: StoredEntry[
   if (edit.scope !== "global") return false
   const text = edit.text.trim()
   return entries.some(entry => {
-    if (text === entry.text.trim() || text === entry.user_text?.trim()) return true
+    if (!isDeepStrictEqual(edit.exception?.rule, entry.exception?.rule)) return false
+    if (edit.exception?.applies_when === entry.exception?.applies_when &&
+        (text === entry.text.trim() || text === entry.user_text?.trim())) return true
     if (edit.distinct_from?.includes(entry.entry_id)) return false
     return edit.sources.some(source => entry.sources.some(previous => source.kind === previous.kind && source.id === previous.id))
   })
@@ -457,6 +464,10 @@ export class MemoryEntries {
     const entries = new Map(current.map(entry => [memoryEntryKey(entry), entry]))
     const titles = new Map(current.flatMap(entry =>
       entry.scope === "ability" && entry.ability_title ? [[entry.ability_id, entry.ability_title] as const] : []))
+    for (const edit of edits) {
+      if (edit.scope === "ability" && edit.ability_title?.trim() && !titles.has(edit.ability_id))
+        titles.set(edit.ability_id, edit.ability_title)
+    }
     const top = { expected: markdown, markdown }
     const abilities = new Map<string, DocumentWrite>()
 
@@ -465,14 +476,14 @@ export class MemoryEntries {
       const previous = entries.get(key)
       if (previous?.corrected_by_user) continue
       if (!previous && restoresProtectedGlobal(edit, protectedGlobals)) continue
+      if (previous && edit.exception && !isDeepStrictEqual(edit.exception, previous.exception)) return
 
       let document: DocumentWrite = top
       let title: string | undefined
       if (edit.scope === "ability") {
         const { ability_id } = edit
-        title = titles.get(ability_id) ?? edit.ability_title
-        if (!title?.trim()) return
-        titles.set(ability_id, title)
+        title = titles.get(ability_id)
+        if (!title) return
         let draft = abilities.get(ability_id)
         if (!draft) {
           const original = await this.files.readMemoryAbility(ability_id)
@@ -495,6 +506,7 @@ export class MemoryEntries {
       const sources = new Map((previous?.sources ?? []).map(source => [sourceKey(source), source]))
       for (const source of [...edit.sources, ...(edit.history_sources ?? [])])
         if (!sources.has(sourceKey(source))) sources.set(sourceKey(source), source)
+      const exception = previous?.exception ?? edit.exception
       const entry = {
         entry_id: edit.entry_id,
         text: textChanges ? edit.text : previous.text,
@@ -503,6 +515,7 @@ export class MemoryEntries {
         supported_at: textChanges || supportsCurrent ? at : previousAt,
         corrected_by_user: false,
         active: true,
+        ...(exception ? { exception } : {}),
       }
       const updated: StoredEntry = edit.scope === "global" ? { ...entry, scope: "global" }
         : { ...entry, scope: "ability", ability_id: edit.ability_id, ability_title: title }
@@ -520,6 +533,15 @@ export class MemoryEntries {
       document.markdown = oldBlock ? document.markdown.replace(oldBlock, () => block) : addBlock(document.markdown, block)
     }
 
+    const exceptions = [...entries.values()].filter(entry => entry.exception)
+    for (const entry of plan.entries) {
+      if (!entry.exception) continue
+      const rule = entries.get(memoryEntryKey(entry.exception.rule))
+      if (!rule || rule.exception) return
+      if (exceptions.some(other => other !== entry && other.scope === entry.scope &&
+          (entry.scope === "global" || other.scope === "ability" && other.ability_id === entry.ability_id) &&
+          isDeepStrictEqual(other.exception, entry.exception))) return
+    }
     plan.documents = [...abilities.values(), top].filter(doc => doc.markdown !== doc.expected)
     return plan
   }

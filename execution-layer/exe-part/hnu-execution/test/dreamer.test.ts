@@ -104,6 +104,43 @@ test("Dreamer 审阅固定清单的原话，将长期课堂汇报偏好提交到
   assert.deepEqual(await host.readCommittedNote({ note_id: "n1" }), { code: "OK", note: notes[0] })
 })
 
+test("Dreamer 将同批明确限定场景的原话整理为独立例外", async t => {
+  const closing = original("m-closing", "以后课堂汇报 PPT 的末页都叫『待确认事项』。")
+  const defense = original("m-defense", "只有毕业答辩的 PPT 末页叫『致谢』。")
+  const rule = { scope: "ability" as const, ability_id: "slides", entry_id: "closing" }
+  const exception = { applies_when: "毕业答辩", rule }
+  const confirmedEdit = (record: RawRecord) => ({ expected_text: null, ability_title: "汇报 PPT", note_ids: ["n1"],
+    evidence: [{ note_id: "n1", kind: "message" as const, id: record.ref.id }] })
+  const edits = [
+    { ...rule, ...confirmedEdit(defense), entry_id: "defense-closing", text: "末页用致谢", exception },
+    { ...rule, ...confirmedEdit(closing), text: "末页用待确认事项" },
+  ]
+  const { host, loop, notes } = await setup(t, async ({ spec, tool }) => {
+    assert.match(spec.prompt, /一般规则可以在同一批创建/)
+    assert.match(spec.prompt, /同一场景的后续要求沿用例外的原 `entry_id`/)
+    assert.deepEqual(await tool("readReviewNote", { note_id: "n1" }), {
+      code: "OK", note: notes[0], records: [closing, defense], operations: [], missing_refs: [],
+    })
+    await tool("readReviewNote", { note_id: "n2" })
+    return { text: JSON.stringify({ edits }) }
+  }, {
+    firstNote: { content: "汇报 PPT 的一般末页和毕业答辩末页。", evidence_refs: [closing, defense]
+      .map(record => ({ kind: "message", id: record.ref.id })) },
+    readRawInBatch: readRaw(closing, defense, lasting),
+  })
+  assert.equal((await host.handleNotification(batch.notification_id, "allow")).code, "OK")
+  await runDreamer(host, loop, batch.notification_id)
+
+  assert.deepEqual(await host.memory.finishMemoryReview({ ...batch, edits }), {
+    code: "REPLAYED", ...batch, state: "completed", result: { reviewed_count: 2, changed_entries: 2 },
+  })
+  const entries = await host.memory.listEntries()
+  assert.deepEqual(entries.map(entry => [entry.entry_id, entry.text, entry.exception, entry.sources.map(source => source.text)]), [
+    ["closing", "末页用待确认事项", undefined, [closing.content]],
+    ["defense-closing", "末页用致谢", exception, [defense.content]],
+  ])
+})
+
 test("Dreamer 分析时用户纠正一条能力结论，写回只提交同能力下另一条提案", async t => {
   const slides = { scope: "ability", ability_id: "slides", ability_title: "课堂汇报" } as const
   const revision = { ...original("revision", "今后课堂汇报每句都写明主语。"), sent_at: "2026-11-03T09:00:00+08:00" }

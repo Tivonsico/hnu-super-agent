@@ -50,23 +50,41 @@
     return notes;
   }
 
+  function entryReference(ref) {
+    return ref.scope === 'global' ? '全局 · ' + ref.entry_id : '能力 · ' + ref.ability_id + '/' + ref.entry_id;
+  }
+
+  function entryDetails(entry) {
+    var body = node('div', 'wb-evidence-body');
+    body.append(node('p', 'wb-meta', '条目 ID · ' + entryReference(entry)));
+    if (entry.exception) {
+      body.append(
+        node('p', 'wb-meta', '状态 · ' + (entry.active ? '生效' : '已停用')),
+        node('p', 'wb-meta wb-node-copy', '适用场景 · ' + entry.exception.applies_when),
+        node('p', 'wb-meta', '覆盖规则 · ' + entryReference(entry.exception.rule))
+      );
+    }
+    if (entry.note_ids.length) body.append(entryNotes(entry));
+    return body;
+  }
+
   function entryView(entry, ability) {
-    if (!ability && !entry.note_ids.length) return node('p', 'wb-node-copy', entry.text);
     var entryPanel = node('details', 'wb-evidence');
     var heading = node('summary', '');
     var text = node('span', 'wb-node-copy', entry.text);
     var maintenance = node('span', 'wb-meta wb-memory-maintenance', '人工维护');
-    maintenance.hidden = !entry.corrected_by_user;
-    var notes = entryNotes(entry);
-    heading.append(text, maintenance);
-    entryPanel.append(heading, notes);
+    var details = entryDetails(entry);
+    heading.append(text);
+    if (entry.corrected_by_user) heading.append(maintenance);
+    entryPanel.append(heading, details);
     if (ability) {
       entryPanel.append(entryEditor(ability, entry, function (updated) {
-        var updatedNotes = entryNotes(updated);
-        notes.replaceWith(updatedNotes);
-        notes = updatedNotes;
+        var updatedDetails = entryDetails(updated);
+        details.replaceWith(updatedDetails);
+        details = updatedDetails;
         text.textContent = updated.text;
-        maintenance.hidden = !updated.corrected_by_user;
+        if (updated.corrected_by_user) heading.append(maintenance);
+        else maintenance.remove();
       }));
     }
     return entryPanel;

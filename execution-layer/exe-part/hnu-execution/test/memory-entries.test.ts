@@ -158,6 +158,43 @@ test("Dreamer 已保存计划时，直接编辑顶层文件仍优先于计划正
   assert.deepEqual([view?.text, view?.active, view?.corrected_by_user], ["留出讨论时间", true, true])
 })
 
+test("工作台只改例外正文时，场景、规则引用和原依据仍可回读", async t => {
+  const dot = await mkdtemp(resolve(tmpdir(), "hnu-scoped-correction-"))
+  t.after(() => rm(dot, { recursive: true, force: true }))
+  const files = new Files(dot)
+  const memory = new MemoryEntries(files)
+  const time = "2026-11-01T09:00:00Z"
+  const general = { ...textEdit("first", null, "待确认事项", time), entry_id: "closing" }
+  assert.deepEqual(await memory.applyReview("review-base", [general]), { code: "OK", changed_entries: 1 })
+  const exception = { applies_when: "毕业答辩", rule: { scope: "global" as const, entry_id: "closing" } }
+  const scoped = { ...textEdit("defense", null, "致谢", time), entry_id: "defense-closing", exception }
+  const ability = { ...scoped, scope: "ability" as const, ability_id: "slides", ability_title: "汇报演示" }
+  assert.deepEqual(await memory.applyReview("review-exceptions", [scoped, ability]), { code: "OK", changed_entries: 2 })
+
+  const { markdown } = await files.readUserMemory()
+  const scopedBlock = /(<!-- memory-entry:defense-closing[^\n]* -->\n)[\s\S]*?(<!-- \/memory-entry:defense-closing -->)/
+  const edited = markdown.replace(scopedBlock, "$1- 鸣谢\n  注明合作者\n$2")
+  assert.equal((await memory.saveUserMemory(markdown, edited)).code, "OK")
+  assert.equal((await memory.correctAbilityEntry("slides", scoped.entry_id, "致谢", "鸣谢\n注明合作者")).code, "OK")
+  assert.match(edited, /"applies_when":"毕业答辩","rule":"global:closing"} -->\n- 鸣谢/)
+  const reopened = new MemoryEntries(new Files(dot))
+  const views = await reopened.list()
+  assert.equal(views.find(entry => entry.entry_id === general.entry_id)?.text, "待确认事项")
+  const exceptions = views.filter(entry => entry.entry_id === scoped.entry_id)
+  assert.equal(exceptions.length, 2)
+  for (const entry of exceptions) {
+    assert.equal(entry.text, "鸣谢\n注明合作者")
+    assert.equal(entry.corrected_by_user, true)
+    assert.deepEqual(entry.exception, exception)
+    assert.deepEqual(entry.sources, scoped.sources)
+  }
+  assert.equal((await memory.saveUserMemory(edited, edited.replace(scopedBlock, ""))).code, "OK")
+  const repeated = { ...scoped, entry_id: "defense-renamed", exception: { ...exception, applies_when: "毕业论文答辩" } }
+  assert.deepEqual(await reopened.applyReview("review-repeat", [repeated]), { code: "OK", changed_entries: 0 })
+  assert.equal((await reopened.list({ scope: "global" })).find(entry => entry.entry_id === scoped.entry_id)?.active, false)
+  assert.doesNotMatch((await files.readUserMemory()).markdown, /defense-renamed|致谢|鸣谢/)
+})
+
 test("按本人原话的实际时刻维护同一条目，保留迟到和先后不明的来源", async t => {
   const dot = await mkdtemp(resolve(tmpdir(), "hnu-memory-order-"))
   t.after(() => rm(dot, { recursive: true, force: true }))
