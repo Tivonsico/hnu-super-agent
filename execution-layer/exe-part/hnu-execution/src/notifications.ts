@@ -1,5 +1,5 @@
 // 通知服务：登记、查询、处理、回执投递。所有来源（router/worker/Dreamer/DataBase）共用。
-import { ID, type Files } from "./files.ts"
+import { Conflict, ID, type Files } from "./files.ts"
 import type {
   HandledNotification, NoticeItem, Notification, NotificationOutcome,
   NotificationReceipt, OriginReceiptAck,
@@ -42,18 +42,25 @@ function bindNotices(ticket: Ticket, items: NoticeItem[]): NoticeItem[] {
 
 // 按 origin 投递处理回执。执行宿主为自己的 router/worker 注册，外部来源各自注册。
 export type ReceiptReceiver = (outcome: NotificationOutcome) => Promise<OriginReceiptAck>
+// 能在业务记录中原子保存答复的来源，用同一条记录完成判重和回执。
+type Receiver = ReceiptReceiver | {
+  saveAnswer: (outcome: NotificationOutcome, receivedAt: string) => Promise<OriginReceiptAck>
+  readAnswer: (id: string) => Promise<string | undefined>
+}
 
 const answerRequired = (n: NoticeItem): boolean =>
   !!n.options?.length || ["INPUT_NEEDED", "APPROVAL_REQUIRED", "APPROVAL_NEEDED", "ROUTE_REVIEW"].includes(n.code)
 
 export class Notifications {
   private files: Files
-  private receivers: Map<string, ReceiptReceiver>
-  constructor(files: Files, receivers: Record<string, ReceiptReceiver> = {}) {
+  private receivers: Map<string, Receiver>
+  private clock: () => string
+  constructor(files: Files, receivers: Record<string, ReceiptReceiver> = {}, clock = () => new Date().toISOString()) {
     this.files = files
     this.receivers = new Map(Object.entries(receivers))
+    this.clock = clock
   }
-  register(origin: string, receiver: ReceiptReceiver): void { this.receivers.set(origin, receiver) }
+  register(origin: string, receiver: Receiver): void { this.receivers.set(origin, receiver) }
 
   // host-tool：来源用自分配的 notification_id 发布。首次 pending，同内容重放 REPLAYED，异内容 CONFLICT。
   async record(n: Notification): Promise<NotificationReceipt | StoreError<"INVALID_INPUT" | "CONFLICT" | "STORE_UNAVAILABLE">> {
@@ -85,10 +92,11 @@ export class Notifications {
     })
   }
 
-  private async projectNotices(state?: "pending" | "handled"): Promise<NoticeItem[]> {
+  private async projectNotices(state?: "pending" | "handled", readAnswers = true): Promise<NoticeItem[]> {
     const all = await this.files.listRecords<NoticeItem>("notice")
     const grouped = new Map<string, NoticeItem[]>()
-    for (const item of all) {
+    for (const saved of all) {
+      const item = readAnswers ? await this.withSavedAnswer(saved) : saved
       const id = item.ticket_id ?? ""
       const group = grouped.get(id) ?? []
       group.push(item)
@@ -113,13 +121,22 @@ export class Notifications {
   }
 
   async get(id: string): Promise<NoticeItem | undefined> {
-    return this.files.getRecord<NoticeItem>("notice", id)
+    const item = await this.files.getRecord<NoticeItem>("notice", id)
+    return item && this.withSavedAnswer(item)
+  }
+
+  private async withSavedAnswer(item: NoticeItem): Promise<NoticeItem> {
+    const receiver = this.receivers.get(item.origin)
+    if (item.state !== "pending" || typeof receiver !== "object") return item
+    const answer = await receiver.readAnswer(item.id)
+    return answer === undefined ? item : { ...item, state: "handled", answer }
   }
 
   // 前端处理一条通知：校验答复，原子置 handled 并投递回执。重复同答复 REPLAYED，异答复 CONFLICT。
   async handle(id: string, answer?: string): Promise<HandledNotification | StoreError<"REF_NOT_FOUND" | "INVALID_INPUT" | "CONFLICT">> {
+    const receivedAt = this.clock()
     const previous = this.handles.get(id) ?? Promise.resolve()
-    const result = previous.then(() => this.handleOnce(id, answer))
+    const result = previous.then(() => this.handleOnce(id, answer, receivedAt))
     const settled = result.then(() => {}, () => {})
     this.handles.set(id, settled)
     try { return await result } finally { if (this.handles.get(id) === settled) this.handles.delete(id) }
@@ -127,8 +144,8 @@ export class Notifications {
 
   private handles = new Map<string, Promise<void>>()
 
-  private async handleOnce(id: string, answer?: string): Promise<HandledNotification | StoreError<"REF_NOT_FOUND" | "INVALID_INPUT" | "CONFLICT">> {
-    const item = (await this.projectNotices()).find(notice => notice.id === id)
+  private async handleOnce(id: string, answer: string | undefined, receivedAt: string): Promise<HandledNotification | StoreError<"REF_NOT_FOUND" | "INVALID_INPUT" | "CONFLICT">> {
+    const item = (await this.projectNotices(undefined, false)).find(notice => notice.id === id)
     if (!item) return { code: "REF_NOT_FOUND" }
     if (item.resolution) {
       const previous = await this.get(id)
@@ -149,16 +166,25 @@ export class Notifications {
     }
     // 记住所选答复；来源没收妥时，通知仍可用相同答复重试。
     const outcome: NotificationOutcome = { notification_id: id, state: "handled", ...(answer !== undefined ? { answer } : {}) }
-    const saved = await this.files.saveRecord("notice-answer", id, outcome)
-    if (saved.state === "conflict") return { code: "CONFLICT" }
-    if (!(await this.files.getRecord("notice-delivered", id))) {
-      const receiver = this.receivers.get(item.origin)
-      if (!receiver) throw new Error("notification receiver unavailable")
-      await receiver(outcome)
-      await this.files.putRecord("notice-delivered", id, { delivered: true })
+    const receiver = this.receivers.get(item.origin)
+    let code: "OK" | "REPLAYED" = "OK"
+    if (receiver && typeof receiver !== "function") {
+      try { code = (await receiver.saveAnswer(outcome, receivedAt)).code }
+      catch (error) {
+        if (error instanceof Conflict) return { code: "CONFLICT" }
+        throw error
+      }
+    } else {
+      const saved = await this.files.saveRecord("notice-answer", id, outcome)
+      if (saved.state === "conflict") return { code: "CONFLICT" }
+      if (!(await this.files.getRecord("notice-delivered", id))) {
+        if (!receiver) throw new Error("notification receiver unavailable")
+        await receiver(outcome)
+        await this.files.putRecord("notice-delivered", id, { delivered: true })
+      }
     }
     await this.files.putRecord("notice", id, { ...item, state: "handled", ...(answer !== undefined ? { answer } : {}) })
-    return { code: "OK", id, state: "handled" }
+    return { code, id, state: "handled" }
   }
 
 }

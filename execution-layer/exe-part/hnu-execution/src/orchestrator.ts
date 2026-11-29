@@ -7,6 +7,7 @@ import { PackageQueue } from "./package-queue.ts"
 import { Conflict, Files, ID } from "./files.ts"
 import { Tickets } from "./tickets.ts"
 import { Notifications } from "./notifications.ts"
+import { MemoryReviews } from "./memory-review.ts"
 import { MessageTools } from "./message-tools.ts"
 import { routerTools, workerTools, NATIVE_TOOLS } from "./tools.ts"
 import { deliveryRequestId, downloadOperationId, newTicketId, routerSessionId, workerSessionId } from "./ids.ts"
@@ -63,6 +64,7 @@ export class Orchestrator {
   private clock: () => string
   private tickets: Tickets
   readonly notices: Notifications
+  readonly memory: MemoryReviews
   private allowed = new Set<string>() // 已授权下载的 raw_id
 
   constructor(deps: OrchestratorDeps) {
@@ -77,7 +79,8 @@ export class Orchestrator {
     this.notices = new Notifications(this.files, {
       router: o => this.onRouterReceipt(o),
       worker: o => this.onWorkerReceipt(o),
-    })
+    }, this.clock)
+    this.memory = new MemoryReviews(this.files, this.notices, this.clock)
   }
 
   // —— Router：看门狗唤醒，判断并派发 ——
@@ -321,6 +324,7 @@ export class Orchestrator {
       msg: this.store, tickets: this.tickets, notices: this.notices, ticketId,
       workspace: this.workspace(ticketId), superdot: this.superdot, noteId: boundNoteId, sessionId,
       authorizeDownload: raw => this.allowed.has(raw),
+      onNoteCommitted: () => this.memory.check(),
     })
     return { sessionId, role: "worker", cwd: this.workspace(ticketId), prompt: this.prompts.worker, tools }
   }

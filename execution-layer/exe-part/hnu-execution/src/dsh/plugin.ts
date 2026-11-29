@@ -48,6 +48,8 @@ export async function apply(ctx: Context, config: HnuConfig): Promise<void> {
     store: new MessageTools(store), prompts,
   })
   await loop.restoreNativeWorkers(id => o.nativeWorkerSpec(id))
+  ctx.effect(() => () => o.memory.stop())
+  await o.memory.start()
   await o.resumePackages()
   ctx.effect(() => () => o.stopPackages())
   if (process.env.SUPERDOT_RUNTIME_ID) {

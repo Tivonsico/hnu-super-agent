@@ -1,0 +1,365 @@
+import { test, type TestContext } from "node:test"
+import assert from "node:assert/strict"
+import { EventEmitter, once } from "node:events"
+import { promises as fs } from "node:fs"
+import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { Files } from "../src/files.ts"
+import { Tickets } from "../src/tickets.ts"
+import { Orchestrator } from "../src/orchestrator.ts"
+import { Http, route } from "../src/http.ts"
+import { MessageTools } from "../src/message-tools.ts"
+import type { NoticeItem } from "../src/io.ts"
+import { FakeLoop } from "./fake-loop.ts"
+
+const start = "2026-11-02T09:00:00.000Z"
+
+async function fixture(t: TestContext) {
+  const dot = await mkdtemp(join(tmpdir(), "hnu-memory-"))
+  t.after(() => rm(dot, { recursive: true, force: true }))
+  const files = new Files(dot)
+  let time = start
+  const clock = () => time
+  const tickets = new Tickets(files, clock)
+  const workspace = join(dot, "work")
+  await mkdir(join(workspace, "notes"), { recursive: true })
+  async function create(id: string) {
+    const r = await tickets.create({ ticket_id: id, package_id: "pkg-" + id,
+      title: id, description: "课程", requirement: "整理材料" }, "router-" + id)
+    assert.equal(r.code, "OK")
+  }
+  async function note(ticket_id: string, note_id: string, node_id = ticket_id + "/" + note_id) {
+    await writeFile(join(workspace, "notes", note_id + ".json"), JSON.stringify({
+      ticket_id, note_id, session_id: "worker-" + ticket_id, created_at: "2025-01-01T00:00:00Z",
+      content: "课程材料", evidence_refs: [{ kind: "node", id: ticket_id + "/1" }],
+    }))
+    return tickets.append({ ticket_id, node: { node_id, kind: "note", text: "记录材料",
+      refs: [{ kind: "note", id: note_id }] } }, workspace)
+  }
+  return { dot, files, tickets, clock, create, note, setTime: (at: string) => { time = at } }
+}
+
+function openHost(s: Awaited<ReturnType<typeof fixture>>, files = new Files(s.dot), loop = new FakeLoop()) {
+  const offline = async () => { throw new Error("本用例不读取外部消息") }
+  const host = new Orchestrator({ superdot: s.dot, files, clock: s.clock,
+    loop, store: new MessageTools({ readPackage: offline, readRawInBatch: offline, download: offline }),
+    prompts: { router: "", worker: "" } })
+  const http = new Http(host)
+  async function pending(): Promise<NoticeItem[]> {
+    const reply = await route(http, "GET", ["notifications"], { state: "pending" }, () => ({}))
+    assert.equal(reply?.status, 200)
+    return (reply.body as { items: NoticeItem[] }).items
+  }
+  const answer = (id: string, value: string) =>
+    route(http, "POST", ["notifications", id, "handle"], {}, () => ({ answer: value }))!
+  return { host, pending, answer }
+}
+
+test("从各工单的正式 note 节点按首次提交时间取数，含终止、并出及同单多轮", async t => {
+  const s = await fixture(t)
+  await s.create("A")
+  await s.create("B")
+  await s.create("C")
+  assert.equal((await s.note("A", "n1")).code, "OK")
+  s.setTime("2026-11-03T09:00:00.000Z")
+  assert.equal((await s.note("A", "n1")).code, "REPLAYED")
+  assert.equal((await s.note("A", "n1", "A/again")).code, "OK")
+  assert.equal((await s.note("A", "n2")).code, "OK")
+  assert.equal((await s.note("B", "n3")).code, "OK")
+  await s.files.append("A", { node_id: "A/stop", kind: "stop", text: "终止",
+    refs: [], created_at: s.clock() })
+  await s.tickets.merge({ source_ticket_id: "B", target_ticket_id: "C", operation_id: "join" })
+  await writeFile(s.files.notePath("orphan"), JSON.stringify({ note_id: "orphan" }))
+  await s.files.append("C", { node_id: "C/input", kind: "input", text: "参考资料",
+    refs: [{ kind: "note", id: "orphan" }], created_at: s.clock() })
+  const reopened = new Files(s.dot)
+  assert.deepEqual(await reopened.listCommittedNotes({}), { code: "OK", items: [
+    { note_id: "n1", ticket_id: "A", node_id: "A/n1", committed_at: start },
+    { note_id: "n2", ticket_id: "A", node_id: "A/n2", committed_at: "2026-11-03T09:00:00.000Z" },
+    { note_id: "n3", ticket_id: "B", node_id: "B/n3", committed_at: "2026-11-03T09:00:00.000Z" },
+  ] })
+})
+
+test("空集合与九份不提醒，第十份只产生一条带同意、稍后选项的工作台待办", async t => {
+  const s = await fixture(t)
+  const { host, pending } = openHost(s)
+  const request = (notification_id: string) => host.memory.requestMemoryReview({ notification_id })
+  assert.deepEqual(await request("empty"), { code: "OK", notification_id: null })
+  await s.create("A")
+  for (let i = 1; i <= 9; i++) assert.equal((await s.note("A", "n" + i)).code, "OK")
+  assert.deepEqual(await request("nine"), { code: "OK", notification_id: null })
+  assert.deepEqual(await pending(), [])
+  assert.equal((await s.note("A", "n10")).code, "OK")
+  assert.deepEqual(await Promise.all([request("review-1"), request("review-2")]), [
+    { code: "OK", notification_id: "review-1" }, { code: "REPLAYED", notification_id: "review-1" },
+  ])
+  const items = await pending()
+  assert.equal(items.length, 1)
+  assert.equal(items[0].id, "review-1")
+  assert.equal(items[0].origin, "Dreamer")
+  assert.deepEqual(items[0].options, [{ value: "allow", label: "同意" }, { value: "later", label: "稍后" }])
+  assert.deepEqual(await host.memory.readMemoryReview({ notification_id: "review-1" }), {
+    code: "OK", notification_id: "review-1", state: "pending", note_ids: [], result: null, remind_after: null,
+  })
+})
+
+test("运行中在首次正式提交满 168 小时唤醒；关机期间到期则在启动时补发", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const s = await fixture(t)
+  await s.create("A")
+  assert.equal((await s.note("A", "n1")).code, "OK")
+  const first = openHost(s)
+  s.setTime("2026-11-09T08:59:59.999Z")
+  await first.host.memory.start()
+  assert.deepEqual(await first.pending(), [])
+  s.setTime("2026-11-09T09:00:00.000Z")
+  t.mock.timers.tick(1)
+  await first.host.memory.stop()
+  const [invite] = await first.pending()
+  assert.ok(invite)
+
+  const reopened = openHost(s)
+  await reopened.host.memory.start()
+  assert.deepEqual((await reopened.pending()).map(n => n.id), [invite.id])
+  await reopened.host.memory.stop()
+
+  const offline = await fixture(t)
+  await offline.create("B")
+  assert.equal((await offline.note("B", "older")).code, "OK")
+  offline.setTime("2026-11-10T12:00:00.000Z")
+  const afterDowntime = openHost(offline)
+  await afterDowntime.host.memory.start()
+  assert.equal((await afterDowntime.pending()).length, 1)
+  await afterDowntime.host.memory.stop()
+})
+
+test("同意时固定清单；工作台写 handled 中断后，重启和答复重投保留原批次", async t => {
+  const s = await fixture(t)
+  await s.create("A")
+  await s.note("A", "n1")
+  s.setTime("2026-11-09T09:00:00.000Z")
+  const first = openHost(s, s.files)
+  await first.host.memory.start()
+  const [invite] = await first.pending()
+  await s.note("A", "n2")
+  const original = s.files.putRecord.bind(s.files)
+  t.mock.method(s.files, "putRecord", async (kind: string, id: string, record: object) => {
+    if (kind === "notice" && "state" in record && record.state === "handled") throw new Error("模拟通知回执中断")
+    return original(kind, id, record)
+  })
+  await assert.rejects(first.answer(invite.id, "allow"), /模拟通知回执中断/)
+  await first.host.memory.stop()
+  const reopened = openHost(s)
+  const batch = { notification_id: invite.id }
+  const confirmed = { code: "OK", ...batch, state: "confirmed", note_ids: ["n1", "n2"], result: null, remind_after: null }
+  assert.deepEqual(await reopened.host.memory.readMemoryReview(batch), confirmed)
+  await s.note("A", "n3")
+  await reopened.host.memory.start()
+  assert.deepEqual(await reopened.pending(), [])
+  assert.equal((await reopened.answer(invite.id, "later")).status, 409)
+  const handled = { id: invite.id, state: "handled" }
+  assert.deepEqual(await reopened.answer(invite.id, "allow"), { status: 200, body: { code: "REPLAYED", ...handled } })
+  assert.deepEqual(await reopened.host.memory.receiveNotificationReceipt({ ...batch, state: "handled", answer: "allow" }), { code: "REPLAYED" })
+  assert.deepEqual(await reopened.host.memory.readMemoryReview(batch), confirmed)
+  assert.deepEqual(await reopened.host.memory.requestMemoryReview({ notification_id: "next" }), { code: "REPLAYED", ...batch })
+  assert.deepEqual(await reopened.pending(), [])
+  await reopened.host.memory.stop()
+})
+
+test("稍后从首次答复起满 24 小时才重新邀请，重启、重投及新增 Note 均保留到期时刻", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const s = await fixture(t)
+  await s.create("A")
+  for (let i = 1; i <= 10; i++) await s.note("A", "n" + i)
+  const first = openHost(s)
+  await first.host.memory.start()
+  const [invite] = await first.pending()
+  const batch = { notification_id: invite.id }
+  s.setTime("2026-11-02T11:00:00.000Z")
+  assert.deepEqual(await first.answer(invite.id, "later"), {
+    status: 200, body: { code: "OK", id: invite.id, state: "handled" },
+  })
+  await first.host.memory.stop()
+  s.setTime("2026-11-03T10:59:59.999Z")
+  const reopened = openHost(s)
+  await reopened.host.memory.start()
+  await s.note("A", "extra")
+  assert.deepEqual(await reopened.host.memory.requestMemoryReview({ notification_id: "early" }), { code: "OK", notification_id: null })
+  assert.deepEqual(await reopened.answer(invite.id, "later"), {
+    status: 200, body: { code: "REPLAYED", id: invite.id, state: "handled" },
+  })
+  assert.deepEqual(await reopened.host.memory.receiveNotificationReceipt({ ...batch, state: "handled", answer: "later" }), { code: "REPLAYED" })
+  assert.deepEqual(await reopened.host.memory.readMemoryReview(batch), {
+    code: "OK", ...batch, state: "deferred", note_ids: [], result: null, remind_after: "2026-11-03T11:00:00.000Z",
+  })
+  assert.deepEqual(await reopened.pending(), [])
+  s.setTime("2026-11-03T11:00:00.000Z")
+  t.mock.timers.tick(1)
+  await reopened.host.memory.stop()
+  const next = await reopened.pending()
+  assert.equal(next.length, 1)
+  assert.notEqual(next[0].id, invite.id)
+  assert.equal((await reopened.answer(next[0].id, "allow")).status, 200)
+  const confirmed = await reopened.host.memory.readMemoryReview({ notification_id: next[0].id })
+  assert.equal(confirmed.code, "OK")
+  assert.deepEqual(confirmed.note_ids, ["n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8", "n9", "n10", "extra"])
+})
+
+test("Worker 正式提交第十份 Note 时，运行中的宿主即时发出邀请", async t => {
+  const s = await fixture(t)
+  await s.create("A")
+  for (let i = 1; i <= 9; i++) await s.note("A", "n" + i)
+  const loop = new FakeLoop({ worker: [async ({ binding, tool }) => {
+    const { workspace, ticket_id, session_id, note_id } = binding
+    await mkdir(join(workspace, "notes"), { recursive: true })
+    await writeFile(join(workspace, "notes", note_id + ".json"), JSON.stringify({ ticket_id,
+      session_id, note_id, created_at: start, content: "补充材料", evidence_refs: [{ kind: "node", id: "A/1" }] }))
+    assert.deepEqual(await tool("appendTicketNote", { ticket_id, node: { node_id: "A/last", kind: "note",
+      text: "已保存", refs: [{ kind: "note", id: note_id }] } }), { code: "OK" })
+  }] })
+  const { host, pending } = openHost(s, s.files, loop)
+  await host.memory.start()
+  t.after(() => host.memory.stop())
+  assert.deepEqual(await pending(), [])
+  const receipt = await host.action({ operation: "supplement", operation_id: "more", ticket_id: "A", text: "补一份材料" })
+  assert.equal(receipt.code, "ACCEPTED")
+  assert.equal((await pending()).length, 1)
+})
+
+test("延期已保存但工作台回执中断，启动时收起旧待办；到期后恢复的数据不足十份须继续等待", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const s = await fixture(t)
+  await s.create("A")
+  await s.create("B")
+  for (let i = 1; i <= 9; i++) await s.note("A", "n" + i)
+  await s.note("B", "n10")
+  const first = openHost(s, s.files)
+  await first.host.memory.start()
+  const [invite] = await first.pending()
+  const write = s.files.putRecord.bind(s.files)
+  t.mock.method(s.files, "putRecord", async (kind: string, id: string, record: object) => {
+    if (kind === "notice") throw new Error("模拟通知回执中断")
+    return write(kind, id, record)
+  })
+  await assert.rejects(first.answer(invite.id, "later"), /模拟通知回执中断/)
+  await first.host.memory.stop()
+  // 用仅有 A 的工单副本恢复宿主，覆盖到期时待整理集合已变化的情况。
+  await rename(s.files.ticketPath("B"), join(s.dot, "B.jsonl"))
+  s.setTime("2026-11-03T08:59:59.999Z")
+  const recovered = openHost(s)
+  await recovered.host.memory.start()
+  assert.deepEqual(await recovered.pending(), [])
+  assert.equal((await recovered.answer(invite.id, "later")).status, 200)
+  s.setTime("2026-11-03T09:00:00.000Z")
+  t.mock.timers.tick(1)
+  await recovered.host.memory.stop()
+  assert.deepEqual(await recovered.pending(), [])
+})
+
+test("首次延期时批次暂不可写，异答复冲突，跨进程原样重投仍从首次答复计时", async t => {
+  const s = await fixture(t)
+  await s.create("A")
+  await s.note("A", "n1")
+  s.setTime("2026-11-09T09:00:00.000Z")
+  const first = openHost(s, s.files)
+  await first.host.memory.start()
+  const [invite] = await first.pending()
+  const write = s.files.putRecord.bind(s.files)
+  t.mock.method(s.files, "putRecord", (kind: string, id: string, record: object) => {
+    if (kind === "memory-review") throw new Error("模拟批次存储不可写")
+    return write(kind, id, record)
+  })
+  await assert.rejects(first.answer(invite.id, "later"), /模拟批次存储不可写/)
+  await first.host.memory.stop()
+  const retry = openHost(s)
+  s.setTime("2026-11-09T12:00:00.000Z")
+  assert.equal((await retry.answer(invite.id, "allow")).status, 409)
+  const outcome = { notification_id: invite.id, state: "handled" as const }
+  await assert.rejects(retry.host.memory.receiveNotificationReceipt({ ...outcome, answer: "allow" }), /CONFLICT/)
+  assert.deepEqual(await retry.host.memory.receiveNotificationReceipt({ ...outcome, answer: "later" }), { code: "OK" })
+  assert.equal((await retry.answer(invite.id, "later")).status, 200)
+  const saved = await retry.host.memory.readMemoryReview({ notification_id: invite.id })
+  assert.equal(saved.code, "OK")
+  assert.equal(saved.remind_after, "2026-11-10T09:00:00.000Z")
+})
+
+test("工作台完成回执写入失败后持续运行，到期列表中只有新邀请", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const s = await fixture(t)
+  await s.create("A")
+  await s.note("A", "n1")
+  s.setTime("2026-11-09T09:00:00.000Z")
+  const app = openHost(s, s.files)
+  await app.host.memory.start()
+  const [old] = await app.pending()
+  const write = s.files.putRecord.bind(s.files)
+  const fault = t.mock.method(s.files, "putRecord", (kind: string, id: string, record: object) => {
+    if (kind === "notice") throw new Error("模拟通知回执中断")
+    return write(kind, id, record)
+  })
+  await assert.rejects(app.answer(old.id, "later"), /模拟通知回执中断/)
+  fault.mock.restore()
+  assert.deepEqual(await app.pending(), [])
+  s.setTime("2026-11-10T09:00:00.000Z")
+  t.mock.timers.tick(24 * 60 * 60 * 1000)
+  await app.host.memory.stop()
+  const items = await app.pending()
+  assert.equal(items.length, 1)
+  assert.notEqual(items[0].id, old.id)
+})
+
+test("两张工单交错发布 Note 时，清单对应同一次正式提交边界", async t => {
+  const s = await fixture(t)
+  await s.create("A")
+  await s.create("B")
+  const writes = new EventEmitter()
+  const publishingA = once(writes, "publishing A")
+  const releaseA = once(writes, "release A")
+  const publishedFileB = once(writes, "published B file")
+  const renameFile = fs.rename.bind(fs)
+  t.mock.method(fs, "rename", async (...args: Parameters<typeof fs.rename>) => {
+    if (args[1] === s.files.ticketPath("A")) {
+      writes.emit("publishing A")
+      await releaseA
+    }
+    await renameFile(...args)
+    if (args[1] === s.files.notePath("b")) writes.emit("published B file")
+  })
+  const a = s.note("A", "a")
+  await publishingA
+  const snapshot = s.files.listCommittedNotes()
+  const b = s.note("B", "b")
+  await publishedFileB
+  writes.emit("release A")
+  const result = await snapshot
+  assert.deepEqual((await Promise.all([a, b])).map(r => r.code), ["OK", "OK"])
+  assert.equal(result.code, "OK")
+  assert.deepEqual(result.items.map(r => r.note_id), ["a"])
+})
+
+test("工作台和来源回执共用首次同意的固定清单，异答复不会占用原答复", async t => {
+  const s = await fixture(t)
+  await s.create("A")
+  await s.note("A", "n1")
+  s.setTime("2026-11-09T09:00:00.000Z")
+  const app = openHost(s, s.files)
+  await app.host.memory.start()
+  const [invite] = await app.pending()
+  const batch = { notification_id: invite.id }
+  const allow = { ...batch, state: "handled" as const, answer: "allow" }
+  const write = s.files.putRecord.bind(s.files)
+  t.mock.method(s.files, "putRecord", (kind: string, id: string, record: object) => {
+    if (kind === "memory-review") throw new Error("模拟清单写入中断")
+    return write(kind, id, record)
+  })
+  await assert.rejects(app.host.memory.receiveNotificationReceipt(allow), /模拟清单写入中断/)
+  await app.host.memory.stop()
+  await s.note("A", "n2")
+  const reopened = openHost(s)
+  assert.equal((await reopened.answer(invite.id, "later")).status, 409)
+  assert.equal((await reopened.answer(invite.id, "allow")).status, 200)
+  const confirmed = await reopened.host.memory.readMemoryReview(batch)
+  assert.equal(confirmed.code, "OK")
+  assert.deepEqual(confirmed.note_ids, ["n1"])
+})

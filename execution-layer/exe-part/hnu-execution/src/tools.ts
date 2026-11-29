@@ -19,6 +19,7 @@ export type WorkerCtx = {
   msg: MessageTools; tickets: Tickets; notices: Notifications
   ticketId: string; workspace: string; superdot: string; noteId: string; sessionId: string
   authorizeDownload(rawId: string): boolean
+  onNoteCommitted?(): Promise<void>
 }
 
 const readPackage = (ctx: { msg: MessageTools }): Tool => ({
@@ -112,6 +113,7 @@ export function workerTools(ctx: WorkerCtx): Tool[] {
         const checked = await checkAppend(args, ctx as AppendCtx)
         if ("code" in checked) return { ...checked, detail: explain(checked) }
         const r = await ctx.tickets.append({ ticket_id: ctx.ticketId, node: checked.node }, ctx.workspace)
+        if (checked.node.kind === "note" && (r.code === "OK" || r.code === "REPLAYED")) await ctx.onNoteCommitted?.()
         return r.code === "OK" || r.code === "REPLAYED" ? r : { ...r, detail: explain(r) }
       },
     },

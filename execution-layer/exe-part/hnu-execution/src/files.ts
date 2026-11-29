@@ -11,6 +11,9 @@ export const ID = /^[A-Za-z0-9][A-Za-z0-9_-]*$/
 
 export class Conflict extends Error {}
 
+export type CommittedNote = { note_id: string; ticket_id: string; node_id: string; committed_at: string }
+const noteCommits = "memory/notes"
+
 export type Saved = { state: "fresh" | "replay"; saved: unknown } | { state: "conflict" }
 
 async function publish(path: string, data: Buffer | string): Promise<void> {
@@ -112,7 +115,9 @@ export class Files {
       if (old.some(n => n.kind === "unblocked" && n.refs.some(ref => ref.kind === "node" && targets.includes(ref.id))))
         throw new Conflict()
     }
-    await publish(path, Buffer.concat([data, Buffer.from(`${JSON.stringify(node)}\n`)]))
+    const writeNode = () => publish(path, Buffer.concat([data, Buffer.from(`${JSON.stringify(node)}\n`)]))
+    if (node.kind === "note") await this.serializeWrite(noteCommits, writeNode)
+    else await writeNode()
     return true
   }
 
@@ -142,6 +147,33 @@ export class Files {
   async ticketIds(): Promise<string[]> {
     const names = await fs.readdir(join(this.superdot, "tickets")).catch(e => { if (e.code === "ENOENT") return []; throw e })
     return names.filter(n => n.endsWith(".jsonl")).map(n => n.slice(0, -6)).sort()
+  }
+
+  async listCommittedNotes(_args: Record<string, never> = {}): Promise<
+    { code: "OK"; items: CommittedNote[] } | { code: "STORE_UNAVAILABLE" }
+  > {
+    // 枚举与 note 引用的发布共用写队列，固定多张工单在同一时点的清单。
+    try { return { code: "OK", items: await this.serializeWrite(noteCommits, () => this.readNoteRefs()) } }
+    catch { return { code: "STORE_UNAVAILABLE" } }
+  }
+
+  private async readNoteRefs(): Promise<CommittedNote[]> {
+    const notes = new Map<string, CommittedNote>()
+    for (const ticket_id of await this.ticketIds()) {
+      const lines = await this.lines(ticket_id)
+      if (!lines) throw new Error("工单不可读：" + ticket_id)
+      const [, ...nodes] = lines
+      for (const node of nodes) {
+        if (node.kind !== "note") continue
+        for (const ref of node.refs) {
+          if (ref.kind !== "note") continue
+          const first = notes.get(ref.id)
+          if (!first || Date.parse(node.created_at) < Date.parse(first.committed_at))
+            notes.set(ref.id, { note_id: ref.id, ticket_id, node_id: node.node_id, committed_at: node.created_at })
+        }
+      }
+    }
+    return [...notes.values()].sort((a, b) => Date.parse(a.committed_at) - Date.parse(b.committed_at))
   }
 
   // 原操作按 operation_id 保存一次（Agent 可按路径读取）。
