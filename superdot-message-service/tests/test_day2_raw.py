@@ -1,16 +1,20 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 from noticehub.storage.raw_downloads import ask_download_file
 from noticehub.runtime.service import DigestService
 from noticehub.storage.attachment_files import AttachmentHTTPError
 from noticehub.storage.sqlite.store import Store
 from noticehub.platform.config import Settings
+from noticehub.web.webapp import TaskWebServer
 
 
 class RawRecordsTest(unittest.TestCase):
@@ -110,3 +114,72 @@ class RawRecordsTest(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"example file")
         return path
+
+
+class RawEvidenceHttpTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.directory = Path(temp.name)
+        settings = Settings.from_env(env={
+            "NOTICEHUB_DATA_DIR": str(self.directory),
+            "NOTICEHUB_LOG_DIR": str(self.directory / "logs"),
+            "NOTICEHUB_CONFIRMED_USER_SENDERS": "qq:24681, dingtalk:83001",
+            "NOTICEHUB_SELF_QQ": "83001",
+            "NOTICEHUB_GROUPS": "12345",
+        })
+        settings.web_host, settings.web_port = "127.0.0.1", 0
+        self.service = DigestService(settings, pushers=[])
+        self.store = self.service.store
+        web = TaskWebServer(settings, self.store)
+        self.assertTrue(web.start())
+        self.addCleanup(web.stop)
+        self.origin = "http://127.0.0.1:" + str(web.server.server_address[1])
+
+    def request(self, path, data=None):
+        request = Request(
+            self.origin + path, data=None if data is None else json.dumps(data).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            response = urlopen(request, timeout=3)
+        except HTTPError as error:
+            response = error
+        with response:
+            return response.status, json.load(response)
+
+    def test_package_and_batch_confirm_the_channel_sender_not_the_receiving_account_or_rule(self):
+        self.store.save_package_rule({"group_ids": ["12345"], "include_self": True})
+        for position, (sender, text) in enumerate([
+            (24681, " 以后课堂汇报用短句 "),
+            (83001, "接收账号发出的测试句"),
+            (24682, "群主的要求"),
+            (None, "旧消息缺少账号"),
+        ]):
+            status, receipt = self.service.receiver.handle_payload({
+                "post_type": "message", "message_type": "group", "group_id": 12345,
+                "self_id": 83001, "user_id": sender, "message_id": position + 1,
+                "sender": {"role": "owner"}, "time": 1795482000 + position,
+                "message": [{"type": "text", "data": {"text": text}}],
+            })
+            self.assertEqual((status, receipt["inserted"]), (200, True))
+        self.store.seal_message_packages(dt.datetime.now() + dt.timedelta(minutes=10))
+        package, = self.store.list_message_packages()
+        status, package_read = self.request("/api/packages/" + package["package_id"])
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            [(entry["sender_id"], entry.get("sender_is_confirmed_user"), entry["content"])
+             for entry in package_read["records"]],
+            [("24681", True, " 以后课堂汇报用短句 "), ("83001", None, "接收账号发出的测试句"),
+             ("24682", None, "群主的要求"), ("", None, "旧消息缺少账号")],
+        )
+        self.assertEqual(
+            [dt.datetime.fromisoformat(entry["sent_at"]) for entry in package_read["records"]],
+            [dt.datetime.fromtimestamp(1795482000 + position, tz=dt.timezone.utc) for position in range(4)],
+        )
+        refs = [entry["ref"]["id"] for entry in package_read["records"]]
+        self.assertEqual(self.request("/api/raw/batch", {"raw_ids": refs}), (200, {
+            "code": "OK", "missing_refs": [],
+            "records": [{key: value for key, value in entry.items() if key != "package_role"}
+                        for entry in package_read["records"]],
+        }))

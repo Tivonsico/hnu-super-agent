@@ -18,16 +18,19 @@ Web 路由以 [routes.py](../../../noticehub/web/routes.py) 为准。精确路�
 | --- | --- | --- | --- |
 | `GET` | `/api/execution/status` | 无 | `{configured, artifacts_available}`，分别表示执行地址和成果目录是否已配置。 |
 | `GET` | `/api/packages/{id}` | 消息包 ID | `{code:"OK",records,missing_refs}`。每条记录的 `package_role` 表示触发消息（`trigger`）、窗口内后续消息（`followup`）或回看历史（`history`）。手动任务的正文和附件均为 `trigger`。未封包或不存在回 404。 |
-| `POST` | `/api/raw/batch` | `{raw_ids: string[]}` | 同上。去重后按原发送时刻排序，同时刻保留首次出现顺序。 |
+| `POST` | `/api/raw/batch` | `{raw_ids: string[]}` | `{code:"OK",records,missing_refs}`。去重后按原发送时刻排序，同时刻保留首次出现顺序。 |
 | `POST` | `/api/raw/attachments` | `{operation_id,filename,content_base64}`，解码后每件上限 10 MiB | 首次回 201 `{code:"OK",ref:{id}}`，重放回 200 `REPLAYED`。 |
 | `POST` | `/api/raw/download` | `{raw_id,authorized?}`，另需执行宿主的 Bearer 令牌 | `{code:"OK",file_path}`。`file_path` 是同机可用的绝对路径。 |
 | `POST` | `/api/packages` | `{kind:"new_task",operation_id,text?,attachment_refs?}`，正文或附件至少一项 | 首次回 202 `QUEUED` 和 `package_ref`，重放回 200 `REPLAYED`。 |
 | `GET` | `/api/tickets` | 无 | 执行端工单列表。 |
 | `GET` | `/api/tickets/{id}` | 执行端工单 ID | `{code:"OK",ticket}`。 |
 | `POST` | `/api/tickets/actions` | `operation`、`operation_id` 及操作字段 | 由执行端确认操作，保留其状态码和回执。 |
+| `GET` | `/api/memory/notes/{id}` | 工单节点引用的 Note ID | `{code:"OK",note}`。`note` 含原正文和 `evidence_refs`。缺少正式 Note 或已提交的工单引用时回 404 `REF_NOT_FOUND`。 |
 | `GET` | `/api/notifications` | `state` 可选，取 `pending` 或 `handled` | 执行端通知列表。 |
 | `POST` | `/api/notifications/{id}/handle` | 通知 ID，JSON 对象 `{}` 或 `{answer}` | 执行端处理回执。 |
 | `GET` | `/api/artifacts/{ticket_id}/{filename}` | 执行端成果节点中登记的文件 | 附件字节。部署需配置 `NOTICEHUB_EXECUTION_DATA_ROOT`。 |
+
+读包和批读原件均返回带时区的 `sent_at`。匹配用户已确认渠道账号的发言返回 `sender_is_confirmed_user: true`。该字段缺失或为 `false` 时，调用方仍可读取原文，发言人的本人账号归属尚未确认。消息存储暂不可用时，两个接口均返回 503 `STORE_UNAVAILABLE`。
 
 执行侧 Router 使用既有的 `createTicket({package_id,ticket_id,title,description,requirement})` 登记 AI 从原包归纳的标题、简述和要求。工单前端从 `GET /api/tickets[/{id}]` 读取 `title`、`description.text` 及首个 `requirement` 节点。未取得 AI 字段时，已有关联包可按命中原文截取展示。
 

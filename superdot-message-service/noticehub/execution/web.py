@@ -1,4 +1,4 @@
-"""同源工单和通知接口，按执行宿主契约转发。"""
+"""同源工单、笔记和通知接口，按执行宿主契约转发。"""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import BinaryIO
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
-TICKET_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
+RECORD_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 OPERATIONS = {"supplement", "feedback", "stop", "resume", "recover", "merge", "confirm"}
 
 
@@ -24,11 +24,12 @@ def forward(execution, method: str, path: str, request_url: str, read_body) -> t
             if state not in (["pending"], ["handled"]):
                 return 400, {"code": "INVALID_INPUT"}
             path += "?state=" + state[0]
-    elif method == "GET" and path.startswith("/api/tickets/"):
-        ticket_id = unquote(path.removeprefix("/api/tickets/"))
-        if not TICKET_ID.fullmatch(ticket_id):
+    elif method == "GET" and path.startswith(("/api/tickets/", "/api/memory/notes/")):
+        prefix = "/api/tickets/" if path.startswith("/api/tickets/") else "/api/memory/notes/"
+        record_id = unquote(path.removeprefix(prefix))
+        if not RECORD_ID.fullmatch(record_id):
             return 400, {"code": "INVALID_INPUT"}
-        path = "/api/tickets/" + ticket_id
+        path = prefix + record_id
     elif method == "POST":
         if path != "/api/tickets/actions":
             parts = path.split("/")
@@ -60,7 +61,7 @@ def open_artifact(
     if len(parts) != 2:
         return 400, {"code": "INVALID_INPUT"}
     ticket_id, filename = (unquote(part) for part in parts)
-    if (not TICKET_ID.fullmatch(ticket_id) or not filename.strip() or filename in (".", "..")
+    if (not RECORD_ID.fullmatch(ticket_id) or not filename.strip() or filename in (".", "..")
             or filename.endswith((".", " ")) or any(char in '/\\:' or ord(char) < 32 for char in filename)):
         return 400, {"code": "INVALID_INPUT"}
 

@@ -112,7 +112,11 @@ class DigestService:
         self.store = (
             store
             if store is not None
-            else Store(settings.data_dir / "digest.sqlite3", retention_days=settings.message_retention_days)
+            else Store(
+                settings.data_dir / "digest.sqlite3",
+                retention_days=settings.message_retention_days,
+                confirmed_user_senders=settings.confirmed_user_senders,
+            )
         )
 
         self._bot = bot

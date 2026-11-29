@@ -9,6 +9,7 @@ import { Tickets } from "./tickets.ts"
 import { Notifications } from "./notifications.ts"
 import { MemoryReviews } from "./memory-review.ts"
 import { MessageTools } from "./message-tools.ts"
+import { readNoteEvidence } from "./note-evidence.ts"
 import { routerTools, workerTools, NATIVE_TOOLS } from "./tools.ts"
 import { deliveryRequestId, downloadOperationId, newTicketId, routerSessionId, workerSessionId } from "./ids.ts"
 import type { AgentLoop, AgentSpec, Tool } from "./ports.ts"
@@ -166,6 +167,7 @@ export class Orchestrator {
   private async commitOperation(req: SteerRequest | ConfirmRequest, ticketId: string, apply: () => Promise<void | OperationResult>): Promise<OperationResult> {
     if (typeof req?.operation_id !== "string" || !req.operation_id.trim() || typeof ticketId !== "string" || !ID.test(ticketId))
       return { code: "INVALID_INPUT" }
+    const receivedAt = this.clock()
     const id = req.operation_id
     const previous = this.operationLocks.get(id)
     let release!: () => void
@@ -173,7 +175,7 @@ export class Orchestrator {
     this.operationLocks.set(id, lock)
     try {
       await previous
-      const saved = await this.files.saveOperation(req)
+      const saved = await this.files.saveOperation(req, receivedAt)
       if (saved.state === "conflict") return { code: "CONFLICT" }
       if (req.operation !== "merge" && await this.files.getRecord("completed-operation", id)) return { replay: true }
       const outcome = await apply()
@@ -186,6 +188,14 @@ export class Orchestrator {
       release()
       if (this.operationLocks.get(id) === lock) this.operationLocks.delete(id)
     }
+  }
+
+  async readOperationEvidence({ operation_id }: { operation_id: string }) {
+    if (typeof operation_id !== "string" || !operation_id.trim()) return { code: "INVALID_INPUT" } as const
+    try {
+      const evidence = await this.files.operationEvidence(operation_id)
+      return evidence ? { code: "OK", ...evidence } as const : { code: "REF_NOT_FOUND" } as const
+    } catch { return { code: "STORE_UNAVAILABLE" } as const }
   }
 
   private async applyOperation(req: SteerRequest, ticketId: string): Promise<void | OperationResult> {
@@ -247,6 +257,8 @@ export class Orchestrator {
 
   // —— 视图 ——
   getTicket = (id: string) => this.tickets.ticket(id)
+  readCommittedNote = (args: { note_id: string }) => this.files.readCommittedNote(args)
+  readNoteEvidence = ({ note_id }: { note_id: string }) => readNoteEvidence(note_id, this.files, this.store, this.loop)
   listTickets = () => this.tickets.all()
   listNotifications = (state?: "pending" | "handled") => this.notices.list(state)
   handleNotification = (id: string, answer?: string) => this.notices.handle(id, answer)

@@ -126,6 +126,7 @@ class Day2HttpTest(TestCase):
         self.received = []
         self.replayed = threading.Event()
         self.tickets = {}
+        self.notes = {}
         test = self
 
         class ExecutionFixture(BaseHTTPRequestHandler):
@@ -159,6 +160,12 @@ class Day2HttpTest(TestCase):
                 self.assert_authorized()
                 if self.path == "/api/notifications?state=pending":
                     self.respond(200, {"code": "OK", "items": [{"id": "notice-1"}]})
+                elif self.path.startswith("/api/memory/notes/"):
+                    note = test.notes.get(self.path.removeprefix("/api/memory/notes/"))
+                    if note:
+                        self.respond(200, {"code": "OK", "note": note})
+                    else:
+                        self.respond(404, {"code": "REF_NOT_FOUND"})
                 else:
                     self.respond(200, {"code": "OK", "ticket": next(iter(test.tickets.values()))})
 
@@ -284,6 +291,24 @@ class Day2HttpTest(TestCase):
         self.assertEqual(self.request(path, authenticated=False)[0], 401)
         self.assertEqual(self.request("/api/artifacts/B/other.txt")[0], 404)
         self.assertEqual(self.request("/api/artifacts/B/%2e%2e%2Fsecret")[0], 400)
+
+    def test_workbench_can_read_the_note_referenced_by_a_ticket(self):
+        note = {"note_id": "n-B", "ticket_id": "B", "session_id": "worker-B",
+                "created_at": "2026-11-23T09:00:00+08:00", "content": "正式笔记\n保留原话。",
+                "evidence_refs": [{"kind": "operation", "id": "reply-B"}]}
+        self.notes["n-B"] = note
+        self.tickets["pkg"] = {"ticket_id": "B", "nodes": [
+            {"kind": "note", "refs": [{"kind": "note", "id": "n-B"}]},
+        ]}
+
+        status, body = self.request("/api/tickets/B")
+        self.assertEqual(status, 200)
+        ref, = body["ticket"]["nodes"][0]["refs"]
+        path = "/api/memory/notes/" + ref["id"]
+        self.assertEqual(self.request(path), (200, {"code": "OK", "note": note}))
+        self.assertEqual(self.request(path, authenticated=False)[0], 401)
+        self.assertEqual(self.request("/api/memory/notes/missing"), (404, {"code": "REF_NOT_FOUND"}))
+        self.assertEqual(self.request("/api/memory/notes/%2E%2E%2Fnotes"), (400, {"code": "INVALID_INPUT"}))
 
     def test_tokenless_loopback_rejects_an_unrecognized_host_header(self):
         self.web.server.token = ""

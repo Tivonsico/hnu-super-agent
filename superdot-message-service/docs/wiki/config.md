@@ -10,6 +10,7 @@
 | --- | --- | --- |
 | `NOTICEHUB_GROUPS` | 空 | 要处理的群号，逗号分隔。**留空 = 一个群都不处理**（不会默认全收） |
 | `NOTICEHUB_QQ_PRIVATE_IDS` | 空 | 要订阅的 QQ 私聊账号，逗号分隔。也可以在设置页保存。 |
+| `NOTICEHUB_CONFIRMED_USER_SENDERS` | 空 | 用户确认属于本人的渠道账号，填写 `渠道:发言账号 ID`，多项用逗号分隔，如 `qq:123456789,dingtalk:234567890`。使用渠道提供的稳定账号 ID，保存后重启消息服务。 |
 | `NOTICEHUB_GROUP_ALIASES` | 空 | 群号到中文名的映射，例如 `123456=学院通知群` |
 | `NOTICEHUB_QUIET_GROUPS` | 空 | 低优先级群：不触发紧急推送，普通讨论不进摘要 |
 | `NOTICEHUB_IMMEDIATE_GROUPS` | 空 | 即时处理群：不等合并窗口，下一轮直接处理，适合测试群 |

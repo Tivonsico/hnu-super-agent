@@ -770,37 +770,50 @@ window.superdotWorkbench = (function () {
     });
   }
 
-  function packageEvidence(id) {
+  function evidenceDisclosure(label, path, renderEvidence) {
     var disclosure = node('details', 'wb-evidence');
     var output = node('div', 'wb-evidence-body');
-    disclosure.append(node('summary', '', '查看原始消息'), output);
+    disclosure.append(node('summary', '', label), output);
     var requested = false;
     disclosure.addEventListener('toggle', function () {
       if (!disclosure.open || requested) return;
       requested = true;
       output.textContent = '正在读取原文…';
-      api('/api/packages/' + encodeURIComponent(id)).then(function (data) {
+      api(path).then(function (data) {
         requireCode(data, ['OK']);
         output.replaceChildren();
-        var records = node('ul', 'wb-records');
-        data.records.forEach(function (record) {
-          var item = node('li', '');
-          var fileState = {NOT_DOWNLOADED: '未下载', DOWNLOADED: '已下载', UNAVAILABLE: '文件不可用'};
-          item.append(node('span', 'wb-meta', [sources[record.source] || record.source, record.sender_id,
-            dateLabel(record.sent_at), fileState[record.download_state]].filter(Boolean).join(' · ')),
-            node('p', '', record.content));
-          records.append(item);
-        });
-        if (records.childElementCount) output.append(records);
-        else output.append(node('p', '', '此消息包暂无可读原文。'));
-        if (data.missing_refs.length) output.append(node('p', 'wb-meta',
-          '缺失的原始记录 ' + data.missing_refs.map(function (ref) { return ref.id; }).join('、')));
+        renderEvidence(output, data);
       }).catch(function (error) {
         requested = false;
         output.textContent = error.message + ' 关闭后重新展开可重试。';
       });
     });
     return disclosure;
+  }
+
+  function packageEvidence(id) {
+    return evidenceDisclosure('查看原始消息', '/api/packages/' + encodeURIComponent(id), function (output, data) {
+      var records = node('ul', 'wb-records');
+      data.records.forEach(function (record) {
+        var item = node('li', '');
+        var fileState = {NOT_DOWNLOADED: '未下载', DOWNLOADED: '已下载', UNAVAILABLE: '文件不可用'};
+        item.append(node('span', 'wb-meta', [sources[record.source] || record.source, record.sender_id,
+          dateLabel(record.sent_at), fileState[record.download_state]].filter(Boolean).join(' · ')),
+          node('p', '', record.content));
+        records.append(item);
+      });
+      if (records.childElementCount) output.append(records);
+      else output.append(node('p', '', '此消息包暂无可读原文。'));
+      if (data.missing_refs.length) output.append(node('p', 'wb-meta',
+        '缺失的原始记录 ' + data.missing_refs.map(function (ref) { return ref.id; }).join('、')));
+    });
+  }
+
+  function noteEvidence(id) {
+    return evidenceDisclosure('查看笔记原文', '/api/memory/notes/' + encodeURIComponent(id), function (output, data) {
+      if (data.note?.note_id !== id || typeof data.note.content !== 'string') throw new Error('未收到对应的笔记原文。');
+      output.append(node('p', 'wb-node-copy', data.note.content));
+    });
   }
 
   function ticketIdsForPackage(id) {
@@ -978,6 +991,8 @@ window.superdotWorkbench = (function () {
           references.append(result);
         } else if (ref.kind === 'attachment') {
           references.append(node('li', '', '附件 ' + ref.id));
+        } else if (ref.kind === 'note') {
+          item.append(noteEvidence(ref.id));
         }
       });
       if (references.childElementCount) item.append(references);

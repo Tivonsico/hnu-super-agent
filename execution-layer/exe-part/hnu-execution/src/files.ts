@@ -245,14 +245,29 @@ export class Files {
     return [...notes.values()].sort((a, b) => Date.parse(a.committed_at) - Date.parse(b.committed_at))
   }
 
-  // 原操作按 operation_id 保存一次（Agent 可按路径读取）。
-  async saveOperation(op: { operation_id: string }): Promise<Saved> {
-    return this.saveJson(this.operationPath(op.operation_id), op)
+  // 先持久保存宿主证据，再发布 Worker 读取的原请求。旧原件不补接收时间。
+  async saveOperation<T extends { operation_id: string }>(op: T, firstReceivedAt?: string): Promise<Saved> {
+    const id = op.operation_id
+    const path = this.operationPath(id)
+    return this.serializeWrite(path, async () => {
+      if (firstReceivedAt !== undefined && !(await read(path))) {
+        const previous = await this.getRecord<OperationEvidence>("operation-evidence", id)
+        if (previous && JSON.stringify(previous.operation) !== JSON.stringify(op)) return { state: "conflict" }
+        if (!previous) await this.putRecord("operation-evidence", id, { operation: op, first_received_at: firstReceivedAt })
+      }
+      return this.saveJson(path, op)
+    })
   }
 
   async operation(id: string): Promise<Record<string, unknown> | undefined> {
     const data = await read(this.operationPath(id))
     return data && JSON.parse(data.toString("utf8"))
+  }
+
+  async operationEvidence(id: string): Promise<OperationEvidence | undefined> {
+    const operation = await this.operation(id)
+    const evidence = await this.getRecord<OperationEvidence>("operation-evidence", id)
+    return evidence ?? (operation && { operation, first_received_at: null })
   }
 
   // 宿主私有状态（接管、待投递、通知）。按 kind/id 幂等保存，不供 Agent 读取。
@@ -316,6 +331,8 @@ export class Files {
     await fs.symlink(log, path)
   }
 }
+
+export type OperationEvidence = { operation: Record<string, unknown>; first_received_at: string | null }
 
 // 从固定头和节点生成工单视图：可见性按节点顺序计算，包与笔记索引按首次引用去重。
 export function view([header, ...nodes]: [TicketHeader, ...Node[]]): Ticket {

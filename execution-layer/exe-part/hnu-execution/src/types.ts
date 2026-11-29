@@ -15,6 +15,7 @@ export type RawRecord = {
   conversation_id: string
   message_id: string
   sender_id: string
+  sender_is_confirmed_user?: boolean
   sent_at: string                // 带时区 ISO 8601
   reply_to_message_id: string | null
   content: string                // 文字为原话，文件为文件名

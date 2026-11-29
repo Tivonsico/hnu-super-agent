@@ -401,9 +401,12 @@ def _digest_payload_items(payload: Any) -> list[Any]:
 
 
 class Store(WorkOrderRepository):
-    def __init__(self, path: Any, *, retention_days: int = 30) -> None:
+    def __init__(
+        self, path: Any, *, retention_days: int = 30, confirmed_user_senders: Sequence[str] = (),
+    ) -> None:
         self.path = Path(path)
         self.retention_days = _as_int(retention_days, 30)
+        self.confirmed_user_senders = frozenset(confirmed_user_senders)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.messages_audit = self.path.parent / "messages.jsonl"
         self.digests_audit = self.path.parent / "digests.jsonl"
@@ -756,11 +759,11 @@ class Store(WorkOrderRepository):
 
     def read_package(self, package_id: str) -> dict:
         with self._connect() as connection:
-            return raw_records.read_package(connection, package_id)
+            return raw_records.read_package(connection, package_id, confirmed_user_senders=self.confirmed_user_senders)
 
     def read_raw_in_batch(self, raw_ids: list[str]) -> dict:
         with self._connect() as connection:
-            return raw_records.read_raw_in_batch(connection, raw_ids)
+            return raw_records.read_raw_in_batch(connection, raw_ids, confirmed_user_senders=self.confirmed_user_senders)
 
     def package_conversations(self, package_ids: list[str]) -> dict[str, dict[str, str]]:
         ids = list(dict.fromkeys(package_ids))

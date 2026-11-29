@@ -34,6 +34,7 @@ EXPECTED_GET = {
     "/api/inbox",
     "/api/inbox/image",
     "/api/lab/rules",
+    "/api/memory/notes/<id>",
     "/api/meta",
     "/api/napcat/doctor",
     "/api/napcat/groups",
@@ -96,6 +97,7 @@ EXPECTED_POST = {
     "/api/chaoxing/auto_cookie",
     "/api/chaoxing/cookie/validate",
     "/api/dingtalk/scan",
+    "/api/dsh/session",
     "/api/firewall/allow",
     "/api/history/fetch",
     "/api/history/fetch/cancel",
@@ -210,6 +212,7 @@ class RoutesTableTests(unittest.TestCase):
                 ("/js/", True, "/js/*"),
                 ("/api/packages/", False, "/api/packages/<id>"),
                 ("/api/tickets/", False, "/api/tickets/<id>"),
+                ("/api/memory/notes/", False, "/api/memory/notes/<id>"),
                 ("/api/artifacts/", False, "/api/artifacts/<id>"),
             ],
         )

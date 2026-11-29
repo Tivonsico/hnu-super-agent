@@ -1,5 +1,5 @@
 // 执行层依赖的外部能力。MessageStore 由消息层实现，AgentLoop 由 DSH 适配层实现。
-import type { RawBatch, StoreError } from "./types.ts"
+import type { EvidenceRef, RawBatch, StoreError } from "./types.ts"
 
 export interface MessageStore {
   readPackage(packageId: string): Promise<RawBatch | StoreError<"INVALID_INPUT" | "REF_NOT_FOUND" | "STORE_UNAVAILABLE">>
@@ -40,4 +40,5 @@ export interface AgentLoop {
   exists(sessionId: string): Promise<boolean>
   create(spec: AgentSpec): Promise<Agent>
   resume(spec: AgentSpec): Promise<Agent>
+  readRelayRefs(sessionId: string, noteId: string): Promise<EvidenceRef[]>
 }

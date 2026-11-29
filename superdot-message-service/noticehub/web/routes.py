@@ -143,6 +143,7 @@ GET_PATTERN_ROUTES: tuple[tuple[str, str, bool, str], ...] = (
     ("/js/", "_route_get_js", True, "/js/*"),
     ("/api/packages/", "_route_get_package", False, "/api/packages/<id>"),
     ("/api/tickets/", "_route_execution_proxy", False, "/api/tickets/<id>"),
+    ("/api/memory/notes/", "_route_execution_proxy", False, "/api/memory/notes/<id>"),
     ("/api/artifacts/", "_route_get_artifact", False, "/api/artifacts/<id>"),
 )
 

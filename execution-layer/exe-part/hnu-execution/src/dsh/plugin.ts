@@ -62,7 +62,7 @@ export async function apply(ctx: Context, config: HnuConfig): Promise<void> {
   }
   const http = new Http(o)
   // 对外接口只在回环 Web 服务上提供。
-  const disposers = ["/api/tickets", "/api/notifications", "/api/router"].map(path => ctx.webServer.register({
+  const disposers = ["/api/tickets", "/api/notifications", "/api/router", "/api/memory/notes"].map(path => ctx.webServer.register({
     kind: "prefix", path,
     handler: async (req: IncomingMessage, res: ServerResponse) => {
       const url = new URL(req.url ?? "/", "http://localhost")

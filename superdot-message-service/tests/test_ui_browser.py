@@ -529,6 +529,48 @@ class QrViewportBrowserTest(unittest.TestCase):
                 safe_close(context)
                 browser.close()
 
+    def test_execution_note_opens_the_committed_content_and_retries_a_failed_read(self) -> None:
+        stamp = "2026-11-23T09:00:00+08:00"
+        content = "已核对展示要求。\n末页保留待确认事项。"
+        note = {"note_id": "n-A", "ticket_id": "A", "session_id": "worker-A", "created_at": stamp,
+                "content": content, "evidence_refs": [{"kind": "operation", "id": "reply-A"}]}
+        ticket = {
+            "ticket_id": "A", "title": "实验报告", "created_at": stamp,
+            "description": {"text": "整理材料", "visible": 1}, "note_refs": [{"id": "n-A"}], "package_refs": [],
+            "nodes": [{"node_id": "A/1", "kind": "note", "text": "执行摘要", "created_at": stamp,
+                       "refs": [{"kind": "note", "id": "n-A"}]}],
+        }
+        view = {"ticket": ticket, "available_package_ids": []}
+        replies = iter([(503, {"code": "STORE_UNAVAILABLE"}), (200, {"code": "OK", "note": note})])
+
+        def read_note(route):
+            status, body = next(replies)
+            route.fulfill(status=status, json=body)
+
+        with sync_playwright() as runner:
+            browser = runner.chromium.launch(channel=BROWSER_CHANNEL, headless=True)
+            context = browser.new_context()
+            page = context.new_page()
+            try:
+                page.route("**/api/execution/status", lambda r: r.fulfill(json={"configured": True}))
+                page.route("**/api/tickets", lambda r: r.fulfill(json={"code": "OK", "items": [view]}))
+                page.route("**/api/tickets/A", lambda r: r.fulfill(json={"code": "OK", **view}))
+                page.route("**/api/memory/notes/n-A", read_note)
+                open_authed_page(context, page, self.base, TOKEN)
+                page.locator(".wb-list").get_by_role("button", name="实验报告").click()
+                entry = page.locator(".wb-node").filter(has_text="执行摘要")
+                label = entry.get_by_text("查看笔记原文", exact=True)
+                label.click()
+                expect(entry.get_by_text("关闭后重新展开可重试。", exact=False)).to_be_visible()
+                label.click()
+                label.click()
+                body = entry.locator(".wb-evidence-body .wb-node-copy")
+                expect(body).to_be_visible()
+                self.assertEqual(body.text_content(), content)
+            finally:
+                safe_close(context)
+                browser.close()
+
     def test_workbench_toolbar_hides_and_merges_without_losing_the_source(self) -> None:
         store = self.server.store
         store.insert_message(msg_id="qq:origin", group_id="class", content="命中的完整原话", source="onebot")

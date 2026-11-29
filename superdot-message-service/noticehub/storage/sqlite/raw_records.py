@@ -128,7 +128,9 @@ def backfill(connection: sqlite3.Connection) -> None:
         ])
 
 
-def read_raw_in_batch(connection: sqlite3.Connection, raw_ids: list[str]) -> dict:
+def read_raw_in_batch(
+    connection: sqlite3.Connection, raw_ids: list[str], *, confirmed_user_senders: frozenset[str] = frozenset(),
+) -> dict:
     if not isinstance(raw_ids, list) or not all(valid_id(key) for key in raw_ids):
         return {"code": "INVALID_INPUT"}
     ids = list(dict.fromkeys(raw_ids))
@@ -149,13 +151,18 @@ def read_raw_in_batch(connection: sqlite3.Connection, raw_ids: list[str]) -> dic
             "reply_to_message_id", "content",
         )}
         record.update(ref={"id": row["raw_id"]}, type=row["kind"], sent_at=_sent_at(row["sent_at"]))
+        source, sender_id = row["source"], row["sender_id"]
+        if source != "frontend" and sender_id and f"{source}:{sender_id}" in confirmed_user_senders:
+            record["sender_is_confirmed_user"] = True
         if row["kind"] == "file":
             record["download_state"] = row["download_state"]
         records.append(record)
     return {"code": "OK", "records": records, "missing_refs": [{"id": key} for key in ids if key not in found]}
 
 
-def read_package(connection: sqlite3.Connection, package_id: str) -> dict:
+def read_package(
+    connection: sqlite3.Connection, package_id: str, *, confirmed_user_senders: frozenset[str] = frozenset(),
+) -> dict:
     if not valid_id(package_id):
         return {"code": "INVALID_INPUT"}
     package = connection.execute(
@@ -183,7 +190,7 @@ def read_package(connection: sqlite3.Connection, package_id: str) -> dict:
         ids = [task["msg_id"]] if task["text"] else []
         ids.extend(ref["id"] for ref in json.loads(task["attachment_refs"]))
         roles = dict.fromkeys(ids, "trigger")
-    batch = read_raw_in_batch(connection, list(roles))
+    batch = read_raw_in_batch(connection, list(roles), confirmed_user_senders=confirmed_user_senders)
     for record in batch["records"]:
         record["package_role"] = roles[record["ref"]["id"]]
     return batch

@@ -39,6 +39,8 @@
 | `GET /api/execution/status` | 回 `{configured}`，表示是否设置执行地址，同时返回 `artifacts_available` 表示是否配置共享成果目录。 |
 | `GET /api/inbox?feed=packages` | QQ 包条目的 `delivery_state` 为 `queued` 或 `accepted`，分别表示待接管和已接管。 |
 
+读包和批读均返回带时区的 `sent_at`。原件的渠道和发言账号匹配 `NOTICEHUB_CONFIRMED_USER_SENDERS` 时，返回 `sender_is_confirmed_user: true`。其他原件仍可按引用读取。消息存储暂不可用时返回 HTTP 503 和 `STORE_UNAVAILABLE`。
+
 执行端负责实现 `POST /api/router/notify`。输入只含 `{"package_ref":{"id":"…"}}`。处理时先提交接管记录和待执行任务，再回 `{"code":"OK","package_ref":{"id":"…"}}`。同包重放改回 `REPLAYED`。
 
 前端通过消息服务同源转发 `GET /api/tickets`、`GET /api/tickets/{id}`、`POST /api/tickets/actions`、`GET /api/notifications` 和 `POST /api/notifications/{id}/handle`。网络失败后重试工单操作需沿用原 `operation_id` 及原参数。存储、工单或通知的正式部署地址由各模块交接时提供。

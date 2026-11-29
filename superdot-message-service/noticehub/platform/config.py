@@ -397,6 +397,7 @@ class Settings:
     # 待回清单用来认「我」：QQ 号与昵称，都可留空，不写死。
     self_qq: str = ""
     self_nickname: str = ""
+    confirmed_user_senders: tuple[str, ...] = ()
 
     http_timeout: int = 15
     llm_timeout: int = 60

@@ -1,20 +1,21 @@
 // 消息层读取工具：readPackage、readRawInBatch、askDownloadFile。
-// 批读与包读共用排序去重：按 sent_at 升序，同时刻保持输入首次出现顺序，缺项单列。
+// 批读按发送时刻升序，同时刻保持输入首次出现顺序，缺项单列。
 import type { MessageStore } from "./ports.ts"
 import type { RawBatch, RawRecord, Ref, StoreError } from "./types.ts"
 
 const nonEmpty = (s: unknown): s is string => typeof s === "string" && /\S/.test(s)
 
+// 消息层可返回微秒，Date.parse 只保留毫秒。
+const secondFraction = (stamp: string): number => Number(stamp.match(/\.\d+/)?.[0] ?? 0)
+
 export function orderBatch(records: RawRecord[], order: string[]): RawBatch {
   const seen = new Map<string, RawRecord>()
   for (const r of records) if (!seen.has(r.ref.id)) seen.set(r.ref.id, r)
-  const rank = new Map<string, number>()
-  order.forEach((id, i) => { if (!rank.has(id)) rank.set(id, i) })
   const found: RawRecord[] = []
   const missing: Ref[] = []
   const first = [...new Set(order)]
   for (const id of first) { const r = seen.get(id); if (r) found.push(r); else missing.push({ id }) }
-  found.sort((a, b) => a.sent_at.localeCompare(b.sent_at) || (rank.get(a.ref.id)! - rank.get(b.ref.id)!))
+  found.sort((a, b) => Date.parse(a.sent_at) - Date.parse(b.sent_at) || secondFraction(a.sent_at) - secondFraction(b.sent_at))
   return { code: "OK", records: found, missing_refs: missing }
 }
 
@@ -29,7 +30,7 @@ export class MessageTools {
     if (!Array.isArray(args.raw_ids) || !args.raw_ids.every(nonEmpty)) return { code: "INVALID_INPUT" }
     if (args.raw_ids.length === 0) return { code: "OK", records: [], missing_refs: [] }
     const res = await this.store.readRawInBatch(args.raw_ids)
-    return "code" in res && res.code !== "OK" ? res : orderBatch((res as RawBatch).records, args.raw_ids)
+    return res.code === "OK" ? orderBatch(res.records, args.raw_ids) : res
   }
 
   // Worker/宿主下载：授权核验由上层（宿主）完成，这里仅转调消息层并归一化错误。

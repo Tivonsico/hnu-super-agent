@@ -4,8 +4,11 @@ import type { Context } from "@deepseek-ai/cordis"
 import type { Agent as DshAgent, AgentHandle } from "@deepseek-ai/dsh-agent"
 import { freezeMessage, MessageId, type UserMessage } from "@deepseek-ai/dsh-llm"
 import { SessionId } from "@deepseek-ai/dsh-session"
+import type {} from "@deepseek-ai/dsh-session-persistence"
+import type { RouterBinding, WorkerBinding } from "../io.ts"
 import type { Agent, AgentLoop, AgentSpec, RunEnd, Tool } from "../ports.ts"
 import { NATIVE_TOOLS } from "../tools.ts"
+import type { EvidenceRef } from "../types.ts"
 
 import { routerBashGuard } from "./router-bash-guard.ts"
 export { routerBashGuard } from "./router-bash-guard.ts"
@@ -29,6 +32,26 @@ export class DshAgentLoop implements AgentLoop {
 
   async exists(sessionId: string): Promise<boolean> {
     return (await this.ctx.sessionPersistence.stat(SessionId(sessionId))) !== undefined
+  }
+
+  async readRelayRefs(sessionId: string, noteId: string): Promise<EvidenceRef[]> {
+    const persistence = this.ctx.sessionPersistence
+    await persistence.flush()
+    const id = SessionId(sessionId)
+    if (!(await persistence.stat(id))) return []
+    await using handle = await persistence.open(id, "read")
+    const refs: EvidenceRef[] = []
+    for (let offset = 0; ;) {
+      const { events } = await handle.read(offset, 512)
+      if (!events.length) return refs
+      for (const event of events) {
+        if (event.type !== "user/message" || event.data.source.kind !== "hnu-exec" || event.data.source.form !== "relay") continue
+        const part = event.data.content[0]
+        if (part?.type !== "text") continue
+        refs.push(...relayRefs(part.text, sessionId, noteId))
+      }
+      offset += events.length
+    }
   }
 
   async create(spec: AgentSpec): Promise<Agent> {
@@ -113,6 +136,24 @@ export class DshAgentLoop implements AgentLoop {
       dispose: () => handle.dispose(),
     }
   }
+}
+
+function relayRefs(text: string, sessionId: string, noteId: string): EvidenceRef[] {
+  let delivery: RouterBinding | WorkerBinding | null
+  try { delivery = JSON.parse(text) }
+  catch (error) { if (error instanceof SyntaxError) return []; throw error }
+  if (delivery?.session_id !== sessionId) return []
+  if ("package_id" in delivery && typeof delivery.package_id === "string" && delivery.package_id.trim())
+    return [{ kind: "package", id: delivery.package_id }]
+  if (!("note_id" in delivery) || delivery.note_id !== noteId) return []
+  const input = delivery.input
+  if (input?.kind === "package" && typeof input.package_ref?.id === "string" && input.package_ref.id.trim())
+    return [{ kind: "package", id: input.package_ref.id }]
+  if (input?.kind === "operation" && typeof input.operation_id === "string" && input.operation_id.trim())
+    return [{ kind: "operation", id: input.operation_id }]
+  if (input?.kind === "download" && typeof input.raw_id === "string" && input.raw_id.trim())
+    return [{ kind: "attachment", id: input.raw_id }]
+  return []
 }
 
 // 末条 assistant 文本：Router 归入时输出的 JSON，或 Worker 的最终回复。

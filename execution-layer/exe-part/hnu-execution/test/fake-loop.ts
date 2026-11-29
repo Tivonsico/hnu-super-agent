@@ -17,6 +17,7 @@ export class FakeLoop implements AgentLoop {
   exists = async (sessionId: string): Promise<boolean> => this.sessions.has(sessionId)
   create = async (spec: AgentSpec): Promise<Agent> => { this.sessions.add(spec.sessionId); return this.agent(spec) }
   resume = async (spec: AgentSpec): Promise<Agent> => this.agent(spec)
+  readRelayRefs = async () => []
 
   private agent(spec: AgentSpec): Agent {
     const loop = this
