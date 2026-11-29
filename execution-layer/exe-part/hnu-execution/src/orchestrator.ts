@@ -9,7 +9,7 @@ import { Tickets } from "./tickets.ts"
 import { Notifications } from "./notifications.ts"
 import { MemoryReviews } from "./memory-review.ts"
 import { MessageTools } from "./message-tools.ts"
-import { readNoteEvidence } from "./note-evidence.ts"
+import { readNoteEvidence, readNoteWithEvidence } from "./note-evidence.ts"
 import { loadRolePrompt } from "./prompts.ts"
 import { routerTools, workerTools, NATIVE_TOOLS } from "./tools.ts"
 import { deliveryRequestId, downloadOperationId, newTicketId, routerSessionId, workerSessionId } from "./ids.ts"
@@ -82,7 +82,8 @@ export class Orchestrator {
       router: o => this.onRouterReceipt(o),
       worker: o => this.onWorkerReceipt(o),
     }, this.clock)
-    this.memory = new MemoryReviews(this.files, this.notices, this.clock)
+    this.memory = new MemoryReviews(this.files, this.notices, this.clock,
+      id => readNoteWithEvidence(id, this.files, this.store, this.loop))
   }
 
   // —— Router：看门狗唤醒，判断并派发 ——
@@ -336,7 +337,7 @@ export class Orchestrator {
     } finally { await agent.dispose() }
   }
 
-  private rolePrompt(role: AgentSpec["role"]): Promise<string> {
+  private rolePrompt(role: keyof Prompts): Promise<string> {
     return loadRolePrompt(this.files, role, this.prompts?.[role])
   }
 

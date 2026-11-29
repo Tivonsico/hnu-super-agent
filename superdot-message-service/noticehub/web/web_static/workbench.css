@@ -122,6 +122,9 @@ html[data-theme=dark] #workbench { --wb-blue: #a9c0ff; }
 .wb-evidence { margin-block-start: 8px; padding: 8px 9px; border: 1px solid var(--wb-edge); border-radius: 6px; }
 .wb-evidence summary { cursor: pointer; overflow-wrap: anywhere; }
 .wb-evidence-body { margin-block-start: 6px; }
+#wb-memory-preferences h3 { margin: 12px 0 4px; font-size: 16px; }
+#wb-memory-preferences .wb-node-copy { white-space: pre-wrap; overflow-wrap: anywhere; }
+.wb-memory-quote blockquote { margin: 4px 0 8px; padding-inline-start: 8px; border-inline-start: 2px solid var(--wb-edge); }
 .wb-records, .wb-node-refs { list-style: none; margin: 0; padding: 0; }
 .wb-records li + li { margin-block-start: 7px; }
 .wb-node-refs { margin-block: 4px 7px; }

@@ -15,6 +15,7 @@ export { routerBashGuard } from "./router-bash-guard.ts"
 
 export const WORKER_PRESET = "dsh-superagent-worker"
 export const ROUTER_PRESET = "dsh-superagent-router"
+const rolePresets = { router: ROUTER_PRESET, worker: WORKER_PRESET, dreamer: undefined }
 
 declare module "@deepseek-ai/dsh-llm" {
   interface MessageSourceMap { "hnu-exec": { kind: "hnu-exec"; form: "relay" } }
@@ -57,7 +58,7 @@ export class DshAgentLoop implements AgentLoop {
   async create(spec: AgentSpec): Promise<Agent> {
     const handle = await this.ctx.agents.create({
       sessionId: SessionId(spec.sessionId),
-      meta: { cwd: spec.cwd, agentPreset: spec.role === "worker" ? WORKER_PRESET : ROUTER_PRESET },
+      meta: { cwd: spec.cwd, agentPreset: rolePresets[spec.role] },
       agentOptions: this.model,
       setup: agentCtx => this.setup(agentCtx, spec),
     })
@@ -93,7 +94,7 @@ export class DshAgentLoop implements AgentLoop {
     if (existing) { existing.spec = spec; return }
     const current = { spec }
     this.installed.set(agentCtx, current)
-    agentCtx.systemPrompt.section({ name: "hnu-exec", order: 9999, interpolate: false, text: () => current.spec.prompt, ...(spec.role === "router" ? { complete: true } : {}) })
+    agentCtx.systemPrompt.section({ name: "hnu-exec", order: 9999, interpolate: false, text: () => current.spec.prompt, ...(spec.role !== "worker" ? { complete: true } : {}) })
     let proposedPrompt: string | undefined
     let sentPrompt: string | undefined
     agentCtx.on("agent/pre-step", async ({ agent }, next) => {

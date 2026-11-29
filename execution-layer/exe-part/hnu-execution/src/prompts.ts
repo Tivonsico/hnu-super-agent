@@ -4,11 +4,12 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { Files } from "./files.ts"
 import type { Prompts } from "./orchestrator.ts"
+import type { AgentSpec } from "./ports.ts"
 
 const here = dirname(fileURLToPath(import.meta.url))
 const promptsDir = join(here, "..", "prompts")
 
-const readTemplate = async (role: keyof Prompts): Promise<string> =>
+export const loadRoleTemplate = async (role: AgentSpec["role"]): Promise<string> =>
   (await readFile(join(promptsDir, `${role}.md`), "utf8")).trim()
 
 function withMemory(template: string, { markdown, path }: { markdown: string; path: string }): string {
@@ -17,14 +18,14 @@ function withMemory(template: string, { markdown, path }: { markdown: string; pa
 }
 
 export async function loadRolePrompt(files: Files, role: keyof Prompts, template?: string): Promise<string> {
-  const [base, memory] = await Promise.all([template ?? readTemplate(role), files.readUserMemory()])
+  const [base, memory] = await Promise.all([template ?? loadRoleTemplate(role), files.readUserMemory()])
   return withMemory(base, memory)
 }
 
 export async function loadPrompts(superdot: string): Promise<Prompts> {
   const [router, worker, memory] = await Promise.all([
-    readTemplate("router"),
-    readTemplate("worker"),
+    loadRoleTemplate("router"),
+    loadRoleTemplate("worker"),
     new Files(superdot).readUserMemory(),
   ])
   return { router: withMemory(router, memory), worker: withMemory(worker, memory) }

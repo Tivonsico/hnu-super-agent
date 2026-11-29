@@ -640,6 +640,82 @@ class QrViewportBrowserTest(unittest.TestCase):
                 safe_close(context)
                 browser.close()
 
+    def test_workbench_reports_completed_memory_review_and_opens_its_sources(self) -> None:
+        stamp = "2026-11-23T09:00:00+08:00"
+        quote = "今后课堂汇报用短句。\n术语保留全称。"
+        note = {"note_id": "n-2", "content": "已核对课堂汇报要求。\n保留笔记原文。"}
+        ability = {"ability_id": "slides", "title": "课堂汇报"}
+        entry = {"scope": "ability", "ability_id": "slides", "entry_id": "wording",
+                 "text": "课堂汇报用短句。", "note_ids": ["n-2"], "active": True, "corrected_by_user": False,
+                 "sources": [{"note_id": "n-2", "kind": "message", "id": "m-2",
+                              "text": quote, "occurred_at": stamp, "sender": "本人账号"}]}
+        general = {"scope": "global", "entry_id": "language", "text": "请用简体中文答复。",
+                   "note_ids": [], "sources": [], "active": True, "corrected_by_user": False}
+        memory_review = {"state": "confirmed", "result": None}
+        notice = {"id": "review-1", "origin": "Dreamer", "code": "MEMORY_REVIEW", "state": "handled",
+                  "answer": "allow", "options": [{"value": "allow", "label": "同意"}],
+                  "occurred_at": stamp, "content": "要整理这批工单笔记吗？"}
+
+        with sync_playwright() as runner:
+            browser = runner.chromium.launch(channel=BROWSER_CHANNEL, headless=True)
+            context = browser.new_context()
+            page = context.new_page()
+            try:
+                page.route("**/api/execution/status", lambda r: r.fulfill(json={"configured": True}))
+                page.route("**/api/tickets", lambda r: r.fulfill(json={"code": "OK", "items": []}))
+                page.route("**/api/notifications?state=pending", lambda r: r.fulfill(json={"code": "OK", "items": []}))
+                page.route("**/api/notifications?state=handled",
+                           lambda r: r.fulfill(json={"code": "OK", "items": [{**notice, "memory_review": memory_review}]}))
+                page.route("**/api/memory", lambda r: r.fulfill(json={"code": "OK", "markdown": "", "exceptions": []}))
+                page.route("**/api/memory/entries", lambda r: r.fulfill(json={"code": "OK", "items": [general]}))
+                page.route("**/api/memory/abilities", lambda r: r.fulfill(json={"code": "OK", "items": [ability]}))
+                page.route("**/api/memory/abilities/slides",
+                           lambda r: r.fulfill(json={"code": "OK", **ability, "entries": [entry]}))
+                page.route("**/api/memory/notes/n-2", lambda r: r.fulfill(json={"code": "OK", "note": note}))
+                open_authed_page(context, page, self.base, TOKEN)
+                workbench = page.locator("#workbench")
+                notices = workbench.locator("#wb-notices")
+                open_notices = workbench.get_by_role("button", name="通知", exact=True)
+                open_notices.click()
+                notices.get_by_role("button", name="已处理").click()
+                expect(notices.get_by_text("已答复 同意")).to_be_visible()
+                expect(notices.get_by_text("等待整理", exact=True)).to_be_visible(timeout=5000)
+                expect(notices.get_by_text("已完成", exact=False)).to_have_count(0)
+
+                for failure, message in (
+                    ("RETRYING", "整理暂未完成，稍后会自动重试。"),
+                    ("MEMORY_TOO_LARGE", "写入整理结果会使顶层记忆超出上限。"),
+                ):
+                    memory_review = {"state": "confirmed", "result": None, "last_failure": failure}
+                    open_notices.click()
+                    open_notices.click()
+                    expect(notices.get_by_text(message, exact=False)).to_be_visible(timeout=5000)
+                    expect(notices.get_by_text("已完成", exact=False)).to_have_count(0)
+
+                memory_review = {"state": "completed", "result": {"reviewed_count": 2, "changed_entries": 1}}
+                open_notices.click()
+                open_notices.click()
+                expect(notices.get_by_text("已完成 · 审阅 2 份 · 改动 1 条")).to_be_visible()
+
+                workbench.get_by_role("button", name="用户记忆", exact=True).click()
+                editor = page.get_by_role("dialog", name="用户记忆")
+                editor.get_by_text("已整理偏好", exact=True).click()
+                expect(editor.get_by_text(general["text"], exact=True)).to_be_visible()
+                editor.get_by_text(ability["title"], exact=True).click()
+                editor.get_by_text(entry["text"], exact=True).click()
+                original = editor.locator("blockquote")
+                expect(original).to_be_visible()
+                self.assertEqual(original.inner_text(), quote)
+                expect(editor.get_by_text(stamp, exact=True)).to_be_visible()
+                expect(editor.get_by_text("本人账号", exact=False)).to_be_visible()
+                editor.get_by_text("查看笔记原文 n-2", exact=True).click()
+                original_note = editor.get_by_text(note["content"], exact=True)
+                expect(original_note).to_be_visible()
+                self.assertEqual(original_note.inner_text(), note["content"])
+            finally:
+                safe_close(context)
+                browser.close()
+
     def test_workbench_toolbar_hides_and_merges_without_losing_the_source(self) -> None:
         store = self.server.store
         store.insert_message(msg_id="qq:origin", group_id="class", content="命中的完整原话", source="onebot")

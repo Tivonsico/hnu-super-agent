@@ -811,8 +811,8 @@ window.superdotWorkbench = (function () {
     });
   }
 
-  function noteEvidence(id) {
-    return evidenceDisclosure('查看笔记原文', '/api/memory/notes/' + encodeURIComponent(id), function (output, data) {
+  function noteEvidence(id, label) {
+    return evidenceDisclosure(label || '查看笔记原文', '/api/memory/notes/' + encodeURIComponent(id), function (output, data) {
       if (data.note?.note_id !== id || typeof data.note.content !== 'string') throw new Error('未收到对应的笔记原文。');
       output.append(node('p', 'wb-node-copy', data.note.content));
     });
@@ -1110,6 +1110,18 @@ window.superdotWorkbench = (function () {
       if (notice.answer) {
         var answerLabel = (notice.options || []).find(function (option) { return option.value === notice.answer; });
         view.append(node('p', 'wb-meta', '已答复 ' + (answerLabel ? answerLabel.label : notice.answer)));
+      }
+      var review = notice.memory_review;
+      if (review?.state === 'confirmed') {
+        var failureMessages = {
+          RETRYING: '整理暂未完成，稍后会自动重试。',
+          MEMORY_TOO_LARGE: '写入整理结果会使顶层记忆超出上限。请在「用户记忆」中缩短正文，或把手写的例子移到能力文档。保存后等待自动重试。'
+        };
+        view.append(node('p', 'wb-meta', failureMessages[review.last_failure] || '等待整理'));
+      }
+      if (review?.state === 'completed' && review.result) {
+        view.append(node('p', 'wb-meta', '已完成 · 审阅 ' + review.result.reviewed_count +
+          ' 份 · 改动 ' + review.result.changed_entries + ' 条'));
       }
       return view;
     }
@@ -1431,5 +1443,6 @@ window.superdotWorkbench = (function () {
   window.setInterval(pollNotifications, 10000);
   document.addEventListener("visibilitychange", pollNotifications);
   return {refresh: refresh, open: open, openDesktopNotice: openDesktopNotice, showPending: showPending, ticketIdsForPackage: ticketIdsForPackage,
-    conversationLabel: conversationLabel, isExecutionConfigured: function () { return execution; }};
+    conversationLabel: conversationLabel, isExecutionConfigured: function () { return execution; },
+    evidenceDisclosure: evidenceDisclosure, noteEvidence: noteEvidence};
 })();

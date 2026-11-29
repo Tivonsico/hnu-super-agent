@@ -19,7 +19,7 @@ const noteCommits = "memory/notes"
 
 export type Saved = { state: "fresh" | "replay"; saved: unknown } | { state: "conflict" }
 type UserMemory = { markdown: string; path: string }
-type SavedUserMemory = { code: "OK" | "REPLAYED"; markdown: string } | StoreError<"CONFLICT">
+type SavedMemoryMarkdown = { code: "OK" | "REPLAYED"; markdown: string } | StoreError<"CONFLICT">
 type AppendTicketNodeArgs = { ticket_id: string; node: Node; workspace?: string }
 type WriteError = StoreError<"INVALID_INPUT" | "REF_NOT_FOUND" | "CONFLICT" | "STORE_UNAVAILABLE">
 
@@ -61,11 +61,17 @@ export class Files {
   sessionPath = (id: string): string => join(this.superdot, "sessions", `${encodeURIComponent(id)}.jsonl`)
 
   private userMemoryPath = (): string => resolve(this.superdot, "memory", "MEMORY.md")
+  private memoryAbilityPath = (id: string): string => resolve(this.superdot, "memory", "abilities", `${id}.md`)
+
+  private async readMemoryMarkdown(path: string): Promise<UserMemory | undefined> {
+    const data = await read(path)
+    if (data !== undefined) return { markdown: data.toString("utf8"), path }
+  }
 
   private async findUserMemory(): Promise<UserMemory | undefined> {
     for (const path of [this.userMemoryPath(), resolve(this.superdot, "MEMORY.md")]) {
-      const data = await read(path)
-      if (data !== undefined) return { markdown: data.toString("utf8"), path }
+      const document = await this.readMemoryMarkdown(path)
+      if (document) return document
     }
   }
 
@@ -73,12 +79,28 @@ export class Files {
     return await this.findUserMemory() ?? { markdown: "", path: this.userMemoryPath() }
   }
 
-  saveUserMemory(expectedMarkdown: string, markdown: string): Promise<SavedUserMemory> {
-    const path = this.userMemoryPath()
+  saveUserMemory(expectedMarkdown: string, markdown: string, beforePublish?: () => Promise<void>): Promise<SavedMemoryMarkdown> {
+    return this.saveMemoryMarkdown(this.userMemoryPath(), expectedMarkdown, markdown, () => this.findUserMemory(), beforePublish)
+  }
+
+  async readMemoryAbility(id: string): Promise<string> {
+    const document = await this.readMemoryMarkdown(this.memoryAbilityPath(id))
+    return document?.markdown ?? ""
+  }
+
+  saveMemoryAbility(id: string, expectedMarkdown: string, markdown: string): Promise<SavedMemoryMarkdown> {
+    const path = this.memoryAbilityPath(id)
+    return this.saveMemoryMarkdown(path, expectedMarkdown, markdown, () => this.readMemoryMarkdown(path))
+  }
+
+  private saveMemoryMarkdown(path: string, expectedMarkdown: string, markdown: string,
+    readCurrent: () => Promise<UserMemory | undefined>, beforePublish?: () => Promise<void>): Promise<SavedMemoryMarkdown> {
     return this.serializeWrite(path, async () => {
-      const current = await this.findUserMemory()
-      if (current?.path === path && current.markdown === markdown) return { code: "REPLAYED", markdown }
-      if ((current?.markdown ?? "") !== expectedMarkdown) return { code: "CONFLICT" }
+      const current = await readCurrent()
+      const replay = current?.path === path && current.markdown === markdown
+      if (!replay && (current?.markdown ?? "") !== expectedMarkdown) return { code: "CONFLICT" }
+      await beforePublish?.()
+      if (replay) return { code: "REPLAYED", markdown }
       await publish(path, markdown)
       return { code: "OK", markdown }
     })

@@ -1,0 +1,153 @@
+import { test, type TestContext } from "node:test"
+import assert from "node:assert/strict"
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { Context } from "@deepseek-ai/cordis"
+import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from "@deepseek-ai/dsh-agent-loop-testkit"
+import { LlmAdapter, ToolCallId, type GenerateOptions, type StreamChunk } from "@deepseek-ai/dsh-llm"
+import * as Jsonl from "@deepseek-ai/dsh-session-persistence-jsonl"
+import type {} from "@deepseek-ai/dsh-tools"
+import { runDreamer } from "../src/dreamer.ts"
+import { DshAgentLoop } from "../src/dsh/loop.ts"
+import { Files } from "../src/files.ts"
+import { MessageTools } from "../src/message-tools.ts"
+import { Orchestrator } from "../src/orchestrator.ts"
+import { Tickets } from "../src/tickets.ts"
+import type { Note, RawRecord } from "../src/types.ts"
+import { FakeLoop, type Turn } from "./fake-loop.ts"
+
+const batch = { notification_id: "review-dreamer" }
+const original = (id: string, content: string): RawRecord => ({
+  ref: { id }, type: "text", source: "qq", account_id: "me", conversation_id: "course",
+  message_id: id, sender_id: "me", sender_is_confirmed_user: true, sent_at: "2026-11-02T09:00:00+08:00",
+  reply_to_message_id: null, content,
+})
+const temporary = original("m1", "这次限三行")
+const lasting = original("m2", "今后课堂汇报用短句")
+
+async function setup(t: TestContext, turn: Turn) {
+  const dot = await mkdtemp(join(tmpdir(), "hnu-dreamer-"))
+  t.after(() => rm(dot, { recursive: true, force: true }))
+  const files = new Files(dot)
+  const tickets = new Tickets(files, () => "2026-11-02T09:00:00+08:00")
+  const workspace = join(dot, "work")
+  await mkdir(join(workspace, "notes"), { recursive: true })
+  assert.equal((await tickets.create({ ticket_id: "A", package_id: "pkg-A", title: "课堂汇报",
+    description: "课程材料", requirement: "写课堂汇报" }, "router-A")).code, "OK")
+  const notes: Note[] = [
+    { note_id: "n1", ticket_id: "A", session_id: "worker-A", created_at: "2026-11-02T09:00:00+08:00",
+      content: "以后都限三行。", evidence_refs: [{ kind: "message", id: "m1" }] },
+    { note_id: "n2", ticket_id: "A", session_id: "worker-A", created_at: "2026-11-02T09:00:00+08:00",
+      content: "课堂汇报用短句。", evidence_refs: [{ kind: "message", id: "m2" }] },
+  ]
+  for (const note of notes) {
+    const { note_id, ticket_id } = note
+    await writeFile(join(workspace, "notes", note_id + ".json"), JSON.stringify(note))
+    assert.equal((await tickets.append({ ticket_id, node: { node_id: "A/" + note_id, kind: "note",
+      text: "已记录", refs: [{ kind: "note", id: note_id }] } }, workspace)).code, "OK")
+  }
+  const loop = new FakeLoop({ dreamer: [turn] })
+  const host = new Orchestrator({ superdot: dot, files, loop, clock: () => "2026-11-10T09:00:00+08:00",
+    store: new MessageTools({
+      readPackage: async () => ({ code: "REF_NOT_FOUND" }),
+      readRawInBatch: async ids => ({ code: "OK", records: [temporary, lasting].filter(r => ids.includes(r.ref.id)), missing_refs: [] }),
+      download: async () => ({ code: "REF_NOT_FOUND" }),
+    }),
+  })
+  assert.deepEqual(await host.memory.requestMemoryReview(batch), { code: "OK", ...batch })
+  return { host, loop, notes }
+}
+
+test("Dreamer 审阅固定清单的原话，将长期课堂汇报偏好提交到能力条目", async t => {
+  const userMarkdown = "用户正文\n"
+  const { host, loop, notes } = await setup(t, async ({ binding, tool, spec }) => {
+    assert.deepEqual(binding, { ...batch, note_ids: ["n1", "n2"], entries: [], top_level_bytes: 13 })
+    assert.match(spec.prompt, /本人原话/)
+    assert.match(spec.prompt, /这次限三行/)
+    assert.match(spec.prompt, /旧版本原话放入 `history`/)
+    assert.deepEqual(await tool("readReviewNote", { note_id: "outside" }), { code: "REF_NOT_FOUND" })
+    assert.deepEqual(await tool("readReviewNote", { note_id: "n1" }),
+      { code: "OK", note: notes[0], records: [temporary], operations: [], missing_refs: [] })
+    assert.deepEqual(await tool("readReviewNote", { note_id: "n2" }),
+      { code: "OK", note: notes[1], records: [lasting], operations: [], missing_refs: [] })
+    return { text: JSON.stringify({ edits: [{ scope: "ability", ability_id: "slides", ability_title: "课堂汇报",
+      entry_id: "wording", text: "课堂汇报用短句", expected_text: null, note_ids: ["n2"],
+      evidence: [{ note_id: "n2", kind: "message", id: "m2" }] }] }) }
+  })
+  assert.equal((await host.saveUserMemory("", userMarkdown)).code, "OK")
+  await runDreamer(host, loop, batch.notification_id)
+  assert.deepEqual(loop.deliveries, [])
+  await host.memory.start(id => runDreamer(host, loop, id))
+  assert.equal((await host.handleNotification(batch.notification_id, "allow")).code, "OK")
+  await host.memory.stop()
+  assert.deepEqual(await host.memory.readMemoryReview(batch), { code: "OK", ...batch,
+    state: "completed", note_ids: ["n1", "n2"], result: { reviewed_count: 2, changed_entries: 1 }, remind_after: null })
+  const { markdown } = await host.readUserMemory()
+  assert.ok(markdown.startsWith(userMarkdown))
+  assert.match(markdown, /\]\(abilities\/slides\.md\)/)
+  assert.deepEqual(await host.readCommittedNote({ note_id: "n1" }), { code: "OK", note: notes[0] })
+})
+
+test("Dreamer 漏读确认清单中的 Note 时保留 confirmed", async t => {
+  const { host, loop } = await setup(t, async ({ tool }) => {
+    await tool("readReviewNote", { note_id: "n1" })
+    return { text: '{"edits":[]}' }
+  })
+  assert.equal((await host.handleNotification(batch.notification_id, "allow")).code, "OK")
+  await assert.rejects(runDreamer(host, loop, batch.notification_id), /未审阅全部笔记/)
+  assert.deepEqual(await host.memory.readMemoryReview(batch), { code: "OK", ...batch,
+    state: "confirmed", note_ids: ["n1", "n2"], result: null, remind_after: null })
+})
+
+test("DSH Dreamer 仅向模型提供当前批次的读笔记工具", async t => {
+  const dot = await mkdtemp(join(tmpdir(), "hnu-dreamer-dsh-"))
+  const ctx = new Context()
+  t.after(async () => {
+    await ctx.fiber.dispose()
+    await rm(dot, { recursive: true, force: true })
+  })
+  await ctx.plugin(Jsonl, { root: join(dot, "sessions"), compression: "none" })
+  await mountAgentLoopTestDependencies(ctx, { workingDirectory: true })
+  await mountAgentLoopTestHarness(ctx)
+  ctx.tools.register({ name: "globalFixture", description: "全局工具", parameters: {},
+    output: { schema: {}, render: () => [] }, execute: async () => ({}) })
+
+  class OfflineModel extends LlmAdapter {
+    requests: GenerateOptions[] = []
+
+    async *stream(request: GenerateOptions): AsyncIterable<StreamChunk> {
+      this.requests.push(request)
+      if (this.requests.length === 1) {
+        const id = ToolCallId("read-n1")
+        const name = "readReviewNote"
+        const args = '{"note_id":"n1"}'
+        yield { type: "block-start", index: 0, blockType: "tool-call" }
+        yield { type: "tool-call-delta", index: 0, id, name, argumentsDelta: args }
+        yield { type: "block-end", index: 0, block: { type: "tool-call", id, name, arguments: args } }
+        yield { type: "finish", reason: { kind: "tool-calls" } }
+      } else {
+        const text = '{"edits":[]}'
+        yield { type: "block-start", index: 0, blockType: "text" }
+        yield { type: "text-delta", index: 0, text }
+        yield { type: "block-end", index: 0, block: { type: "text", text } }
+        yield { type: "finish", reason: { kind: "stop" } }
+      }
+    }
+  }
+  const model = new OfflineModel()
+  ctx.llm.registerAdapter(["offline"], model)
+  const loop = new DshAgentLoop(ctx, { provider: "offline", model: "fixture" })
+  const agent = await loop.create({ role: "dreamer", sessionId: "dreamer-probe", cwd: dot, prompt: "审阅本人原话",
+    tools: [{ name: "readReviewNote", description: "读取批次 Note", parameters: { type: "object" },
+      execute: async () => ({ quote: "今后课堂汇报用短句" }) }],
+  })
+  try {
+    await agent.send("review-probe", "审阅 n1", "queue")
+    assert.deepEqual(await agent.idle(), { ok: true, text: '{"edits":[]}' })
+  } finally { await agent.dispose() }
+  assert.equal(model.requests.length, 2)
+  assert.deepEqual(model.requests[0].tools?.map(tool => tool.name), ["readReviewNote"])
+  assert.match(JSON.stringify(model.requests[0].messages), /审阅本人原话/)
+  assert.match(JSON.stringify(model.requests[1].messages), /今后课堂汇报用短句/)
+})

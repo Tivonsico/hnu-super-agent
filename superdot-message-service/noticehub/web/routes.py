@@ -17,6 +17,8 @@ GET_ROUTES: dict[str, tuple[str, bool]] = {
     "/api/execution/status": ("_route_get_execution_status", False),
     "/api/tickets": ("_route_execution_proxy", False),
     "/api/memory": ("_route_execution_proxy", False),
+    "/api/memory/entries": ("_route_execution_proxy", False),
+    "/api/memory/abilities": ("_route_execution_proxy", False),
     "/api/notifications": ("_route_execution_proxy", False),
     '/': ('_route_get_', False),  # GET
     '/api/app/qr.png': ('_route_get_api_app_qr_png', False),  # GET
@@ -145,6 +147,7 @@ GET_PATTERN_ROUTES: tuple[tuple[str, str, bool, str], ...] = (
     ("/js/", "_route_get_js", True, "/js/*"),
     ("/api/packages/", "_route_get_package", False, "/api/packages/<id>"),
     ("/api/tickets/", "_route_execution_proxy", False, "/api/tickets/<id>"),
+    ("/api/memory/abilities/", "_route_execution_proxy", False, "/api/memory/abilities/<id>"),
     ("/api/memory/notes/", "_route_execution_proxy", False, "/api/memory/notes/<id>"),
     ("/api/artifacts/", "_route_get_artifact", False, "/api/artifacts/<id>"),
 )

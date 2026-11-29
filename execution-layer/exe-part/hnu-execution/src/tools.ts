@@ -137,4 +137,5 @@ export function workerTools(ctx: WorkerCtx): Tool[] {
 export const NATIVE_TOOLS = {
   router: ["read", "skill", "bash", "job_output"],
   worker: ["read", "glob", "grep", "skill", "write", "edit", "bash", "job_output", "present"],
+  dreamer: [],
 } as const

@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto"
-import { Conflict, type Files } from "./files.ts"
+import { isDeepStrictEqual } from "node:util"
+import { Conflict, ID, type Files } from "./files.ts"
+import { MemoryEntries, memoryEntryKey } from "./memory-entries.ts"
+import type { EvidenceSelection, MemoryEdit, MemorySource, VerifiedMemoryEdit } from "./memory-types.ts"
+import type { NoteWithEvidence } from "./note-evidence.ts"
 import type { NoticeItem, NotificationOutcome, OriginReceiptAck } from "./io.ts"
 import type { Notifications } from "./notifications.ts"
 import type { StoreError } from "./types.ts"
@@ -11,24 +15,39 @@ type Review = {
   result: { reviewed_count: number; changed_entries: number } | null
   remind_after: string | null
 }
-type SavedReview = Review & { occurred_at: string }
+type SavedReview = Review & { occurred_at: string; submission?: VerifiedMemoryEdit[] }
 type ReviewAnswer = { answer: "allow" | "later"; received_at: string; note_ids?: string[] }
 const answerFor = (review: Review | undefined) =>
   !review || review.state === "pending" ? undefined : review.state === "deferred" ? "later" : "allow"
 const hour = 60 * 60 * 1000
 type RequestResult = { code: "OK" | "REPLAYED"; notification_id: string | null } |
   StoreError<"INVALID_INPUT" | "CONFLICT" | "STORE_UNAVAILABLE">
+type ReviewError = StoreError<"INVALID_INPUT" | "REF_NOT_FOUND" | "CONFLICT" | "STORE_UNAVAILABLE" | "MEMORY_TOO_LARGE">
+type CompletedReview = {
+  code: "OK" | "REPLAYED"; notification_id: string; state: "completed"; result: NonNullable<Review["result"]>
+}
+type ReadEvidence = (noteId: string) => Promise<NoteWithEvidence | StoreError<"INVALID_INPUT" | "REF_NOT_FOUND" | "STORE_UNAVAILABLE">>
+const submittedEdits = (submission: VerifiedMemoryEdit[]): MemoryEdit[] =>
+  submission.map(({ sources, history_sources, ...edit }) => edit)
+const evidenceRefs = (edit: MemoryEdit) => [...edit.evidence, ...(edit.history ?? [])]
 
 export class MemoryReviews {
   private files: Files
+  private entries: MemoryEntries
+  private readEvidence: ReadEvidence
   private notices: Notifications
   private clock: () => string
   private updating: Promise<void> = Promise.resolve()
   private running = false
   private timer?: ReturnType<typeof setTimeout>
+  private dreamer?: (id: string) => Promise<void>
+  private reviewTask?: Promise<void>
+  private reviewFailure?: { notification_id: string; code: "RETRYING" | "MEMORY_TOO_LARGE" }
 
-  constructor(files: Files, notices: Notifications, clock: () => string) {
+  constructor(files: Files, notices: Notifications, clock: () => string, readEvidence: ReadEvidence) {
     this.files = files
+    this.entries = new MemoryEntries(files)
+    this.readEvidence = readEvidence
     this.notices = notices
     this.clock = clock
     notices.register("Dreamer", {
@@ -37,8 +56,9 @@ export class MemoryReviews {
     })
   }
 
-  async start(): Promise<void> {
+  async start(dreamer?: (id: string) => Promise<void>): Promise<void> {
     this.running = true
+    this.dreamer = dreamer
     await this.check()
   }
 
@@ -46,6 +66,7 @@ export class MemoryReviews {
     this.running = false
     clearTimeout(this.timer)
     await this.updating
+    await this.reviewTask
   }
 
   async check(): Promise<void> {
@@ -64,12 +85,114 @@ export class MemoryReviews {
   }
 
   async readMemoryReview({ notification_id }: { notification_id: string }) {
+    if (typeof notification_id !== "string" || !ID.test(notification_id)) return { code: "INVALID_INPUT" } as const
     try {
       const saved = await this.files.getRecord<SavedReview>("memory-review", notification_id)
       if (!saved) return { code: "REF_NOT_FOUND" } as const
-      const { occurred_at, ...review } = saved
-      return { code: "OK", ...review } as const
+      const { occurred_at, submission, ...review } = saved
+      const failure = review.state === "confirmed" && this.reviewFailure?.notification_id === notification_id
+        ? { last_failure: this.reviewFailure.code } : {}
+      return { code: "OK", ...review, ...failure } as const
     } catch { return { code: "STORE_UNAVAILABLE" } as const }
+  }
+
+  listEntries = () => this.entries.list()
+
+  async readReviewNote({ notification_id, note_id }: { notification_id: string; note_id: string }) {
+    const review = await this.readMemoryReview({ notification_id })
+    if (review.code !== "OK") return review
+    if (review.state !== "confirmed") return { code: "CONFLICT" } as const
+    if (!review.note_ids.includes(note_id)) return { code: "REF_NOT_FOUND" } as const
+    return this.readEvidence(note_id)
+  }
+
+  finishMemoryReview({ notification_id, edits }: { notification_id: string; edits: unknown }): Promise<CompletedReview | ReviewError> {
+    return this.serialize(async () => {
+      if (typeof notification_id !== "string" || !ID.test(notification_id)) return { code: "INVALID_INPUT" }
+      try {
+        const review = await this.files.getRecord<SavedReview>("memory-review", notification_id)
+        if (!review) return { code: "REF_NOT_FOUND" }
+        if (review.state === "completed" && review.result && review.submission && isDeepStrictEqual(edits, submittedEdits(review.submission)))
+          return { code: "REPLAYED", notification_id, state: "completed", result: review.result }
+        if (review.state !== "confirmed") return { code: "CONFLICT" }
+        if (!Array.isArray(edits) || !edits.every(isEdit)) return { code: "INVALID_INPUT" }
+
+        let submission = review.submission
+        if (submission) {
+          if (!isDeepStrictEqual(edits, submittedEdits(submission))) return { code: "CONFLICT" }
+        } else {
+          const verified = await this.verifyEdits(review.note_ids, edits)
+          if (!Array.isArray(verified)) return verified
+          submission = verified
+          await this.files.putRecord("memory-review", notification_id, { ...review, submission })
+        }
+        const saved = await this.entries.applyReview(notification_id, submission)
+        if (saved.code !== "OK") {
+          if ("prepared" in saved && saved.prepared === false) {
+            const { submission: _submission, ...confirmed } = review
+            await this.files.putRecord("memory-review", notification_id, confirmed)
+          }
+          return { code: saved.code }
+        }
+        const result = { reviewed_count: review.note_ids.length, changed_entries: saved.changed_entries }
+        await this.files.putRecord("memory-review", notification_id, { ...review, submission, result, state: "completed" })
+        return { code: "OK", notification_id, state: "completed", result }
+      } catch { return { code: "STORE_UNAVAILABLE" } }
+    })
+  }
+
+  private async verifyEdits(noteIds: string[], edits: MemoryEdit[]): Promise<VerifiedMemoryEdit[] | ReviewError> {
+    const allowed = new Set(noteIds)
+    const selected = new Set(edits.flatMap(edit => evidenceRefs(edit).map(ref => ref.note_id)))
+    if (new Set(edits.map(memoryEntryKey)).size !== edits.length || edits.some(edit => {
+      const cited = new Set(evidenceRefs(edit).map(ref => ref.note_id))
+      return edit.note_ids.some(id => !allowed.has(id) || !cited.has(id)) ||
+        [...cited].some(id => !edit.note_ids.includes(id))
+    })) return { code: "INVALID_INPUT" }
+
+    const evidence = new Map<string, NoteWithEvidence>()
+    for (const noteId of noteIds) {
+      if (selected.has(noteId)) {
+        const read = await this.readEvidence(noteId)
+        if (read.code !== "OK") return { code: "STORE_UNAVAILABLE" }
+        evidence.set(noteId, read)
+      } else if ((await this.files.readCommittedNote({ note_id: noteId })).code !== "OK") return { code: "STORE_UNAVAILABLE" }
+    }
+    const verified: VerifiedMemoryEdit[] = []
+    for (const edit of edits) {
+      const sources: MemorySource[] = []
+      for (const ref of evidenceRefs(edit)) {
+        const note = evidence.get(ref.note_id)
+        const source = note && findSource(note, ref)
+        if (!source) return { code: "INVALID_INPUT" }
+        sources.push(source)
+      }
+      const history = edit.history?.length ? { history_sources: sources.splice(edit.evidence.length) } : {}
+      verified.push({ ...edit, sources, ...history })
+    }
+    return verified
+  }
+
+  private launchReview(review: SavedReview): void {
+    const dreamer = this.dreamer
+    if (!this.running || !dreamer || this.reviewTask) return
+    const { notification_id, submission } = review
+    this.reviewTask = Promise.resolve().then(async () => {
+      try {
+        if (submission) {
+          const result = await this.finishMemoryReview({ notification_id, edits: submittedEdits(submission) })
+          if (result.code !== "OK" && result.code !== "REPLAYED") throw new Error(result.code)
+        } else await dreamer(notification_id)
+        this.reviewFailure = undefined
+      } catch (error) {
+        const message = error instanceof Error ? error.message : error
+        this.reviewFailure = { notification_id, code: message === "MEMORY_TOO_LARGE" ? message : "RETRYING" }
+        console.warn("工单笔记整理未完成", notification_id, message)
+        this.wakeAt(Date.parse(this.clock()) + 60_000)
+        return
+      } finally { this.reviewTask = undefined }
+      if (this.running) await this.check()
+    })
   }
 
   requestMemoryReview({ notification_id }: { notification_id: string }): Promise<RequestResult> {
@@ -86,7 +209,10 @@ export class MemoryReviews {
       const review = await this.files.getRecord<SavedReview>("memory-review", notification_id)
       if (!review) throw new Error("REF_NOT_FOUND")
       if (review.state !== "pending") {
-        if (answer === answerFor(review)) return { code: "REPLAYED" }
+        if (answer === answerFor(review)) {
+          if (review.state === "confirmed") this.launchReview(review)
+          return { code: "REPLAYED" }
+        }
         throw new Conflict("CONFLICT")
       }
       if (answer === "later") {
@@ -96,7 +222,9 @@ export class MemoryReviews {
         this.wakeAt(due)
         return { code: "OK" }
       }
-      await this.files.putRecord("memory-review", notification_id, { ...review, state: "confirmed", note_ids: first.note_ids })
+      const confirmed = { ...review, state: "confirmed" as const, note_ids: first.note_ids }
+      await this.files.putRecord("memory-review", notification_id, confirmed)
+      this.launchReview(confirmed)
       return { code: "OK" }
     })
   }
@@ -144,7 +272,10 @@ export class MemoryReviews {
   private async request(id: string): Promise<RequestResult> {
     const reviews = await this.files.listRecords<SavedReview>("memory-review")
     const active = reviews.find(r => r.state === "pending" || r.state === "confirmed")
-    if (active?.state === "confirmed") return { code: "REPLAYED", notification_id: active.notification_id }
+    if (active?.state === "confirmed") {
+      this.launchReview(active)
+      return { code: "REPLAYED", notification_id: active.notification_id }
+    }
     let review = active
     if (!review) {
       const now = this.clock()
@@ -173,4 +304,40 @@ export class MemoryReviews {
     if (receipt.code !== "OK" && receipt.code !== "REPLAYED") return { code: receipt.code }
     return { code: active ? "REPLAYED" : "OK", notification_id: review.notification_id }
   }
+}
+
+function isEdit(value: unknown): value is MemoryEdit {
+  if (!value || typeof value !== "object") return false
+  const edit = value as Record<string, unknown>
+  return typeof edit.entry_id === "string" && ID.test(edit.entry_id) && typeof edit.text === "string" && !!edit.text.trim() &&
+    (edit.expected_text === null || typeof edit.expected_text === "string") &&
+    (edit.scope === "global" || (edit.scope === "ability" && typeof edit.ability_id === "string" && ID.test(edit.ability_id) &&
+      (edit.ability_title === undefined || (typeof edit.ability_title === "string" && !!edit.ability_title.trim())))) &&
+    !Object.hasOwn(edit, "exception") && !Object.hasOwn(edit, "action") &&
+    !Object.hasOwn(edit, "sources") && !Object.hasOwn(edit, "history_sources") &&
+    Array.isArray(edit.note_ids) && edit.note_ids.length > 0 && edit.note_ids.every(id => typeof id === "string" && ID.test(id)) &&
+    Array.isArray(edit.evidence) && edit.evidence.length > 0 && edit.evidence.every(isSelection) &&
+    (edit.history === undefined || (Array.isArray(edit.history) && edit.history.every(isSelection)))
+}
+
+function isSelection(value: unknown): value is EvidenceSelection {
+  if (!value || typeof value !== "object") return false
+  const ref = value as Record<string, unknown>
+  return typeof ref.note_id === "string" && ID.test(ref.note_id) && typeof ref.id === "string" && !!ref.id.trim() &&
+    (ref.kind === "message" || ref.kind === "operation")
+}
+
+function findSource(note: NoteWithEvidence, ref: EvidenceSelection): MemorySource | undefined {
+  if (ref.kind === "message") {
+    const raw = note.records.find(record => record.ref.id === ref.id)
+    if (raw?.type === "text" && raw.sender_is_confirmed_user === true && raw.content.trim())
+      return { ...ref, text: raw.content, occurred_at: raw.sent_at, sender: raw.sender_id }
+    return
+  }
+  const evidence = note.operations.find(({ operation }) => operation.operation_id === ref.id)
+  if (!evidence) return
+  const { operation } = evidence
+  if ((operation.operation === "supplement" || operation.operation === "feedback") &&
+    typeof operation.text === "string" && operation.text.trim())
+    return { ...ref, text: operation.text, occurred_at: evidence.first_received_at }
 }

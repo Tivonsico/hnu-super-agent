@@ -7,6 +7,8 @@ const nonEmpty = (s: unknown): s is string => typeof s === "string" && /\S/.test
 
 // 消息层可返回微秒，Date.parse 只保留毫秒。
 const secondFraction = (stamp: string): number => Number(stamp.match(/\.\d+/)?.[0] ?? 0)
+export const compareTimestamps = (a: string, b: string): number =>
+  Date.parse(a) - Date.parse(b) || secondFraction(a) - secondFraction(b)
 
 export function orderBatch(records: RawRecord[], order: string[]): RawBatch {
   const seen = new Map<string, RawRecord>()
@@ -15,7 +17,7 @@ export function orderBatch(records: RawRecord[], order: string[]): RawBatch {
   const missing: Ref[] = []
   const first = [...new Set(order)]
   for (const id of first) { const r = seen.get(id); if (r) found.push(r); else missing.push({ id }) }
-  found.sort((a, b) => Date.parse(a.sent_at) - Date.parse(b.sent_at) || secondFraction(a.sent_at) - secondFraction(b.sent_at))
+  found.sort((a, b) => compareTimestamps(a.sent_at, b.sent_at))
   return { code: "OK", records: found, missing_refs: missing }
 }
 

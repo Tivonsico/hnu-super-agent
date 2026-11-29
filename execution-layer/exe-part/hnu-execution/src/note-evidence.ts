@@ -1,12 +1,20 @@
 import { ID, type Files, type OperationEvidence } from "./files.ts"
 import { orderBatch, type MessageTools } from "./message-tools.ts"
 import type { AgentLoop } from "./ports.ts"
-import type { EvidenceRef, RawRecord, StoreError } from "./types.ts"
+import type { EvidenceRef, Note, RawRecord, StoreError } from "./types.ts"
 
 type NoteEvidence = { code: "OK"; records: RawRecord[]; operations: OperationEvidence[]; missing_refs: EvidenceRef[] }
 type ReadError = StoreError<"INVALID_INPUT" | "REF_NOT_FOUND" | "STORE_UNAVAILABLE">
+export type NoteWithEvidence = NoteEvidence & { note: Note }
 
 export async function readNoteEvidence(noteId: string, files: Files, messages: MessageTools, loop: AgentLoop): Promise<NoteEvidence | ReadError> {
+  const result = await readNoteWithEvidence(noteId, files, messages, loop)
+  if (result.code !== "OK") return result
+  const { note, ...evidence } = result
+  return evidence
+}
+
+export async function readNoteWithEvidence(noteId: string, files: Files, messages: MessageTools, loop: AgentLoop): Promise<NoteWithEvidence | ReadError> {
   const committed = await files.readCommittedNote({ note_id: noteId })
   if (committed.code !== "OK") return committed
 
@@ -80,7 +88,7 @@ export async function readNoteEvidence(noteId: string, files: Files, messages: M
     for (const record of result.records) records.set(record.ref.id, record)
     const batch = orderBatch([...records.values()], [...raw.keys()])
     for (const ref of raw.values()) if (!records.has(ref.id)) missing.push(ref)
-    return { code: "OK", records: batch.records, operations, missing_refs: missing }
+    return { code: "OK", note: committed.note, records: batch.records, operations, missing_refs: missing }
   } catch {
     return { code: "STORE_UNAVAILABLE" }
   }

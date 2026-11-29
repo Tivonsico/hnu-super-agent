@@ -11,6 +11,7 @@ import { Orchestrator } from "../src/orchestrator.ts"
 import { Http, route } from "../src/http.ts"
 import { MessageTools } from "../src/message-tools.ts"
 import type { NoticeItem } from "../src/io.ts"
+import type { Note, RawRecord } from "../src/types.ts"
 import { FakeLoop } from "./fake-loop.ts"
 
 const start = "2026-11-02T09:00:00.000Z"
@@ -29,10 +30,11 @@ async function fixture(t: TestContext) {
       title: id, description: "课程", requirement: "整理材料" }, "router-" + id)
     assert.equal(r.code, "OK")
   }
-  async function note(ticket_id: string, note_id: string, node_id = ticket_id + "/" + note_id) {
+  async function note(ticket_id: string, note_id: string, node_id = ticket_id + "/" + note_id, details?: Pick<Note, "content" | "evidence_refs">) {
     await writeFile(join(workspace, "notes", note_id + ".json"), JSON.stringify({
       ticket_id, note_id, session_id: "worker-" + ticket_id, created_at: "2025-01-01T00:00:00Z",
       content: "课程材料", evidence_refs: [{ kind: "node", id: ticket_id + "/1" }],
+      ...details,
     }))
     return tickets.append({ ticket_id, node: { node_id, kind: "note", text: "记录材料",
       refs: [{ kind: "note", id: note_id }] } }, workspace)
@@ -40,10 +42,12 @@ async function fixture(t: TestContext) {
   return { dot, files, tickets, clock, create, note, setTime: (at: string) => { time = at } }
 }
 
-function openHost(s: Awaited<ReturnType<typeof fixture>>, files = new Files(s.dot), loop = new FakeLoop()) {
+function openHost(s: Awaited<ReturnType<typeof fixture>>, files = new Files(s.dot), loop = new FakeLoop(), records?: RawRecord[]) {
   const offline = async () => { throw new Error("本用例不读取外部消息") }
+  const readRawInBatch = records ? async (ids: string[]) => ({ code: "OK" as const,
+    records: records.filter(r => ids.includes(r.ref.id)), missing_refs: ids.filter(id => !records.some(r => r.ref.id === id)).map(id => ({ id })) }) : offline
   const host = new Orchestrator({ superdot: s.dot, files, clock: s.clock,
-    loop, store: new MessageTools({ readPackage: offline, readRawInBatch: offline, download: offline }),
+    loop, store: new MessageTools({ readPackage: offline, readRawInBatch, download: offline }),
     prompts: { router: "", worker: "" } })
   const http = new Http(host)
   async function pending(): Promise<NoticeItem[]> {
@@ -53,8 +57,115 @@ function openHost(s: Awaited<ReturnType<typeof fixture>>, files = new Files(s.do
   }
   const answer = (id: string, value: string) =>
     route(http, "POST", ["notifications", id, "handle"], {}, () => ({ answer: value }))!
-  return { host, pending, answer }
+  return { host, http, pending, answer }
 }
+
+test("确认后只提交有本人原话的条目，工作台回读正式 Note 和 2/1 的完成统计", async t => {
+  const s = await fixture(t)
+  await s.create("A")
+  const original = { ref: { id: "once" }, type: "text", source: "qq", account_id: "receiver", conversation_id: "class",
+    message_id: "1", sender_id: "self", sender_is_confirmed_user: true, sent_at: "2026-11-01T10:00:00+08:00",
+    reply_to_message_id: null, content: "这次限三行。" } as const
+  const teacher = { ...original, ref: { id: "teacher" }, message_id: "2", sender_id: "teacher", sender_is_confirmed_user: false,
+    content: "以后汇报都用学校模板。" }
+  const longTerm = { ...original, ref: { id: "durable" }, message_id: "3", sent_at: "2026-11-01T12:30:00+08:00",
+    content: "今后课堂汇报用短句。" }
+  await s.note("A", "n-once", undefined, { content: "以后都限三行。老师建议使用学校模板。",
+    evidence_refs: [{ kind: "message", id: "once" }, { kind: "message", id: "teacher" }] })
+  await s.note("A", "n-durable", undefined, { content: "课堂汇报用短句。\n保留笔记原文。",
+    evidence_refs: [{ kind: "message", id: "durable" }] })
+  const { host, answer } = openHost(s, s.files, new FakeLoop(), [original, teacher, longTerm])
+  const notification_id = "review-evidence"
+  s.setTime("2026-11-09T09:00:00.000Z")
+  assert.equal((await host.memory.requestMemoryReview({ notification_id })).code, "OK")
+  const edit = { scope: "ability", ability_id: "slides", ability_title: "课堂汇报", entry_id: "wording", expected_text: null,
+    text: "课堂汇报用短句。", note_ids: ["n-durable"], evidence: [{ note_id: "n-durable", kind: "message", id: "durable" }] }
+  assert.deepEqual(await host.memory.finishMemoryReview({ notification_id, edits: [edit] }), { code: "CONFLICT" })
+  assert.equal((await answer(notification_id, "allow")).status, 200)
+  const teacherEdit = { ...edit, entry_id: "template", text: teacher.content, note_ids: ["n-once"],
+    evidence: [{ note_id: "n-once", kind: "message", id: "teacher" }] }
+  assert.deepEqual(await host.memory.finishMemoryReview({ notification_id, edits: [teacherEdit] }), { code: "INVALID_INPUT" })
+  const unlinked = { ...edit, note_ids: ["n-once"], evidence: [{ note_id: "n-once", kind: "message", id: "durable" }] }
+  assert.deepEqual(await host.memory.finishMemoryReview({ notification_id, edits: [unlinked] }), { code: "INVALID_INPUT" })
+  const { ability_title, ...withoutTitle } = edit
+  assert.deepEqual(await host.memory.finishMemoryReview({ notification_id, edits: [withoutTitle] }), { code: "CONFLICT" })
+
+  const putRecord = s.files.putRecord.bind(s.files)
+  t.mock.method(s.files, "putRecord", async (kind: string, id: string, data: object) => {
+    if (kind === "memory-review" && "state" in data && data.state === "completed") throw new Error("完成回执暂不可写")
+    return putRecord(kind, id, data)
+  })
+  assert.deepEqual(await host.memory.finishMemoryReview({ notification_id, edits: [edit] }), { code: "STORE_UNAVAILABLE" })
+  assert.deepEqual(await host.memory.readMemoryReview({ notification_id }), {
+    code: "OK", notification_id, state: "confirmed", note_ids: ["n-once", "n-durable"], remind_after: null, result: null,
+  })
+
+  const reopened = openHost(s)
+  const result = { reviewed_count: 2, changed_entries: 1 }
+  assert.deepEqual(await reopened.host.memory.finishMemoryReview({ notification_id, edits: [edit] }), {
+    code: "OK", notification_id, state: "completed", result,
+  })
+  assert.deepEqual(await reopened.host.memory.finishMemoryReview({ notification_id, edits: [edit] }), {
+    code: "REPLAYED", notification_id, state: "completed", result,
+  })
+  assert.deepEqual(await reopened.host.memory.finishMemoryReview({ notification_id, edits: [] }), { code: "CONFLICT" })
+  const call = (...segments: string[]) => route(reopened.http, "GET", segments, { state: "handled" }, () => ({}))!
+  const notices = (await call("notifications")).body as { items: { memory_review: unknown }[] }
+  assert.deepEqual(notices.items[0]?.memory_review, { state: "completed", result })
+  assert.deepEqual(await call("memory", "abilities"), { status: 200, body: { code: "OK", items: [{ ability_id: "slides", title: "课堂汇报" }] } })
+  const reply = (await call("memory", "abilities", "slides")).body as { entries: { text: string; sources: unknown[] }[] }
+  assert.deepEqual(reply.entries.map(entry => entry.text), [edit.text])
+  assert.deepEqual(reply.entries[0].sources, [{ note_id: "n-durable", kind: "message", id: "durable", text: longTerm.content,
+    sender: "self", occurred_at: longTerm.sent_at }])
+  const note = (await call("memory", "notes", "n-once")).body as { note: Note }
+  assert.equal(note.note.content, "以后都限三行。老师建议使用学校模板。")
+})
+
+test("工作台本人长期采纳老师意见时，来源保留首次接收的原话和时间", async t => {
+  const s = await fixture(t)
+  await s.create("A")
+  const { host, answer } = openHost(s, s.files)
+  const text = "以后我的课堂汇报都按老师的模板做。"
+  const originalTime = "2026-11-02T18:05:00+08:00"
+  const firstTime = "2026-11-02T16:00:00+08:00"
+  const firstText = "以后我的课堂汇报都用通用模板。"
+  s.setTime(firstTime)
+  assert.equal((await host.action({ operation: "supplement", ticket_id: "A", operation_id: "first-template", text: firstText })).code, "ACCEPTED")
+  const operation = { operation: "supplement", ticket_id: "A", operation_id: "user-template", text } as const
+  s.setTime(originalTime)
+  assert.equal((await host.action(operation)).code, "ACCEPTED")
+  s.setTime("2026-11-10T09:00:00.000Z")
+  assert.equal((await host.action(operation)).code, "REPLAYED")
+  await s.note("A", "n-adoption", undefined, { content: "用户长期采纳学校模板。",
+    evidence_refs: [{ kind: "operation", id: "first-template" }, { kind: "operation", id: "user-template" }] })
+  const notification_id = "review-adoption"
+  s.setTime("2026-11-17T09:00:00.000Z")
+  assert.equal((await host.memory.requestMemoryReview({ notification_id })).code, "OK")
+  assert.equal((await answer(notification_id, "allow")).status, 200)
+  const ref = { note_id: "n-adoption", kind: "operation", id: "user-template" }
+  const previous = { ...ref, id: "first-template" }
+  assert.equal((await host.memory.finishMemoryReview({ notification_id, edits: [{ scope: "ability", ability_id: "slides",
+    ability_title: "课堂汇报", entry_id: "template", expected_text: null, text: "课堂汇报用学校模板。",
+    note_ids: [ref.note_id], evidence: [ref], history: [previous] }] })).code, "OK")
+  assert.deepEqual((await host.memory.listEntries())[0]?.sources, [
+    { ...ref, text, occurred_at: originalTime }, { ...previous, text: firstText, occurred_at: firstTime },
+  ])
+})
+
+test("无长期偏好的确认批次以零变更完成，清单中的 Note 不再待整理", async t => {
+  const s = await fixture(t)
+  await s.create("A")
+  assert.equal((await s.note("A", "n-only-once")).code, "OK")
+  const { host, answer } = openHost(s)
+  const notification_id = "review-no-edits"
+  s.setTime("2026-11-09T09:00:00.000Z")
+  assert.equal((await host.memory.requestMemoryReview({ notification_id })).code, "OK")
+  assert.equal((await answer(notification_id, "allow")).status, 200)
+  assert.deepEqual(await host.memory.finishMemoryReview({ notification_id, edits: [] }), {
+    code: "OK", notification_id, state: "completed", result: { reviewed_count: 1, changed_entries: 0 },
+  })
+  assert.deepEqual(await host.memory.requestMemoryReview({ notification_id: "later-review" }), { code: "OK", notification_id: null })
+})
 
 test("从各工单的正式 note 节点按首次提交时间取数，含终止、并出及同单多轮", async t => {
   const s = await fixture(t)

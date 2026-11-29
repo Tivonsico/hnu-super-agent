@@ -18,7 +18,7 @@ export type Tool = {
 
 export type AgentSpec = {
   sessionId: string
-  role: "router" | "worker"
+  role: "router" | "worker" | "dreamer"
   cwd: string
   prompt: string // 角色模板与顶层记忆
   tools: Tool[]

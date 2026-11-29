@@ -128,6 +128,8 @@ class Day2HttpTest(TestCase):
         self.tickets = {}
         self.notes = {}
         self.memory_markdown = ""
+        self.memory_views = {}
+        self.handled_notices = []
         test = self
 
         class ExecutionFixture(BaseHTTPRequestHandler):
@@ -167,8 +169,16 @@ class Day2HttpTest(TestCase):
                 self.assert_authorized()
                 if self.path == "/api/notifications?state=pending":
                     self.respond(200, {"code": "OK", "items": [{"id": "notice-1"}]})
+                elif self.path == "/api/notifications?state=handled":
+                    self.respond(200, {"code": "OK", "items": test.handled_notices})
                 elif self.path == "/api/memory":
                     self.respond(200, {"code": "OK", "markdown": test.memory_markdown, "exceptions": []})
+                elif self.path.startswith(("/api/memory/entries", "/api/memory/abilities")):
+                    view = test.memory_views.get(self.path)
+                    if view is None:
+                        self.respond(404, {"code": "REF_NOT_FOUND"})
+                    else:
+                        self.respond(200, view)
                 elif self.path.startswith("/api/memory/notes/"):
                     note = test.notes.get(self.path.removeprefix("/api/memory/notes/"))
                     if note:
@@ -349,6 +359,31 @@ class Day2HttpTest(TestCase):
         status, body = self.request(path)
         self.assertEqual((status, body.get("code")), (200, "OK"))
         self.assertTrue(body["markdown"] == updated, "拒绝超限草稿后，已保存正文应保持完整")
+
+    def test_workbench_reads_review_counts_and_preference_sources_through_the_same_origin_proxy(self):
+        source = {"note_id": "n-2", "kind": "operation", "id": "op-2",
+                  "text": "今后课堂汇报用短句。", "occurred_at": "2026-11-23T09:00:00+08:00"}
+        ability = {"ability_id": "slides", "title": "课堂汇报"}
+        entry = {"scope": "ability", "ability_id": "slides", "ability_title": "课堂汇报",
+                 "entry_id": "wording", "text": "课堂汇报用短句。",
+                 "note_ids": ["n-2"], "sources": [source], "corrected_by_user": False, "active": True}
+        self.memory_views = {
+            "/api/memory/entries": {"code": "OK", "items": []},
+            "/api/memory/abilities": {"code": "OK", "items": [ability]},
+            "/api/memory/abilities/slides": {"code": "OK", **ability, "entries": [entry]},
+        }
+        self.handled_notices = [{
+            "id": "review-1", "origin": "Dreamer", "code": "MEMORY_REVIEW", "state": "handled", "answer": "allow",
+            "memory_review": {"state": "completed", "result": {"reviewed_count": 2, "changed_entries": 1}},
+        }]
+
+        for path, view in self.memory_views.items():
+            self.assertEqual(self.request(path, authenticated=False)[0], 401)
+            self.assertEqual(self.request(path), (200, view))
+        self.assertEqual(self.request("/api/memory/abilities/missing"), (404, {"code": "REF_NOT_FOUND"}))
+        self.assertEqual(self.request("/api/memory/abilities/%2E%2E%2Fnotes"), (400, {"code": "INVALID_INPUT"}))
+        self.assertEqual(self.request("/api/notifications?state=handled"),
+                         (200, {"code": "OK", "items": self.handled_notices}))
 
     def test_tokenless_loopback_rejects_an_unrecognized_host_header(self):
         self.web.server.token = ""

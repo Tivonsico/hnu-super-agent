@@ -30,12 +30,15 @@ def forward(execution, method: str, path: str, request_url: str, read_body) -> t
             if state not in (["pending"], ["handled"]):
                 return 400, {"code": "INVALID_INPUT"}
             path += "?state=" + state[0]
-    elif method == "GET" and path.startswith(("/api/tickets/", "/api/memory/notes/")):
-        prefix = "/api/tickets/" if path.startswith("/api/tickets/") else "/api/memory/notes/"
-        record_id = unquote(path.removeprefix(prefix))
-        if not RECORD_ID.fullmatch(record_id):
-            return 400, {"code": "INVALID_INPUT"}
-        path = prefix + record_id
+    elif method == "GET":
+        for prefix in ("/api/tickets/", "/api/memory/notes/", "/api/memory/abilities/"):
+            if not path.startswith(prefix):
+                continue
+            record_id = unquote(path.removeprefix(prefix))
+            if not RECORD_ID.fullmatch(record_id):
+                return 400, {"code": "INVALID_INPUT"}
+            path = prefix + record_id
+            break
     elif method == "POST":
         if path not in ("/api/tickets/actions", "/api/memory"):
             parts = path.split("/")

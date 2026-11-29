@@ -4,6 +4,7 @@ import type { IncomingMessage, ServerResponse } from "node:http"
 import { apply as installSessionLink } from "./session-link.mjs"
 import { installSessionDirectory } from "./session-directory.mjs"
 import { installNativeInput } from "./native-input.ts"
+import { runDreamer } from "../dreamer.ts"
 import { Files } from "../files.ts"
 import { HttpMessageStore } from "../http-message-store.ts"
 import { MessageTools } from "../message-tools.ts"
@@ -47,7 +48,7 @@ export async function apply(ctx: Context, config: HnuConfig): Promise<void> {
   })
   await loop.restoreNativeWorkers(id => o.nativeWorkerSpec(id))
   ctx.effect(() => () => o.memory.stop())
-  await o.memory.start()
+  await o.memory.start(id => runDreamer(o, loop, id))
   await o.resumePackages()
   ctx.effect(() => () => o.stopPackages())
   if (process.env.SUPERDOT_RUNTIME_ID) {
