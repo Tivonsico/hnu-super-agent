@@ -1,6 +1,6 @@
 import { test, type TestContext } from "node:test"
 import assert from "node:assert/strict"
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Context } from "@deepseek-ai/cordis"
@@ -13,6 +13,7 @@ import { DshAgentLoop } from "../src/dsh/loop.ts"
 import { Files } from "../src/files.ts"
 import { MessageTools } from "../src/message-tools.ts"
 import { Orchestrator } from "../src/orchestrator.ts"
+import type { MessageStore } from "../src/ports.ts"
 import { Tickets } from "../src/tickets.ts"
 import type { Note, RawRecord } from "../src/types.ts"
 import { FakeLoop, type Turn } from "./fake-loop.ts"
@@ -26,7 +27,15 @@ const original = (id: string, content: string): RawRecord => ({
 const temporary = original("m1", "这次限三行")
 const lasting = original("m2", "今后课堂汇报用短句")
 
-async function setup(t: TestContext, turn: Turn) {
+const readRaw = (...records: RawRecord[]): MessageStore["readRawInBatch"] => async ids => ({
+  code: "OK", records: records.filter(r => ids.includes(r.ref.id)),
+  missing_refs: [],
+})
+
+async function setup(t: TestContext, turn: Turn, {
+  firstNote = { content: "以后都限三行。", evidence_refs: [{ kind: "message", id: "m1" }] },
+  readRawInBatch = readRaw(temporary, lasting),
+}: { firstNote?: Pick<Note, "content" | "evidence_refs">; readRawInBatch?: MessageStore["readRawInBatch"] } = {}) {
   const dot = await mkdtemp(join(tmpdir(), "hnu-dreamer-"))
   t.after(() => rm(dot, { recursive: true, force: true }))
   const files = new Files(dot)
@@ -37,7 +46,7 @@ async function setup(t: TestContext, turn: Turn) {
     description: "课程材料", requirement: "写课堂汇报" }, "router-A")).code, "OK")
   const notes: Note[] = [
     { note_id: "n1", ticket_id: "A", session_id: "worker-A", created_at: "2026-11-02T09:00:00+08:00",
-      content: "以后都限三行。", evidence_refs: [{ kind: "message", id: "m1" }] },
+      ...firstNote },
     { note_id: "n2", ticket_id: "A", session_id: "worker-A", created_at: "2026-11-02T09:00:00+08:00",
       content: "课堂汇报用短句。", evidence_refs: [{ kind: "message", id: "m2" }] },
   ]
@@ -47,16 +56,20 @@ async function setup(t: TestContext, turn: Turn) {
     assert.equal((await tickets.append({ ticket_id, node: { node_id: "A/" + note_id, kind: "note",
       text: "已记录", refs: [{ kind: "note", id: note_id }] } }, workspace)).code, "OK")
   }
-  const loop = new FakeLoop({ dreamer: [turn] })
-  const host = new Orchestrator({ superdot: dot, files, loop, clock: () => "2026-11-10T09:00:00+08:00",
-    store: new MessageTools({
-      readPackage: async () => ({ code: "REF_NOT_FOUND" }),
-      readRawInBatch: async ids => ({ code: "OK", records: [temporary, lasting].filter(r => ids.includes(r.ref.id)), missing_refs: [] }),
-      download: async () => ({ code: "REF_NOT_FOUND" }),
-    }),
-  })
+  const openHost = (nextTurn: Turn) => {
+    const loop = new FakeLoop({ dreamer: [nextTurn] })
+    const host = new Orchestrator({ superdot: dot, files: new Files(dot), loop, clock: () => "2026-11-10T09:00:00+08:00",
+      store: new MessageTools({
+        readPackage: async () => ({ code: "REF_NOT_FOUND" }),
+        readRawInBatch,
+        download: async () => ({ code: "REF_NOT_FOUND" }),
+      }),
+    })
+    return { host, loop }
+  }
+  const { host, loop } = openHost(turn)
   assert.deepEqual(await host.memory.requestMemoryReview(batch), { code: "OK", ...batch })
-  return { host, loop, notes }
+  return { host, loop, notes, openHost, files }
 }
 
 test("Dreamer 审阅固定清单的原话，将长期课堂汇报偏好提交到能力条目", async t => {
@@ -98,6 +111,93 @@ test("Dreamer 漏读确认清单中的 Note 时保留 confirmed", async t => {
   await assert.rejects(runDreamer(host, loop, batch.notification_id), /未审阅全部笔记/)
   assert.deepEqual(await host.memory.readMemoryReview(batch), { code: "OK", ...batch,
     state: "confirmed", note_ids: ["n1", "n2"], result: null, remind_after: null })
+})
+
+test("原件明确缺失时，Dreamer 仍提交同一 Note 和同批其他 Note 中有依据的偏好", async t => {
+  const missing = { kind: "message", id: "gone" } as const
+  const closing = original("m3", "以后课堂汇报末页都用待确认事项。")
+  const edits = [
+    { entry_id: "closing", text: "课堂汇报末页用待确认事项。", note_id: "n1", id: closing.ref.id },
+    { entry_id: "wording", text: "课堂汇报用短句。", note_id: "n2", id: lasting.ref.id },
+  ]
+  const { host, loop, notes } = await setup(t, async ({ tool }) => {
+    assert.deepEqual(await tool("readReviewNote", { note_id: "n1" }), {
+      code: "OK", note: notes[0], records: [closing], operations: [], missing_refs: [missing],
+    })
+    assert.deepEqual(await tool("readReviewNote", { note_id: "n2" }), {
+      code: "OK", note: notes[1], records: [lasting], operations: [], missing_refs: [],
+    })
+    return { text: JSON.stringify({ edits: edits.map(({ note_id, id, ...edit }) => ({
+      ...edit, scope: "ability", ability_id: "slides", ability_title: "课堂汇报", expected_text: null,
+      note_ids: [note_id], evidence: [{ note_id, kind: "message", id }],
+    })) }) }
+  }, {
+    firstNote: { content: "课堂汇报用学校模板，末页用待确认事项。", evidence_refs: [missing, { kind: "message", id: closing.ref.id }] },
+    readRawInBatch: readRaw(closing, lasting),
+  })
+  assert.equal((await host.handleNotification(batch.notification_id, "allow")).code, "OK")
+  await runDreamer(host, loop, batch.notification_id)
+  assert.deepEqual(await host.memory.readMemoryReview(batch), { code: "OK", ...batch,
+    state: "completed", note_ids: ["n1", "n2"], result: { reviewed_count: 2, changed_entries: 2 }, remind_after: null })
+  assert.deepEqual((await host.memory.listEntries()).map(entry => entry.text), edits.map(edit => edit.text))
+})
+
+test("重读 Note 时原件查询故障会保留原批，宿主重启后继续", async t => {
+  let available = true
+  let repeatedRead: unknown
+  const readAvailable = readRaw(temporary, lasting)
+  const { host, loop, openHost } = await setup(t, async ({ tool }) => {
+    await tool("readReviewNote", { note_id: "n1" })
+    await tool("readReviewNote", { note_id: "n2" })
+    available = false
+    repeatedRead = await tool("readReviewNote", { note_id: "n1" })
+    available = true
+    await tool("readReviewNote", { note_id: "n1" })
+    return { text: '{"edits":[]}' }
+  }, { readRawInBatch: async ids => available ? readAvailable(ids) : { code: "STORE_UNAVAILABLE" } })
+
+  await host.memory.start(id => runDreamer(host, loop, id))
+  assert.equal((await host.handleNotification(batch.notification_id, "allow")).code, "OK")
+  await host.memory.stop()
+  assert.deepEqual(repeatedRead, { code: "STORE_UNAVAILABLE" })
+  assert.deepEqual(await host.memory.readMemoryReview(batch), { code: "OK", ...batch,
+    state: "confirmed", note_ids: ["n1", "n2"], result: null, remind_after: null, last_failure: "RETRYING" })
+
+  const reopened = openHost(async ({ binding, tool }) => {
+    assert.equal(binding.notification_id, batch.notification_id)
+    assert.deepEqual(binding.note_ids, ["n1", "n2"])
+    await tool("readReviewNote", { note_id: "n1" })
+    await tool("readReviewNote", { note_id: "n2" })
+    return { text: '{"edits":[]}' }
+  })
+  await reopened.host.memory.start(id => runDreamer(reopened.host, reopened.loop, id))
+  await reopened.host.memory.stop()
+  assert.deepEqual(await reopened.host.memory.readMemoryReview(batch), { code: "OK", ...batch,
+    state: "completed", note_ids: ["n1", "n2"], result: { reviewed_count: 2, changed_entries: 0 }, remind_after: null })
+})
+
+test("正式 Note 无法读取时保留原批，恢复文件后沿用原清单", async t => {
+  const reads: unknown[] = []
+  const readBoth: Turn = async ({ tool }) => {
+    await tool("readReviewNote", { note_id: "n1" })
+    reads.push(await tool("readReviewNote", { note_id: "n2" }))
+    return { text: '{"edits":[]}' }
+  }
+  const { host, loop, openHost, files } = await setup(t, readBoth)
+  assert.equal((await host.handleNotification(batch.notification_id, "allow")).code, "OK")
+  const path = files.notePath("n2")
+  await rename(path, path + ".backup")
+  await assert.rejects(runDreamer(host, loop, batch.notification_id), /REF_NOT_FOUND/)
+  assert.deepEqual(reads[0], { code: "REF_NOT_FOUND" })
+  assert.deepEqual(await host.memory.readMemoryReview(batch), { code: "OK", ...batch,
+    state: "confirmed", note_ids: ["n1", "n2"], result: null, remind_after: null })
+
+  await rename(path + ".backup", path)
+  const reopened = openHost(readBoth)
+  await reopened.host.memory.start(id => runDreamer(reopened.host, reopened.loop, id))
+  await reopened.host.memory.stop()
+  assert.deepEqual(await reopened.host.memory.readMemoryReview(batch), { code: "OK", ...batch,
+    state: "completed", note_ids: ["n1", "n2"], result: { reviewed_count: 2, changed_entries: 0 }, remind_after: null })
 })
 
 test("DSH Dreamer 仅向模型提供当前批次的读笔记工具", async t => {

@@ -121,6 +121,69 @@ test("确认后只提交有本人原话的条目，工作台回读正式 Note �
   assert.equal(note.note.content, "以后都限三行。老师建议使用学校模板。")
 })
 
+test("宿主重启后只补未写入的条目，保留新保存的顶层正文和原统计", async t => {
+  const s = await fixture(t)
+  await s.create("A")
+  const original = (id: string, content: string): RawRecord => ({
+    ref: { id }, type: "text", source: "qq", account_id: "self", conversation_id: "class",
+    message_id: id, sender_id: "self", sender_is_confirmed_user: true, sent_at: start,
+    reply_to_message_id: null, content,
+  })
+  const originals = [original("language", "今后默认使用中文。"), original("style", "今后回答用短句。")]
+  assert.equal((await s.note("A", "n-fixed", undefined, {
+    content: "记录两项长期偏好。", evidence_refs: originals.map(record => ({ kind: "message", id: record.ref.id })),
+  })).code, "OK")
+  const first = openHost(s, s.files, new FakeLoop(), originals)
+  const batch = { notification_id: "review-resume-writes" }
+  s.setTime("2026-11-09T09:00:00.000Z")
+  assert.equal((await first.host.memory.requestMemoryReview(batch)).code, "OK")
+  assert.equal((await first.answer(batch.notification_id, "allow")).status, 200)
+  assert.equal((await s.note("A", "n-next")).code, "OK")
+
+  const edits = originals.map(({ ref, content }) => ({ scope: "global", entry_id: ref.id, expected_text: null,
+    text: content, note_ids: ["n-fixed"], evidence: [{ note_id: "n-fixed", kind: "message", id: ref.id }] }))
+  const request = { ...batch, edits }
+  const putRecord = s.files.putRecord.bind(s.files)
+  t.mock.method(s.files, "putRecord", async (kind: string, id: string, record: object) => {
+    if (kind === "memory-entry" && id === "global:style") throw new Error("第二条暂不可写")
+    return putRecord(kind, id, record)
+  })
+  assert.deepEqual(await first.host.memory.finishMemoryReview(request), { code: "STORE_UNAVAILABLE" })
+  assert.deepEqual(await first.host.memory.readMemoryReview(batch), { code: "OK", ...batch,
+    state: "confirmed", note_ids: ["n-fixed"], result: null, remind_after: null })
+  assert.deepEqual((await first.host.memory.listEntries()).map(entry => entry.entry_id), ["language"])
+  assert.deepEqual(await first.host.memory.finishMemoryReview({ ...batch, edits: [] }), { code: "CONFLICT" })
+
+  const { markdown } = await first.host.readUserMemory()
+  assert.match(markdown, /今后默认使用中文。/)
+  assert.match(markdown, /今后回答用短句。/)
+  const edited = "# 用户手写正文\n\n" + markdown
+  assert.equal((await first.http.saveMemory({ expected_markdown: markdown, markdown: edited })).status, 200)
+
+  const files = new Files(s.dot)
+  const writes: string[] = []
+  const write = files.putRecord.bind(files)
+  t.mock.method(files, "putRecord", async (kind: string, id: string, record: object) => {
+    if (kind === "memory-entry") writes.push(id)
+    return write(kind, id, record)
+  })
+  const reopened = openHost(s, files)
+  let dreamerRuns = 0
+  await reopened.host.memory.start(async () => { dreamerRuns++ })
+  await reopened.host.memory.stop()
+
+  const result = { reviewed_count: 1, changed_entries: 2 }
+  assert.deepEqual(await reopened.host.memory.readMemoryReview(batch), { code: "OK", ...batch,
+    state: "completed", note_ids: ["n-fixed"], result, remind_after: null })
+  assert.equal(dreamerRuns, 0)
+  assert.deepEqual(writes, ["global:style"])
+  assert.equal((await reopened.host.readUserMemory()).markdown, edited)
+  assert.deepEqual((await reopened.host.memory.listEntries()).map(entry => entry.text), originals.map(record => record.content))
+  assert.deepEqual(await reopened.host.memory.finishMemoryReview(request), { code: "REPLAYED", ...batch, state: "completed", result })
+  assert.deepEqual(await reopened.host.memory.finishMemoryReview({ ...batch, edits: [] }), { code: "CONFLICT" })
+  assert.deepEqual(writes, ["global:style"])
+})
+
 test("工作台本人长期采纳老师意见时，来源保留首次接收的原话和时间", async t => {
   const s = await fixture(t)
   await s.create("A")

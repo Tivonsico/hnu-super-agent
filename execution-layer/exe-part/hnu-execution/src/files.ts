@@ -28,7 +28,15 @@ async function publish(path: string, data: Buffer | string): Promise<void> {
   const temp = `${path}.${process.pid}.${randomUUID()}.tmp`
   const file = await fs.open(temp, "w")
   try { await file.writeFile(data); await file.sync() } finally { await file.close() }
-  await fs.rename(temp, path)
+  await publishStaged(temp, path)
+}
+
+async function publishStaged(staged: string, path: string): Promise<void> {
+  await fs.rename(staged, path)
+  await syncParent(path)
+}
+
+async function syncParent(path: string): Promise<void> {
   const dir = await fs.open(dirname(path), "r")
   try { await dir.sync() } finally { await dir.close() }
 }
@@ -61,6 +69,7 @@ export class Files {
   sessionPath = (id: string): string => join(this.superdot, "sessions", `${encodeURIComponent(id)}.jsonl`)
 
   private userMemoryPath = (): string => resolve(this.superdot, "memory", "MEMORY.md")
+  private stagedUserMemoryPath = (id: string): string => this.userMemoryPath() + "." + encodeURIComponent(id) + ".pending"
   private memoryAbilityPath = (id: string): string => resolve(this.superdot, "memory", "abilities", `${id}.md`)
 
   private async readMemoryMarkdown(path: string): Promise<UserMemory | undefined> {
@@ -79,8 +88,23 @@ export class Files {
     return await this.findUserMemory() ?? { markdown: "", path: this.userMemoryPath() }
   }
 
-  saveUserMemory(expectedMarkdown: string, markdown: string, beforePublish?: () => Promise<void>): Promise<SavedMemoryMarkdown> {
-    return this.saveMemoryMarkdown(this.userMemoryPath(), expectedMarkdown, markdown, () => this.findUserMemory(), beforePublish)
+  saveUserMemory(expectedMarkdown: string, markdown: string): Promise<SavedMemoryMarkdown> {
+    return this.saveMemoryMarkdown(this.userMemoryPath(), expectedMarkdown, markdown, () => this.findUserMemory())
+  }
+
+  saveReviewMemory(id: string, expected: string, markdown: string, beforePublish: () => Promise<void>): Promise<SavedMemoryMarkdown> {
+    return this.saveMemoryMarkdown(this.userMemoryPath(), expected, markdown, () => this.findUserMemory(),
+      beforePublish, this.stagedUserMemoryPath(id))
+  }
+
+  async hasStagedUserMemory(id: string): Promise<boolean> {
+    try {
+      await fs.access(this.stagedUserMemoryPath(id))
+      return true
+    } catch (error) {
+      if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") return false
+      throw error
+    }
   }
 
   async readMemoryAbility(id: string): Promise<string> {
@@ -94,14 +118,23 @@ export class Files {
   }
 
   private saveMemoryMarkdown(path: string, expectedMarkdown: string, markdown: string,
-    readCurrent: () => Promise<UserMemory | undefined>, beforePublish?: () => Promise<void>): Promise<SavedMemoryMarkdown> {
+    readCurrent: () => Promise<UserMemory | undefined>, beforePublish?: () => Promise<void>, staged?: string): Promise<SavedMemoryMarkdown> {
     return this.serializeWrite(path, async () => {
       const current = await readCurrent()
       const replay = current?.path === path && current.markdown === markdown
       if (!replay && (current?.markdown ?? "") !== expectedMarkdown) return { code: "CONFLICT" }
+      // rename 同时发布正文并消耗该批的待写文件。
+      if (staged && !replay) await publish(staged, markdown)
       await beforePublish?.()
-      if (replay) return { code: "REPLAYED", markdown }
-      await publish(path, markdown)
+      if (replay) {
+        if (staged) {
+          await fs.rm(staged, { force: true })
+          await syncParent(staged)
+        }
+        return { code: "REPLAYED", markdown }
+      }
+      if (staged) await publishStaged(staged, path)
+      else await publish(path, markdown)
       return { code: "OK", markdown }
     })
   }

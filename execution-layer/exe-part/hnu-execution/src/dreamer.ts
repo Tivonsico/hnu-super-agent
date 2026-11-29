@@ -11,6 +11,7 @@ export async function runDreamer(o: Orchestrator, loop: AgentLoop, notificationI
 
   const noteIds = new Set(review.note_ids)
   const readNotes = new Set<string>()
+  let readFailure: string | undefined
   const [prompt, entries, { markdown }] = await Promise.all([
     loadRoleTemplate("dreamer"), o.memory.listEntries(), o.readUserMemory(),
   ])
@@ -27,6 +28,7 @@ export async function runDreamer(o: Orchestrator, loop: AgentLoop, notificationI
         if (!noteIds.has(args.note_id)) return { code: "REF_NOT_FOUND" }
         const result = await o.memory.readReviewNote({ ...batch, note_id: args.note_id })
         if (result.code === "OK") readNotes.add(args.note_id)
+        else readFailure ??= result.code
         return result
       },
     }],
@@ -38,6 +40,7 @@ export async function runDreamer(o: Orchestrator, loop: AgentLoop, notificationI
       ...batch, note_ids: review.note_ids, entries: current, top_level_bytes: Buffer.byteLength(markdown, "utf8"),
     }), "queue")
     const turn = await agent.idle()
+    if (readFailure) throw new Error(readFailure)
     if (!turn.ok) throw new Error("Dreamer 整理未完成")
     if (readNotes.size !== noteIds.size) throw new Error("Dreamer 未审阅全部笔记")
     edits = parseEdits(turn.text)
