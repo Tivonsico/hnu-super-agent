@@ -56,22 +56,28 @@ export class Http {
 
   // GET /api/memory/entries
   async memoryEntries(): Promise<Reply> {
-    const items = (await this.o.memory.listEntries()).filter(entry => entry.scope === "global" && entry.active)
+    const items = (await this.o.memory.listEntries({ scope: "global" })).filter(entry => entry.active)
     return { status: 200, body: { code: "OK", items } }
   }
 
   // GET /api/memory/abilities[/{ability_id}]
   async abilities(abilityId?: string): Promise<Reply> {
-    if (abilityId !== undefined && !ID.test(abilityId)) return err({ code: "INVALID_INPUT" })
-    const abilities = (await this.o.memory.listEntries()).filter(entry => entry.scope === "ability")
     if (abilityId === undefined) {
-      const titles = new Map(abilities.map(entry => [entry.ability_id, entry.ability_title ?? entry.ability_id]))
-      const items = [...titles].map(([ability_id, title]) => ({ ability_id, title }))
+      const items = await this.o.memory.listAbilities()
       return { status: 200, body: { code: "OK", items } }
     }
-    const entries = abilities.filter(entry => entry.ability_id === abilityId)
+    if (!ID.test(abilityId)) return err({ code: "INVALID_INPUT" })
+    const entries = (await this.o.memory.listEntries({ scope: "ability", ability_id: abilityId })).filter(entry => entry.scope === "ability")
     if (!entries.length) return err({ code: "REF_NOT_FOUND" })
     return { status: 200, body: { code: "OK", ability_id: abilityId, title: entries[0].ability_title ?? abilityId, entries } }
+  }
+
+  // POST /api/memory/abilities/{ability_id}/entries/{entry_id}
+  async correctAbilityEntry(abilityId: string, entryId: string, body: unknown): Promise<Reply> {
+    const { expected_text, text } = (body ?? {}) as { expected_text?: unknown; text?: unknown }
+    if (typeof expected_text !== "string" || typeof text !== "string") return err({ code: "INVALID_INPUT" })
+    const result = await this.o.memory.correctAbilityEntry(abilityId, entryId, expected_text, text)
+    return isErr(result) ? err(result) : { status: 200, body: result }
   }
 
   // GET /api/memory/notes/{note_id}
@@ -114,6 +120,8 @@ export function route(http: Http, method: string, segments: string[], query: Rec
   if (method === "POST" && segments.length === 1 && at(0) === "memory") return http.saveMemory(body())
   if (method === "GET" && segments.length === 2 && at(0) === "memory" && at(1) === "entries") return http.memoryEntries()
   if (method === "GET" && (segments.length === 2 || segments.length === 3) && at(0) === "memory" && at(1) === "abilities") return http.abilities(segments[2])
+  if (method === "POST" && segments.length === 5 && at(0) === "memory" && at(1) === "abilities" && at(3) === "entries")
+    return http.correctAbilityEntry(at(2), at(4), body())
   if (method === "GET" && segments.length === 3 && at(0) === "memory" && at(1) === "notes") return http.note(at(2))
   if (method === "GET" && segments.length === 1 && at(0) === "notifications") return http.notifications(query.state as "pending" | "handled" | undefined)
   if (method === "POST" && segments.length === 3 && at(0) === "notifications" && at(2) === "handle") return http.handle(at(1), body() as { answer?: string })

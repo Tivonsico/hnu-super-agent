@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { isDeepStrictEqual } from "node:util"
 import { Conflict, ID, type Files } from "./files.ts"
-import { MemoryEntries, memoryEntryKey } from "./memory-entries.ts"
+import { MemoryEntries, memoryEntryKey, type MemoryEntrySelection } from "./memory-entries.ts"
 import type { EvidenceSelection, MemoryEdit, MemorySource, VerifiedMemoryEdit } from "./memory-types.ts"
 import type { NoteWithEvidence } from "./note-evidence.ts"
 import type { NoticeItem, NotificationOutcome, OriginReceiptAck } from "./io.ts"
@@ -96,7 +96,11 @@ export class MemoryReviews {
     } catch { return { code: "STORE_UNAVAILABLE" } as const }
   }
 
-  listEntries = () => this.entries.list()
+  listEntries = (selection?: MemoryEntrySelection) => this.entries.list(selection)
+  listAbilities = () => this.entries.listAbilities()
+
+  correctAbilityEntry = (abilityId: string, entryId: string, expectedText: string, text: string) =>
+    this.entries.correctAbilityEntry(abilityId, entryId, expectedText, text)
 
   async readReviewNote({ notification_id, note_id }: { notification_id: string; note_id: string }) {
     const review = await this.readMemoryReview({ notification_id })

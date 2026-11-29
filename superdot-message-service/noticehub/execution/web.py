@@ -14,9 +14,10 @@ from noticehub.execution.client import RESPONSE_LIMIT
 
 RECORD_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 OPERATIONS = {"supplement", "feedback", "stop", "resume", "recover", "merge", "confirm"}
+ABILITY_PREFIX = "/api/memory/abilities/"
 # 保存请求含旧正文与新正文。新正文须为后续读取的回执字段留出空间。
 MAX_MEMORY_BODY_BYTES = 2 * RESPONSE_LIMIT
-MAX_MEMORY_MARKDOWN_BYTES = RESPONSE_LIMIT - 1024
+MAX_MEMORY_TEXT_BYTES = RESPONSE_LIMIT - 1024
 
 
 def forward(execution, method: str, path: str, request_url: str, read_body) -> tuple[int, dict]:
@@ -31,7 +32,7 @@ def forward(execution, method: str, path: str, request_url: str, read_body) -> t
                 return 400, {"code": "INVALID_INPUT"}
             path += "?state=" + state[0]
     elif method == "GET":
-        for prefix in ("/api/tickets/", "/api/memory/notes/", "/api/memory/abilities/"):
+        for prefix in ("/api/tickets/", "/api/memory/notes/", ABILITY_PREFIX):
             if not path.startswith(prefix):
                 continue
             record_id = unquote(path.removeprefix(prefix))
@@ -40,7 +41,16 @@ def forward(execution, method: str, path: str, request_url: str, read_body) -> t
             path = prefix + record_id
             break
     elif method == "POST":
-        if path not in ("/api/tickets/actions", "/api/memory"):
+        ability_correction = path.startswith(ABILITY_PREFIX)
+        if ability_correction:
+            parts = path.removeprefix(ABILITY_PREFIX).split("/")
+            if len(parts) != 3 or parts[1] != "entries":
+                return 404, {"code": "REF_NOT_FOUND"}
+            ability_id, entry_id = unquote(parts[0]), unquote(parts[2])
+            if not RECORD_ID.fullmatch(ability_id) or not RECORD_ID.fullmatch(entry_id):
+                return 400, {"code": "INVALID_INPUT"}
+            path = ABILITY_PREFIX + ability_id + "/entries/" + entry_id
+        elif path not in ("/api/tickets/actions", "/api/memory"):
             parts = path.split("/")
             if len(parts) != 5 or parts[-1] != "handle":
                 return 404, {"code": "REF_NOT_FOUND"}
@@ -49,11 +59,11 @@ def forward(execution, method: str, path: str, request_url: str, read_body) -> t
                 return 400, {"code": "INVALID_INPUT"}
             path = "/api/notifications/" + quote(notice_id, safe="") + "/handle"
         try:
-            if path == "/api/memory":
+            if path == "/api/memory" or ability_correction:
                 payload = read_body(max_bytes=MAX_MEMORY_BODY_BYTES)
-                markdown = payload.get("markdown")
-                if (isinstance(markdown, str)
-                        and len(json.dumps(markdown, ensure_ascii=False).encode("utf-8")) > MAX_MEMORY_MARKDOWN_BYTES):
+                text = payload.get("text" if ability_correction else "markdown")
+                if (isinstance(text, str)
+                        and len(json.dumps(text, ensure_ascii=False).encode("utf-8")) > MAX_MEMORY_TEXT_BYTES):
                     return 400, {"code": "MEMORY_TOO_LARGE"}
             else:
                 payload = read_body()

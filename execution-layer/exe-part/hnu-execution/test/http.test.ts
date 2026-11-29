@@ -1,10 +1,12 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { mkdtemp, readFile, writeFile } from "node:fs/promises"
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Files } from "../src/files.ts"
 import { MessageTools } from "../src/message-tools.ts"
+import { MemoryEntries } from "../src/memory-entries.ts"
+import type { VerifiedMemoryEdit } from "../src/memory-types.ts"
 import { Orchestrator } from "../src/orchestrator.ts"
 import { Http, route } from "../src/http.ts"
 import { newTicketId, routerSessionId, workerSessionId } from "../src/ids.ts"
@@ -70,6 +72,42 @@ test("同一基线并发保存不同草稿，只发布一份", async () => {
   assert.deepEqual(await call(http, "POST", "/memory", { markdown: "缺少编辑基线" }), {
     status: 400, body: { code: "INVALID_INPUT" },
   })
+})
+
+test("按条目保存人工纠正，保留来源并拒绝过期草稿", async t => {
+  const { http, files } = await setup()
+  t.after(() => rm(files.superdot, { recursive: true, force: true }))
+  const evidence = { note_id: "n-slides", kind: "message" as const, id: "raw-slides" }
+  const sources = [{ ...evidence, text: "今后课堂汇报用短句。", occurred_at: "2026-11-04T09:00:00+08:00" }]
+  const wording: VerifiedMemoryEdit = { scope: "ability", ability_id: "slides", ability_title: "课堂汇报",
+    entry_id: "wording", expected_text: null, text: "课堂汇报用短句。",
+    note_ids: [evidence.note_id], evidence: [evidence], sources }
+  const layout = { ...wording, entry_id: "layout", text: "每页保留小标题。" }
+  const published = new MemoryEntries(files)
+  assert.deepEqual(await published.applyReview("review-slides", [wording, layout]), { code: "OK", changed_entries: 2 })
+
+  const path = "/memory/abilities/slides/entries/wording"
+  const draft = { expected_text: wording.text, text: "课堂汇报用短句。\n术语保留全称。" }
+  const { expected_text: _expected, evidence: _evidence, ...entry } = wording
+  const corrected = { ...entry, text: draft.text, corrected_by_user: true, active: true }
+  const saved = await Promise.all([
+    call(http, "POST", path, draft),
+    call(http, "POST", path, { ...draft, text: "另一位编辑者的草稿。" }),
+  ])
+  assert.deepEqual(saved, [
+    { status: 200, body: { code: "OK", entry: corrected } },
+    { status: 409, body: { code: "CONFLICT" } },
+  ])
+  assert.deepEqual(await call(http, "POST", path, draft), { status: 200, body: { code: "REPLAYED", entry: corrected } })
+  assert.deepEqual(await call(http, "POST", path, { ...draft, text: " \n " }), { status: 400, body: { code: "INVALID_INPUT" } })
+  assert.deepEqual(await call(http, "POST", "/memory/abilities/slides/entries/missing", draft), {
+    status: 404, body: { code: "REF_NOT_FOUND" },
+  })
+  const other = { ...entry, entry_id: layout.entry_id, text: layout.text, corrected_by_user: false, active: true }
+  assert.deepEqual(await call(http, "GET", "/memory/abilities/slides"), { status: 200, body: {
+    code: "OK", ability_id: "slides", title: "课堂汇报", entries: [other, corrected],
+  } })
+  assert.match(await new Files(files.superdot).readMemoryAbility("slides"), /术语保留全称。\n  - 来源 \[n-slides\]/)
 })
 
 test("notify 200 OK，重投 200 REPLAYED", async () => {

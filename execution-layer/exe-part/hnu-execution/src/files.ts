@@ -112,6 +112,10 @@ export class Files {
     return document?.markdown ?? ""
   }
 
+  serializeMemoryEntries<T>(action: () => Promise<T>): Promise<T> {
+    return this.serializeWrite(dirname(this.userMemoryPath()), action)
+  }
+
   saveMemoryAbility(id: string, expectedMarkdown: string, markdown: string): Promise<SavedMemoryMarkdown> {
     const path = this.memoryAbilityPath(id)
     return this.saveMemoryMarkdown(path, expectedMarkdown, markdown, () => this.readMemoryMarkdown(path))

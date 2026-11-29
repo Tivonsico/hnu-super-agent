@@ -11,6 +11,8 @@ import type {} from "@deepseek-ai/dsh-tools"
 import { runDreamer } from "../src/dreamer.ts"
 import { DshAgentLoop } from "../src/dsh/loop.ts"
 import { Files } from "../src/files.ts"
+import { Http, route } from "../src/http.ts"
+import { MemoryEntries } from "../src/memory-entries.ts"
 import { MessageTools } from "../src/message-tools.ts"
 import { Orchestrator } from "../src/orchestrator.ts"
 import type { MessageStore } from "../src/ports.ts"
@@ -100,6 +102,49 @@ test("Dreamer 审阅固定清单的原话，将长期课堂汇报偏好提交到
   assert.ok(markdown.startsWith(userMarkdown))
   assert.match(markdown, /\]\(abilities\/slides\.md\)/)
   assert.deepEqual(await host.readCommittedNote({ note_id: "n1" }), { code: "OK", note: notes[0] })
+})
+
+test("Dreamer 分析时用户纠正一条能力结论，写回只提交同能力下另一条提案", async t => {
+  const slides = { scope: "ability", ability_id: "slides", ability_title: "课堂汇报" } as const
+  const revision = { ...original("revision", "今后课堂汇报每句都写明主语。"), sent_at: "2026-11-03T09:00:00+08:00" }
+  const closing = original("closing", "今后课堂汇报末页用待确认事项。")
+  const evidence = (note_id: string, id: string) => ({ note_id, kind: "message" as const, id })
+  const initial = { ...slides, entry_id: "wording", text: "用短句", expected_text: null, note_ids: ["n2"],
+    evidence: [evidence("n2", lasting.ref.id)] }
+  const edits = [
+    { ...initial, text: "每句写明主语", expected_text: initial.text, note_ids: ["n1"], evidence: [evidence("n1", revision.ref.id)] },
+    { ...slides, entry_id: "closing", text: "末页用待确认事项", expected_text: null,
+      note_ids: ["n1"], evidence: [evidence("n1", closing.ref.id)] },
+  ]
+  const { host, loop, notes, files } = await setup(t, async ({ binding, tool }) => {
+    assert.deepEqual(binding.entries, [{ ...slides, entry_id: "wording", text: "用短句", active: true, corrected_by_user: false }])
+    await tool("readReviewNote", { note_id: "n1" })
+    await tool("readReviewNote", { note_id: "n2" })
+    const correction = await route(new Http(host), "POST", ["memory", "abilities", "slides", "entries", "wording"], {},
+      () => ({ expected_text: "用短句", text: "保留术语全称" }))
+    assert.equal(correction?.status, 200)
+    return { text: JSON.stringify({ edits }) }
+  }, {
+    firstNote: { content: "课堂汇报的两条要求。", evidence_refs: [
+      { kind: "message", id: revision.ref.id }, { kind: "message", id: closing.ref.id },
+    ] },
+    readRawInBatch: readRaw(revision, closing, lasting),
+  })
+  const source = { ...initial.evidence[0], text: lasting.content, sender: lasting.sender_id, occurred_at: lasting.sent_at }
+  assert.deepEqual(await new MemoryEntries(files).applyReview("prior", [{ ...initial, sources: [source] }]), {
+    code: "OK", changed_entries: 1,
+  })
+  assert.equal((await host.handleNotification(batch.notification_id, "allow")).code, "OK")
+  await runDreamer(host, loop, batch.notification_id)
+
+  const result = { reviewed_count: 2, changed_entries: 1 }
+  assert.deepEqual(await host.memory.finishMemoryReview({ ...batch, edits }), { code: "REPLAYED", ...batch, state: "completed", result })
+  const entries = await host.memory.listEntries()
+  assert.deepEqual(entries.map(entry => [entry.entry_id, entry.text, entry.corrected_by_user]), [
+    ["closing", "末页用待确认事项", false], ["wording", "保留术语全称", true],
+  ])
+  assert.deepEqual(entries.find(entry => entry.entry_id === "wording")?.sources, [source])
+  assert.deepEqual(await host.readCommittedNote({ note_id: "n2" }), { code: "OK", note: notes[1] })
 })
 
 test("Dreamer 漏读确认清单中的 Note 时保留 confirmed", async t => {

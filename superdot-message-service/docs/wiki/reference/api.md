@@ -30,12 +30,13 @@ Web 路由以 [routes.py](../../../noticehub/web/routes.py) 为准。精确路�
 | `GET` | `/api/memory/entries` | 无 | `{code:"OK",items}`，返回全局偏好条目。 |
 | `GET` | `/api/memory/abilities` | 无 | `{code:"OK",items}`，每项含 `ability_id` 和 `title`。 |
 | `GET` | `/api/memory/abilities/{id}` | 能力 ID | `{code:"OK",ability_id,title,entries}`。找不到能力时回 404 `REF_NOT_FOUND`。 |
+| `POST` | `/api/memory/abilities/{ability_id}/entries/{entry_id}` | `{expected_text,text}`，分别是读取时的正文和要保存的新正文。新正文须非空 | 回 200 `{code:"OK",entry}`，条目标记 `corrected_by_user:true`，保留来源。已保存相同人工结论的重试回 `REPLAYED`。旧正文与当前值冲突时回 409 `CONFLICT`。 |
 | `GET` | `/api/memory/notes/{id}` | 工单节点引用的 Note ID | `{code:"OK",note}`。`note` 含原正文和 `evidence_refs`。缺少正式 Note 或已提交的工单引用时回 404 `REF_NOT_FOUND`。 |
 | `GET` | `/api/notifications` | `state` 可选，取 `pending` 或 `handled` | 执行端通知列表。Dreamer 整理通知的 `memory_review` 含 `state` 和 `result`。 |
 | `POST` | `/api/notifications/{id}/handle` | 通知 ID，JSON 对象 `{}` 或 `{answer}` | 执行端处理回执。 |
 | `GET` | `/api/artifacts/{ticket_id}/{filename}` | 执行端成果节点中登记的文件 | 附件字节。部署需配置 `NOTICEHUB_EXECUTION_DATA_ROOT`。 |
 
-记忆保存请求的 JSON 上限为 16 MiB，可同时提交旧正文和新正文。新正文的 JSON 字符串按 UTF-8 计算，上限为 8 MiB 减 1 KiB。正文超限时回 400 `MEMORY_TOO_LARGE`，已保存的正文可继续读取。
+顶层记忆和能力结论的保存请求均可同时提交旧正文和新正文，JSON 上限为 16 MiB。新正文以 JSON 字符串的 UTF-8 字节数为准，上限为 8 MiB 减 1 KiB。正文超限时回 400 `MEMORY_TOO_LARGE`，已保存的正文可继续读取。
 
 偏好条目含 `entry_id`、`scope`、`text`、`note_ids`、`sources`、`corrected_by_user` 和 `active`。每条来源含 `note_id`、`kind`、`id`、`text` 和 `occurred_at`，渠道消息可附 `sender`。没有可信时间时，`occurred_at` 为 `null`。
 

@@ -6,7 +6,9 @@ import ast
 import inspect
 import unittest
 from textwrap import dedent
+from unittest.mock import Mock
 
+from noticehub.execution.web import forward
 from noticehub.web import routes, webapp
 
 # 产品路由的精确清单。增删入口时同步检查公开权限和客户端依赖。
@@ -111,6 +113,7 @@ EXPECTED_POST = {
     "/api/inbox/promote",
     "/api/lab/rules",
     "/api/memory",
+    "/api/memory/abilities/<id>/entries/<id>",
     "/api/napcat/autosetup",
     "/api/napcat/connect",
     "/api/napcat/install",
@@ -223,13 +226,14 @@ class RoutesTableTests(unittest.TestCase):
             ],
         )
 
-    def test_post_patterns_match_tasks_and_notification_replies(self) -> None:
+    def test_post_patterns_match_tasks_notification_replies_and_ability_corrections(self) -> None:
         self.assertNotIn("/api/tasks/<id>", routes.POST_ROUTES)  # 不能按字面量登记
         self.assertEqual(
             [(prefix, public, label) for prefix, _, public, label in routes.POST_PATTERN_ROUTES],
             [
                 ("/api/tasks/", False, "/api/tasks/<id>"),
                 ("/api/notifications/", False, "/api/notifications/<id>/handle"),
+                ("/api/memory/abilities/", False, "/api/memory/abilities/<id>/entries/<id>"),
             ],
         )
         self.assertEqual(routes.match_pattern("POST", "/api/tasks/7"), ("_route_post_tasks", False))
@@ -244,6 +248,38 @@ class RoutesTableTests(unittest.TestCase):
         body = _handler_src("_route_get_js")
         self.assertIn("return True", body)
         self.assertIn("return False", body)
+
+
+class AbilityCorrectionProxyTests(unittest.TestCase):
+    def test_ability_correction_forwards_valid_ids_and_preserves_conflict(self) -> None:
+        request_path = "/api/memory/abilities/slides/entries/%77ording"
+        payload = {"expected_text": "旧" * 14000, "text": "新" * 14000}
+        conflict = (409, {"code": "CONFLICT"})
+        execution = Mock()
+        read_body = Mock(return_value=payload)
+        execution.request.return_value = conflict
+
+        self.assertEqual(forward(execution, "POST", request_path, request_path, read_body), conflict)
+        read_body.assert_called_once_with(max_bytes=16 * 1024 * 1024)
+        execution.request.assert_called_once_with("/api/memory/abilities/slides/entries/wording", payload)
+
+    def test_oversized_correction_stops_before_forwarding(self) -> None:
+        execution = Mock()
+        path = "/api/memory/abilities/slides/entries/wording"
+        payload = {"expected_text": "旧结论", "text": "\n" * (4 * 1024 * 1024)}
+
+        self.assertEqual(forward(execution, "POST", path, path, lambda **_: payload),
+                         (400, {"code": "MEMORY_TOO_LARGE"}))
+        execution.request.assert_not_called()
+
+    def test_invalid_ability_correction_path_stops_before_forwarding(self) -> None:
+        execution, read_body = Mock(), Mock()
+        for suffix in ("slides/entries/%2E%2E", "%2Fslides/entries/wording"):
+            with self.subTest(suffix=suffix):
+                path = "/api/memory/abilities/" + suffix
+                self.assertEqual(forward(execution, "POST", path, path, read_body), (400, {"code": "INVALID_INPUT"}))
+        execution.request.assert_not_called()
+        read_body.assert_not_called()
 
 
 class DispatchStructureTests(unittest.TestCase):

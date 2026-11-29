@@ -651,6 +651,24 @@ class QrViewportBrowserTest(unittest.TestCase):
                               "text": quote, "occurred_at": stamp, "sender": "本人账号"}]}
         general = {"scope": "global", "entry_id": "language", "text": "请用简体中文答复。",
                    "note_ids": [], "sources": [], "active": True, "corrected_by_user": False}
+        old_text = entry["text"]
+        newer_text = "课堂汇报用短句，专业名词写全称。"
+        draft_text = "课堂汇报尽量用短句。"
+        merged_text = "课堂汇报尽量用短句，专业名词写全称。"
+        writes = []
+        pending_save = None
+
+        def save_entry(route):
+            nonlocal pending_save
+            self.assertEqual(route.request.method, "POST")
+            writes.append(route.request.post_data_json)
+            if len(writes) == 1:
+                entry.update(text=newer_text, corrected_by_user=True)
+                pending_save = route
+                return
+            entry.update(text=merged_text)
+            route.fulfill(json={"code": "OK", "entry": entry})
+
         memory_review = {"state": "confirmed", "result": None}
         notice = {"id": "review-1", "origin": "Dreamer", "code": "MEMORY_REVIEW", "state": "handled",
                   "answer": "allow", "options": [{"value": "allow", "label": "同意"}],
@@ -671,6 +689,7 @@ class QrViewportBrowserTest(unittest.TestCase):
                 page.route("**/api/memory/abilities", lambda r: r.fulfill(json={"code": "OK", "items": [ability]}))
                 page.route("**/api/memory/abilities/slides",
                            lambda r: r.fulfill(json={"code": "OK", **ability, "entries": [entry]}))
+                page.route("**/api/memory/abilities/slides/entries/wording", save_entry)
                 page.route("**/api/memory/notes/n-2", lambda r: r.fulfill(json={"code": "OK", "note": note}))
                 open_authed_page(context, page, self.base, TOKEN)
                 workbench = page.locator("#workbench")
@@ -699,7 +718,8 @@ class QrViewportBrowserTest(unittest.TestCase):
 
                 workbench.get_by_role("button", name="用户记忆", exact=True).click()
                 editor = page.get_by_role("dialog", name="用户记忆")
-                editor.get_by_text("已整理偏好", exact=True).click()
+                preferences = editor.get_by_text("已整理偏好", exact=True)
+                preferences.click()
                 expect(editor.get_by_text(general["text"], exact=True)).to_be_visible()
                 editor.get_by_text(ability["title"], exact=True).click()
                 editor.get_by_text(entry["text"], exact=True).click()
@@ -712,6 +732,57 @@ class QrViewportBrowserTest(unittest.TestCase):
                 original_note = editor.get_by_text(note["content"], exact=True)
                 expect(original_note).to_be_visible()
                 self.assertEqual(original_note.inner_text(), note["content"])
+
+                editor.get_by_role("button", name="纠正结论").click(timeout=5000)
+                draft = editor.get_by_label("结论正文", exact=True)
+                expect(draft).to_have_value(old_text)
+                draft.fill(draft_text)
+                save = editor.get_by_role("button", name="保存结论")
+                with page.expect_request("**/api/memory/abilities/slides/entries/wording"):
+                    save.click()
+                expect(editor.get_by_role("button", name="取消", exact=True)).to_be_disabled()
+                expect(editor.get_by_role("button", name="保存", exact=True)).to_be_disabled()
+                page.keyboard.press("Escape")
+                expect(editor).to_be_visible()
+                self.assertIsNotNone(pending_save)
+                pending_save.fulfill(status=409, json={"code": "CONFLICT"})
+                expect(editor.get_by_text("结论已更新，草稿已保留。读取最新结论后合并修改。", exact=True)).to_be_visible()
+                expect(draft).to_have_value(draft_text)
+                expect(save).to_be_disabled()
+                preferences.click()
+                expect(draft).to_be_hidden()
+                preferences.click()
+                expect(draft).to_be_visible()
+                expect(draft).to_have_value(draft_text)
+                editor.get_by_role("button", name="读取最新结论").click()
+                expect(editor.get_by_label("已保存结论")).to_have_value(newer_text)
+                expect(draft).to_have_value(draft_text)
+                draft.fill(merged_text)
+                save.click()
+                expect(editor.get_by_text(merged_text, exact=True)).to_be_visible()
+                expect(editor.get_by_text("人工维护", exact=True)).to_be_visible()
+                editor.get_by_text("查看笔记原文 n-2", exact=True).click()
+                expect(original_note).to_have_text(note["content"])
+
+                preferences.click()
+                expect(editor.get_by_text(merged_text, exact=True)).to_be_hidden()
+                with page.expect_request("**/api/memory/abilities"):
+                    preferences.click()
+                editor.get_by_text(ability["title"], exact=True).click()
+                editor.get_by_text(merged_text, exact=True).click()
+                editor.get_by_role("button", name="纠正结论").click()
+                draft.fill("尚未保存的改动。")
+                editor.get_by_role("button", name="取消", exact=True).click()
+                workbench.get_by_role("button", name="用户记忆", exact=True).click()
+                preferences.click()
+                editor.get_by_text(ability["title"], exact=True).click()
+                editor.get_by_text(merged_text, exact=True).click()
+                editor.get_by_role("button", name="纠正结论").click()
+                expect(draft).to_have_value(merged_text)
+                self.assertEqual(writes, [
+                    {"expected_text": old_text, "text": draft_text},
+                    {"expected_text": newer_text, "text": merged_text},
+                ])
             finally:
                 safe_close(context)
                 browser.close()

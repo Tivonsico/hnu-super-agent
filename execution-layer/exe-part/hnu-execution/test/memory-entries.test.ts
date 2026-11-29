@@ -198,3 +198,51 @@ test("局部能力正文已发布，恢复时补顶层索引并保留用户改�
   assert.deepEqual(entries.filter(entry => entry.active).map(entry => entry.text), ["用短句", "用中文"])
   assert.deepEqual(entries.find(entry => entry.entry_id === "format")?.sources, format.sources)
 })
+
+for (const phase of ["正文", "条目记录"] as const) test(`能力${phase}写入中断后，恢复只更新未经人工纠正的条目`, async t => {
+  const dot = await mkdtemp(resolve(tmpdir(), "hnu-memory-entries-"))
+  t.after(() => rm(dot, { recursive: true, force: true }))
+  const files = new Files(dot)
+  const memory = new MemoryEntries(files)
+  const slides = { scope: "ability", ability_id: "slides", ability_title: "课堂汇报" } as const
+  const wording = { ...textEdit("wording", null, "用短句", "2026-11-01T09:00:00Z"), ...slides, entry_id: "wording" }
+  const closing = { ...textEdit("closing", null, "总结", "2026-11-01T09:00:00Z"), ...slides, entry_id: "closing" }
+  assert.deepEqual(await memory.applyReview("initial", [wording, closing]), { code: "OK", changed_entries: 2 })
+
+  const id = "review-ability"
+  const edits = [
+    { ...textEdit("wording-new", "用短句", "列出每句的主语", "2026-11-03T09:00:00Z"), ...slides, entry_id: "wording" },
+    { ...textEdit("closing-new", "总结", "待确认事项", "2026-11-03T09:00:00Z"), ...slides, entry_id: "closing" },
+  ]
+  const putRecord = files.putRecord.bind(files)
+  const fail = phase === "正文"
+    ? t.mock.method(files, "saveMemoryAbility", async () => { throw new Error("能力正文暂不可写") })
+    : t.mock.method(files, "putRecord", async (kind: string, key: string, value: object) => {
+      if (kind === "memory-entry") throw new Error("条目记录暂不可写")
+      return putRecord(kind, key, value)
+    })
+  assert.deepEqual(await memory.applyReview(id, edits), { code: "STORE_UNAVAILABLE" })
+  fail.mock.restore()
+
+  const reopened = new Files(dot)
+  const resumed = new MemoryEntries(reopened)
+  const published = phase === "条目记录"
+  const expected = published ? "列出每句的主语" : "用短句"
+  const sources = published ? [...wording.sources, ...edits[0].sources] : wording.sources
+  const beforeCorrection = (await resumed.list()).find(entry => entry.entry_id === "wording")
+  assert.equal(beforeCorrection?.text, expected)
+  assert.deepEqual(beforeCorrection?.sources, sources)
+  assert.equal((await resumed.correctAbilityEntry("slides", "wording", expected, "保留术语全称")).code, "OK")
+  const result = { code: "OK", changed_entries: published ? 2 : 1 }
+  assert.deepEqual(await resumed.applyReview(id, edits), result)
+  assert.deepEqual(await resumed.applyReview(id, edits), result)
+  const entries = await resumed.list()
+  assert.deepEqual(entries.map(entry => [entry.entry_id, entry.text, entry.corrected_by_user]), [
+    ["closing", "待确认事项", false], ["wording", "保留术语全称", true],
+  ])
+  assert.deepEqual(entries.find(entry => entry.entry_id === "wording")?.sources, sources)
+  const markdown = await reopened.readMemoryAbility("slides")
+  assert.match(markdown, /- 待确认事项/)
+  assert.match(markdown, /- 保留术语全称/)
+  assert.doesNotMatch(markdown, /列出每句的主语/)
+})
