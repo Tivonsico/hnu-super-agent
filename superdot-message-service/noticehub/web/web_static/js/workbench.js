@@ -1444,5 +1444,5 @@ window.superdotWorkbench = (function () {
   document.addEventListener("visibilitychange", pollNotifications);
   return {refresh: refresh, open: open, openDesktopNotice: openDesktopNotice, showPending: showPending, ticketIdsForPackage: ticketIdsForPackage,
     conversationLabel: conversationLabel, isExecutionConfigured: function () { return execution; },
-    evidenceDisclosure: evidenceDisclosure, noteEvidence: noteEvidence};
+    evidenceDisclosure: evidenceDisclosure, noteEvidence: noteEvidence, submitOperation: submitOperation};
 })();

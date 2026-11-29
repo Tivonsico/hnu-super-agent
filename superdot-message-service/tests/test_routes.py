@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import ast
 import inspect
+import json
 import unittest
+from io import BytesIO
 from textwrap import dedent
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock, patch
 
+from noticehub.execution.client import ExecutionHost
 from noticehub.execution.web import forward
 from noticehub.web import routes, webapp
 
@@ -280,6 +283,28 @@ class AbilityCorrectionProxyTests(unittest.TestCase):
                 self.assertEqual(forward(execution, "POST", path, path, read_body), (400, {"code": "INVALID_INPUT"}))
         execution.request.assert_not_called()
         read_body.assert_not_called()
+
+
+class MemoryReadProxyTests(unittest.TestCase):
+    def test_memory_read_accepts_markdown_and_exceptions_with_separate_budgets(self) -> None:
+        body = {"code": "OK", "markdown": "x" * 95, "exceptions": [{"entry_id": "example"}]}
+        encoded = json.dumps(body).encode()
+        self.assertLess(len(encoded), 256)
+        self.assertGreater(len(encoded), 128)
+        execution = ExecutionHost("http://127.0.0.1:1")
+
+        def open_response(*args, **kwargs):
+            response = MagicMock()
+            response.__enter__.return_value = response
+            response.getcode.return_value = 200
+            response.read.side_effect = BytesIO(encoded).read
+            return response
+
+        with patch("noticehub.execution.client.RESPONSE_LIMIT", 128), patch.object(execution.opener, "open", open_response):
+            self.assertEqual(execution.request("/api/memory"), (200, body))
+            too_large = (502, {"code": "INVALID_EXECUTION_RESPONSE"})
+            self.assertEqual(execution.request("/api/memory", {"markdown": "draft"}), too_large)
+            self.assertEqual(execution.request("/api/memory/abilities/slides"), too_large)
 
 
 class DispatchStructureTests(unittest.TestCase):

@@ -45,6 +45,8 @@ class ExecutionHost:
             data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         try:
             request = Request(self.base_url + path, data=data, headers=headers, method=method)
+            # 顶层正文和全局例外列表各有一个响应预算。
+            limit = 2 * RESPONSE_LIMIT if path == "/api/memory" and request.get_method() == "GET" else RESPONSE_LIMIT
             try:
                 response = self.opener.open(request, timeout=REQUEST_TIMEOUT)
             except HTTPError as error:
@@ -53,12 +55,12 @@ class ExecutionHost:
                     return 502, {"code": "INVALID_EXECUTION_RESPONSE"}
                 response = error
             with response:
-                raw = response.read(RESPONSE_LIMIT + 1)
+                raw = response.read(limit + 1)
                 status = response.getcode()
         except (OSError, http.client.HTTPException):
             return 503, {"code": "EXECUTION_UNAVAILABLE"}
         try:
-            body = json.loads(raw) if len(raw) <= RESPONSE_LIMIT else None
+            body = json.loads(raw) if len(raw) <= limit else None
         except (ValueError, RecursionError):
             body = None
         if not isinstance(body, dict):

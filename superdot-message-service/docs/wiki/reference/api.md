@@ -25,12 +25,14 @@ Web 路由以 [routes.py](../../../noticehub/web/routes.py) 为准。精确路�
 | `GET` | `/api/tickets` | 无 | 执行端工单列表。 |
 | `GET` | `/api/tickets/{id}` | 执行端工单 ID | `{code:"OK",ticket}`。 |
 | `POST` | `/api/tickets/actions` | `operation`、`operation_id` 及操作字段 | 由执行端确认操作，保留其状态码和回执。 |
-| `GET` | `/api/memory` | 无 | `{code:"OK",markdown,exceptions}`。`markdown` 是顶层记忆全文，`exceptions` 当前为空列表。 |
+| `GET` | `/api/memory` | 无 | `{code:"OK",markdown,exceptions}`。`markdown` 是顶层记忆全文，`exceptions` 含生效及停用的全局例外。 |
 | `POST` | `/api/memory` | `{expected_markdown,markdown}`，分别是读取时的正文和要保存的全文 | 回 200 `{code:"OK",markdown}`，已保存相同正文的重试回 `REPLAYED`。旧正文与当前值冲突时回 409 `{code:"CONFLICT"}`，可重读后合并草稿。 |
-| `GET` | `/api/memory/entries` | 无 | `{code:"OK",items}`，返回仍在使用的全局偏好及其例外。 |
+| `POST` | `/api/memory` | `{entry_id,action,operation_id,expected_text}` | 在原条目上停用或恢复全局例外。 |
+| `GET` | `/api/memory/entries` | 无 | `{code:"OK",items,inactive_exceptions}`。`items` 是生效的全局偏好与例外，`inactive_exceptions` 是已停用的全局例外。 |
 | `GET` | `/api/memory/abilities` | 无 | `{code:"OK",items}`，每项含 `ability_id` 和 `title`。 |
-| `GET` | `/api/memory/abilities/{id}` | 能力 ID | `{code:"OK",ability_id,title,entries}`。找不到能力时回 404 `REF_NOT_FOUND`。 |
+| `GET` | `/api/memory/abilities/{id}` | 能力 ID | `{code:"OK",ability_id,title,entries}`，包含已停用的例外。找不到能力时回 404 `REF_NOT_FOUND`。 |
 | `POST` | `/api/memory/abilities/{ability_id}/entries/{entry_id}` | `{expected_text,text}`，分别是读取时的正文和要保存的新正文。新正文须非空 | 回 200 `{code:"OK",entry}`，条目标记 `corrected_by_user:true`，保留来源。已保存相同人工结论的重试回 `REPLAYED`。旧正文与当前值冲突时回 409 `CONFLICT`。 |
+| `POST` | `/api/memory/abilities/{ability_id}/entries/{entry_id}` | `{action,operation_id,expected_text}` | 在原条目上停用或恢复能力例外。 |
 | `GET` | `/api/memory/notes/{id}` | 工单节点引用的 Note ID | `{code:"OK",note}`。`note` 含原正文和 `evidence_refs`。缺少正式 Note 或已提交的工单引用时回 404 `REF_NOT_FOUND`。 |
 | `GET` | `/api/notifications` | `state` 可选，取 `pending` 或 `handled` | 执行端通知列表。Dreamer 整理通知的 `memory_review` 含 `state` 和 `result`。 |
 | `POST` | `/api/notifications/{id}/handle` | 通知 ID，JSON 对象 `{}` 或 `{answer}` | 执行端处理回执。 |
@@ -42,11 +44,13 @@ Web 路由以 [routes.py](../../../noticehub/web/routes.py) 为准。精确路�
 
 场景例外额外含 `exception:{applies_when,rule}`。`applies_when` 是适用场景。`rule` 指向被覆盖的一般规则，取 `{scope:"global",entry_id}` 或 `{scope:"ability",ability_id,entry_id}`。
 
+手工启停例外时，`action` 取 `deactivate` 或 `reactivate`。`expected_text` 是操作前看到的例外正文。成功回 200 `{code:"OK",entry}`，条目标记 `corrected_by_user:true`。沿用原操作 ID 和参数重试回 `REPLAYED` 和当前条目。复用操作 ID 时改动参数，或提交的正文与当前值冲突，回 409 `CONFLICT`。工作台操作的依据保存在 `user_operations`，每项含 `operation_id`、`action` 和 `occurred_at`。
+
 全局偏好由用户改写后，`text` 返回当前正文，`corrected_by_user` 为 `true`。当前正文与上次自动写入的正文有差异时，`previous_text` 保留上次自动写入的正文。
 
 整理批次的状态为 `pending`、`confirmed`、`deferred` 或 `completed`。已确认且尚未完成的批次可返回 `last_failure`。`RETRYING` 表示宿主稍后重试。`MEMORY_TOO_LARGE` 表示写入整理结果会使顶层记忆超出可保存的大小。
 
-完成时 `result` 含 `reviewed_count` 和 `changed_entries`，其余状态为 `null`。为已有偏好补入核对过的来源也计入 `changed_entries`。
+完成时 `result` 含 `reviewed_count` 和 `changed_entries`，其余状态为 `null`。整理偏好正文时，补入核对过的来源也计入 `changed_entries`。整理例外状态时会保留核对过的来源，生效状态实际改变才计入一条。原批次重投返回原统计。
 
 读包和批读原件均返回带时区的 `sent_at`。匹配用户已确认渠道账号的发言返回 `sender_is_confirmed_user: true`。该字段缺失或为 `false` 时，调用方仍可读取原文，发言人的本人账号归属尚未确认。消息存储暂不可用时，两个接口均返回 503 `STORE_UNAVAILABLE`。
 

@@ -6,7 +6,7 @@ import { join } from "node:path"
 import { Files } from "../src/files.ts"
 import { MessageTools } from "../src/message-tools.ts"
 import { MemoryEntries } from "../src/memory-entries.ts"
-import type { VerifiedMemoryEdit } from "../src/memory-types.ts"
+import type { MemoryEntry, VerifiedMemoryEdit } from "../src/memory-types.ts"
 import { Orchestrator } from "../src/orchestrator.ts"
 import { Http, route } from "../src/http.ts"
 import { newTicketId, routerSessionId, workerSessionId } from "../src/ids.ts"
@@ -108,6 +108,86 @@ test("按条目保存人工纠正，保留来源并拒绝过期草稿", async t 
     code: "OK", ability_id: "slides", title: "课堂汇报", entries: [other, corrected],
   } })
   assert.match(await new Files(files.superdot).readMemoryAbility("slides"), /术语保留全称。\n  - 来源 \[n-slides\]/)
+})
+
+test("工作台按原 ID 启停两种范围的例外，重投旧操作返回当前状态", async t => {
+  const { http, files } = await setup()
+  t.after(() => rm(files.superdot, { recursive: true, force: true }))
+  const evidence = { note_id: "n-slides", kind: "message" as const, id: "raw-slides" }
+  const conclusion = {
+    entry_id: "closing", expected_text: null, text: "末页列出待确认事项",
+    note_ids: [evidence.note_id], evidence: [evidence],
+    sources: [{ ...evidence, text: "汇报末页列出待确认事项，只有毕业答辩末页写致谢。", occurred_at: "2026-11-04T09:00:00+08:00" }],
+  }
+  const publication = new MemoryEntries(files)
+  const initial: VerifiedMemoryEdit[] = []
+  for (const rule of [
+    { scope: "global", entry_id: "closing" },
+    { scope: "ability", ability_id: "slides", entry_id: "closing" },
+  ] as const) {
+    initial.push({ ...conclusion, ...rule, ...(rule.scope === "ability" ? { ability_title: "汇报" } : {}) })
+    initial.push({ ...conclusion, ...rule, entry_id: "defense", text: "末页写致谢",
+      exception: { applies_when: "毕业答辩", rule } })
+  }
+  assert.deepEqual(await publication.applyReview("review-exceptions", initial), { code: "OK", changed_entries: 4 })
+
+  for (const scope of ["global", "ability"] as const) {
+    const path = scope === "global" ? "/memory" : "/memory/abilities/slides"
+    const post = (body: Record<string, unknown>, entryId = "defense") => scope === "global"
+      ? call(http, "POST", path, { ...body, entry_id: entryId })
+      : call(http, "POST", `${path}/entries/${entryId}`, body)
+    const read = async () => {
+      const result = await call(http, "GET", path)
+      assert.equal(result.status, 200)
+      const entries = scope === "global"
+        ? (result.body as { exceptions: MemoryEntry[] }).exceptions
+        : (result.body as { entries: MemoryEntry[] }).entries
+      const exception = entries.find(entry => entry.entry_id === "defense")
+      assert.ok(exception)
+      assert.equal(exception.scope, scope)
+      return exception
+    }
+    const original = await read()
+    assert.equal(original.active, true)
+    const remove = { action: "deactivate", operation_id: `deactivate-${scope}`, expected_text: original.text }
+    assert.deepEqual(await post({ ...remove, operation_id: `invalid-${scope}`, action: "remove" }), { status: 400, body: { code: "INVALID_INPUT" } })
+    assert.deepEqual(await post({ ...remove, operation_id: "" }), { status: 400, body: { code: "INVALID_INPUT" } })
+    assert.deepEqual(await post({ ...remove, operation_id: `stale-${scope}`, expected_text: "旧正文" }), { status: 409, body: { code: "CONFLICT" } })
+    assert.deepEqual(await post({ ...remove, operation_id: `missing-${scope}` }, "missing"), { status: 404, body: { code: "REF_NOT_FOUND" } })
+    assert.deepEqual(await post({ ...remove, operation_id: `general-${scope}`, expected_text: conclusion.text }, "closing"),
+      { status: 400, body: { code: "INVALID_INPUT" } })
+    if (scope === "ability") {
+      assert.deepEqual(await post({ ...remove, operation_id: "deactivate-global" }), { status: 409, body: { code: "CONFLICT" } })
+    }
+    const removed = await post(remove)
+    assert.equal(removed.status, 200)
+    const inactive = await read()
+    assert.deepEqual(removed.body, { code: "OK", entry: inactive })
+    assert.equal(inactive.active, false)
+    assert.equal(inactive.corrected_by_user, true)
+    assert.equal(inactive.text, original.text)
+    assert.deepEqual(inactive.exception, original.exception)
+    if (scope === "global") {
+      const { body } = await call(http, "GET", "/memory/entries")
+      const listing = body as { items: MemoryEntry[]; inactive_exceptions: MemoryEntry[] }
+      assert.deepEqual(listing.items.map(entry => entry.entry_id), ["closing"])
+      assert.deepEqual(listing.inactive_exceptions, [inactive])
+      const top = (await call(http, "GET", "/memory")).body as { markdown: string; exceptions: MemoryEntry[] }
+      assert.match(top.markdown, /末页列出待确认事项/)
+      assert.doesNotMatch(top.markdown, /末页写致谢|毕业答辩/)
+      assert.deepEqual(top.exceptions, [inactive])
+    }
+    const restore = { ...remove, action: "reactivate", operation_id: `reactivate-${scope}` }
+    assert.equal((await post(restore)).status, 200)
+    const restored = await read()
+    assert.equal(restored.active, true)
+    assert.equal(restored.corrected_by_user, true)
+    assert.deepEqual(restored.note_ids, original.note_ids)
+    assert.deepEqual(restored.sources, original.sources)
+    assert.deepEqual(restored.user_operations?.map(({ operation_id }) => operation_id), [remove.operation_id, restore.operation_id])
+    assert.deepEqual(await post(remove), { status: 200, body: { code: "REPLAYED", entry: restored } })
+    assert.deepEqual(await post({ ...remove, action: "reactivate" }), { status: 409, body: { code: "CONFLICT" } })
+  }
 })
 
 test("notify 200 OK，重投 200 REPLAYED", async () => {

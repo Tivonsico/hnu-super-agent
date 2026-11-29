@@ -201,6 +201,101 @@ test("场景例外引用同批或既有的一般规则，后续更改只更新�
   assert.match(markdown, /"applies_when":"英文求职材料","rule":"global:language"} -->\n- 使用英文/)
 })
 
+test("Dreamer 按本人原话时间撤回和恢复同一个例外", async t => {
+  const s = await fixture(t)
+  await s.create("A")
+  const raw = (id: string, content: string, sent_at: string, sender_is_confirmed_user = true): RawRecord => ({
+    ref: { id }, type: "text", source: "qq", account_id: "self", conversation_id: "class",
+    message_id: id, sender_id: sender_is_confirmed_user ? "self" : "teacher", sender_is_confirmed_user,
+    sent_at, reply_to_message_id: null, content,
+  })
+  const initial = raw("initial-exception", "课堂汇报末页用待确认事项，毕业答辩用致谢。", start)
+  const withdrawn = raw("withdrawn", "以后毕业答辩也按一般规则。", "2026-11-05T09:00:00Z")
+  const earlier = raw("earlier", "毕业答辩末页恢复用致谢。", "2026-11-04T09:00:00Z")
+  const unrelated = raw("unrelated", "今后用学校模板。", "2026-11-06T09:00:00Z")
+  const equal = raw("equal", "毕业答辩末页恢复用致谢。", "2026-11-05T17:00:00+08:00")
+  const untimed = raw("untimed", "毕业答辩末页恢复用致谢。", "2026-11-06T09:00:00")
+  const teacher = raw("teacher-restores", "毕业答辩末页恢复用致谢。", "2026-11-06T18:00:00Z", false)
+  const restored = raw("restored", "今后毕业答辩末页恢复用致谢。", "2026-11-07T09:00:00Z")
+  const laterWithdrawal = raw("later-withdrawal", "今后答辩不再使用例外，末页按一般规则。", "2026-11-08T09:00:00Z")
+  const sameBatchRestore = raw("same-batch-restore", "毕业答辩末页还是恢复用致谢。", "2026-11-09T09:00:00Z")
+  const { host, answer } = openHost(s, s.files, new FakeLoop(),
+    [initial, withdrawn, earlier, unrelated, equal, untimed, teacher, restored, laterWithdrawal, sameBatchRestore])
+  async function confirm(id: string, day: number, ...records: RawRecord[]) {
+    const note_id = "n-" + id
+    s.setTime(`2026-11-${day}T09:00:00Z`)
+    assert.equal((await s.note("A", note_id, undefined, { content: "工单笔记", evidence_refs: records.map(record =>
+      ({ kind: "message", id: record.ref.id })) })).code, "OK")
+    s.setTime(`2026-11-${day + 7}T09:00:00Z`)
+    assert.equal((await host.memory.requestMemoryReview({ notification_id: id })).code, "OK")
+    assert.equal((await answer(id, "allow")).status, 200)
+    return note_id
+  }
+  const finish = (id: string, edits: unknown[]) => host.memory.finishMemoryReview({ notification_id: id, edits })
+  const completed = (id: string, changed_entries: number, code = "OK") => ({
+    code, notification_id: id, state: "completed", result: { reviewed_count: 1, changed_entries },
+  })
+  const initialNote = await confirm("establish", 10, initial)
+  const general = { scope: "ability", ability_id: "slides", ability_title: "演示文稿", entry_id: "closing",
+    text: "待确认事项", expected_text: null, note_ids: [initialNote],
+    evidence: [{ note_id: initialNote, kind: "message", id: initial.ref.id }] }
+  const exception = { applies_when: "毕业答辩", rule: { scope: "ability", ability_id: "slides", entry_id: "closing" } }
+  assert.deepEqual(await finish("establish", [general, { ...general, entry_id: "defense", text: "致谢", exception }]),
+    completed("establish", 2))
+  const state = (action: string, note_id: string) =>
+    ({ scope: "ability", ability_id: "slides", entry_id: "defense", expected_text: "致谢", action, note_ids: [note_id] })
+  const readException = async () => (await host.memory.listEntries()).find(entry => entry.entry_id === "defense")
+  const withdrawal = state("deactivate", await confirm("withdraw", 12, withdrawn))
+  assert.deepEqual(await finish("withdraw", [{ ...withdrawal, text: "待确认事项" }]), { code: "INVALID_INPUT" })
+  assert.deepEqual(await finish("withdraw", [{ ...withdrawal, entry_id: "closing", expected_text: "待确认事项" }]),
+    { code: "INVALID_INPUT" })
+  assert.deepEqual(await finish("withdraw", [withdrawal]), completed("withdraw", 1))
+  assert.equal((await readException())?.active, false)
+  assert.match(await s.files.readMemoryAbility("slides"), /待确认事项/)
+  assert.doesNotMatch(await s.files.readMemoryAbility("slides"), /致谢/)
+
+  const earlierNote = await confirm("restore-earlier", 14, earlier, unrelated)
+  const earlierEdit = state("reactivate", earlierNote)
+  assert.deepEqual(await finish("restore-earlier", [earlierEdit]), { code: "INVALID_INPUT" })
+  assert.deepEqual(await finish("restore-earlier", [{ ...earlierEdit,
+    evidence: [{ note_id: earlierNote, kind: "message", id: earlier.ref.id }] }]), completed("restore-earlier", 0))
+  for (const [id, day, record] of [["restore-equal", 16, equal], ["restore-untimed", 18, untimed]] as const) {
+    assert.deepEqual(await finish(id, [state("reactivate", await confirm(id, day, record))]), completed(id, 0))
+    assert.equal((await readException())?.active, false)
+  }
+
+  const latestNote = await confirm("restore", 20, teacher, restored)
+  const latest = state("reactivate", latestNote)
+  assert.deepEqual(await finish("restore", [{ ...latest,
+    evidence: [{ note_id: latestNote, kind: "message", id: teacher.ref.id }] }]), { code: "INVALID_INPUT" })
+  assert.deepEqual(await finish("restore", [latest]), completed("restore", 1))
+  assert.deepEqual(await finish("withdraw", [withdrawal]), completed("withdraw", 1, "REPLAYED"))
+  const current = await readException()
+  assert.equal(current?.active, true)
+  assert.equal(current.text, "致谢")
+  assert.deepEqual(current.exception, exception)
+  assert.ok([initial, withdrawn, restored].every(record => current.sources.some(source =>
+    source.id === record.ref.id && source.text === record.content && source.occurred_at === record.sent_at)))
+  assert.match(await s.files.readMemoryAbility("slides"), /致谢/)
+
+  const recentNote = await confirm("same-batch", 22, laterWithdrawal, sameBatchRestore)
+  const sameBatchEdit = { ...state("reactivate", recentNote),
+    evidence: [{ note_id: recentNote, kind: "message", id: sameBatchRestore.ref.id }],
+    history: [{ note_id: recentNote, kind: "message", id: laterWithdrawal.ref.id }] }
+  assert.deepEqual(await finish("same-batch", [sameBatchEdit]), completed("same-batch", 0))
+  assert.deepEqual(await finish("same-batch", [sameBatchEdit]), completed("same-batch", 0, "REPLAYED"))
+  const reaffirmed = await readException()
+  assert.equal(reaffirmed?.active, true)
+  assert.ok(reaffirmed.sources.some(source => source.id === laterWithdrawal.ref.id))
+  assert.ok(reaffirmed.sources.some(source => source.id === sameBatchRestore.ref.id))
+  const prepared = state("deactivate", await confirm("user-correction", 23, laterWithdrawal))
+  assert.equal((await host.memory.correctAbilityEntry("slides", "defense", "致谢", "鸣谢")).code, "OK")
+  assert.deepEqual(await finish("user-correction", [prepared]), { code: "CONFLICT" })
+  assert.deepEqual(await finish("user-correction", []), completed("user-correction", 0))
+  const corrected = await readException()
+  assert.deepEqual([corrected?.text, corrected?.active, corrected?.corrected_by_user], ["鸣谢", true, true])
+})
+
 test("宿主重启后只补未写入的条目，保留新保存的顶层正文和原统计", async t => {
   const s = await fixture(t)
   await s.create("A")

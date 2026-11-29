@@ -1,10 +1,11 @@
 // 对外 HTTP 接口。与框架无关：返回 {status, body}，由适配层挂到 DSH webServer。
 import { ID } from "./files.ts"
+import type { MemoryEntryRef } from "./memory-types.ts"
 import type { Orchestrator } from "./orchestrator.ts"
 import type { ConfirmRequest, NotifyRequest, SteerRequest } from "./io.ts"
 
 export type Reply = { status: number; body: unknown }
-const errStatus: Record<string, number> = { INVALID_INPUT: 400, REF_NOT_FOUND: 404, TICKET_HIDDEN: 404, CONFLICT: 409, AUTHORIZATION_REQUIRED: 403, STORE_UNAVAILABLE: 503 }
+const errStatus: Record<string, number> = { INVALID_INPUT: 400, MEMORY_TOO_LARGE: 400, REF_NOT_FOUND: 404, TICKET_HIDDEN: 404, CONFLICT: 409, AUTHORIZATION_REQUIRED: 403, STORE_UNAVAILABLE: 503 }
 const isErr = (v: unknown): v is { code: string } => !!v && typeof v === "object" && "code" in v && (v as { code: string }).code in errStatus
 
 export class Http {
@@ -42,13 +43,18 @@ export class Http {
 
   // GET /api/memory
   async memory(): Promise<Reply> {
-    const { markdown } = await this.o.readUserMemory()
-    return { status: 200, body: { code: "OK", markdown, exceptions: [] } }
+    return { status: 200, body: { code: "OK", ...await this.o.memory.readGlobalMemory() } }
   }
 
   // POST /api/memory
   async saveMemory(body: unknown): Promise<Reply> {
-    const { expected_markdown, markdown } = (body ?? {}) as { expected_markdown?: unknown; markdown?: unknown }
+    const input = (body ?? {}) as Record<string, unknown>
+    const { entry_id, expected_markdown, markdown } = input
+    if (Object.hasOwn(input, "action")) {
+      if (typeof entry_id !== "string" || !ID.test(entry_id) || expected_markdown !== undefined || markdown !== undefined)
+        return err({ code: "INVALID_INPUT" })
+      return this.setExceptionState({ scope: "global", entry_id }, input)
+    }
     if (typeof expected_markdown !== "string" || typeof markdown !== "string") return err({ code: "INVALID_INPUT" })
     const result = await this.o.saveUserMemory(expected_markdown, markdown)
     return isErr(result) ? err(result) : { status: 200, body: result }
@@ -56,8 +62,10 @@ export class Http {
 
   // GET /api/memory/entries
   async memoryEntries(): Promise<Reply> {
-    const items = (await this.o.memory.listEntries({ scope: "global" })).filter(entry => entry.active)
-    return { status: 200, body: { code: "OK", items } }
+    const entries = await this.o.memory.listEntries({ scope: "global" })
+    const items = entries.filter(entry => entry.active)
+    const inactive_exceptions = entries.filter(entry => !entry.active && entry.exception)
+    return { status: 200, body: { code: "OK", items, inactive_exceptions } }
   }
 
   // GET /api/memory/abilities[/{ability_id}]
@@ -74,9 +82,21 @@ export class Http {
 
   // POST /api/memory/abilities/{ability_id}/entries/{entry_id}
   async correctAbilityEntry(abilityId: string, entryId: string, body: unknown): Promise<Reply> {
-    const { expected_text, text } = (body ?? {}) as { expected_text?: unknown; text?: unknown }
+    const input = (body ?? {}) as Record<string, unknown>
+    const { expected_text, text } = input
+    if (Object.hasOwn(input, "action")) {
+      if (!ID.test(abilityId) || !ID.test(entryId) || text !== undefined) return err({ code: "INVALID_INPUT" })
+      return this.setExceptionState({ scope: "ability", ability_id: abilityId, entry_id: entryId }, input)
+    }
     if (typeof expected_text !== "string" || typeof text !== "string") return err({ code: "INVALID_INPUT" })
     const result = await this.o.memory.correctAbilityEntry(abilityId, entryId, expected_text, text)
+    return isErr(result) ? err(result) : { status: 200, body: result }
+  }
+
+  private async setExceptionState(ref: MemoryEntryRef, { action, operation_id, expected_text }: Record<string, unknown>): Promise<Reply> {
+    if ((action !== "deactivate" && action !== "reactivate") || typeof operation_id !== "string" || !operation_id.trim() ||
+        typeof expected_text !== "string") return err({ code: "INVALID_INPUT" })
+    const result = await this.o.memory.setExceptionState(ref, { action, operation_id, expected_text })
     return isErr(result) ? err(result) : { status: 200, body: result }
   }
 

@@ -14,6 +14,7 @@
   var expectedMarkdown = null;
   var needsReload = false;
   var readingPreferences = false;
+  var pausedDrafts = new Map();
 
   function node(tag, className, text) {
     var element = document.createElement(tag);
@@ -65,6 +66,14 @@
       );
     }
     if (entry.note_ids.length) body.append(entryNotes(entry));
+    (entry.user_operations || []).forEach(function (operation) {
+      var label = operation.action === 'deactivate' ? '工作台停用' : '工作台恢复';
+      var time = node('time', '', operation.occurred_at);
+      time.dateTime = operation.occurred_at;
+      var record = node('p', 'wb-meta', label + ' · ' + operation.operation_id);
+      record.append(' · ', time);
+      body.append(record);
+    });
     return body;
   }
 
@@ -74,24 +83,46 @@
     var text = node('span', 'wb-node-copy', entry.text);
     var maintenance = node('span', 'wb-meta wb-memory-maintenance', '人工维护');
     var details = entryDetails(entry);
+    var correction;
+    var lifecycle;
+
+    function currentEntry() { return entry; }
+
+    function updateView(updated) {
+      entry = updated;
+      var updatedDetails = entryDetails(entry);
+      details.replaceWith(updatedDetails);
+      details = updatedDetails;
+      text.textContent = entry.text;
+      if (entry.corrected_by_user) heading.append(maintenance);
+      else maintenance.remove();
+      if (correction) correction.hidden = !entry.active;
+      if (lifecycle) lifecycle.button.textContent = lifecycleLabel(entry);
+    }
+
     heading.append(text);
     if (entry.corrected_by_user) heading.append(maintenance);
     entryPanel.append(heading, details);
+    if (entry.exception) {
+      lifecycle = entryLifecycle(ability, currentEntry, updateView);
+      entryPanel.append(lifecycle.container);
+    }
     if (ability) {
-      entryPanel.append(entryEditor(ability, entry, function (updated) {
-        var updatedDetails = entryDetails(updated);
-        details.replaceWith(updatedDetails);
-        details = updatedDetails;
-        text.textContent = updated.text;
-        if (updated.corrected_by_user) heading.append(maintenance);
-        else maintenance.remove();
-      }));
+      correction = entryEditor(ability, currentEntry, updateView, function (editing) {
+        if (lifecycle) lifecycle.container.hidden = editing;
+      });
+      correction.hidden = !entry.active;
+      entryPanel.append(correction);
     }
     return entryPanel;
   }
 
   function abilityPath(ability) {
     return '/api/memory/abilities/' + encodeURIComponent(ability.ability_id);
+  }
+
+  function abilityEntryPath(ability, entry) {
+    return abilityPath(ability) + '/entries/' + encodeURIComponent(entry.entry_id);
   }
 
   function abilityEntries(ability, data) {
@@ -107,7 +138,51 @@
     return button;
   }
 
-  function entryEditor(ability, entry, updateView) {
+  function lifecycleLabel(entry) {
+    return entry.active ? '停用例外' : '恢复例外';
+  }
+
+  function entryLifecycle(ability, currentEntry, updateView) {
+    var container = node('div', 'wb-evidence-body');
+    var button = editButton(lifecycleLabel(currentEntry()), 'btn');
+    var error = node('p', '');
+    error.setAttribute('role', 'alert');
+    error.hidden = true;
+    container.append(button, error);
+    button.onclick = function () {
+      if (close.disabled) return;
+      var entry = currentEntry();
+      var path = ability ? abilityEntryPath(ability, entry) : '/api/memory';
+      var args = {action: entry.active ? 'deactivate' : 'reactivate', expected_text: entry.text};
+      if (!ability) args.entry_id = entry.entry_id;
+      error.textContent = '';
+      error.hidden = true;
+      preferences.inert = true;
+      setBusy(true);
+      workbench.submitOperation(path, args, function (result) {
+        var updated = result.entry;
+        return ['OK', 'REPLAYED'].includes(result.code) && updated && updated.exception &&
+          updated.scope === entry.scope && updated.ability_id === entry.ability_id && updated.entry_id === entry.entry_id &&
+          updated.corrected_by_user === true && typeof updated.active === 'boolean' &&
+          (result.code === 'REPLAYED' || updated.active !== entry.active);
+      }).then(function (result) {
+        updateView(result.entry);
+        if (!ability) return refreshMarkdownAfterException();
+      }).catch(function (failure) {
+        error.textContent = failure.code === 'CONFLICT'
+          ? '例外已更新。请关闭后重新展开「已整理偏好」，核对状态和正文。'
+          : failure.message;
+        error.hidden = false;
+      }).finally(function () {
+        preferences.inert = false;
+        setBusy(false);
+      });
+    };
+    return {container: container, button: button};
+  }
+
+  function entryEditor(ability, currentEntry, updateView, setEditing) {
+    var entry = currentEntry();
     var container = node('div', 'wb-evidence-body');
     var edit = editButton('纠正结论', 'btn');
     var editor = node('form', 'wb-fields wb-memory-editor');
@@ -133,7 +208,7 @@
     container.append(edit, editor);
 
     var path = abilityPath(ability);
-    var entryPath = path + '/entries/' + encodeURIComponent(entry.entry_id);
+    var entryPath = abilityEntryPath(ability, entry);
     var needsReload = false;
 
     function setBusy(busy) {
@@ -148,14 +223,20 @@
     function closeEditor() {
       editor.hidden = true;
       edit.hidden = false;
+      setEditing(false);
       edit.focus();
     }
 
     edit.onclick = function () {
+      entry = currentEntry();
+      var pausedDraft = pausedDrafts.get(entryPath);
       edit.hidden = true;
       editor.hidden = false;
-      latestLabel.hidden = true;
-      draftText.value = entry.text;
+      setEditing(true);
+      latestLabel.hidden = pausedDraft === undefined;
+      latestText.value = entry.text;
+      draftText.value = pausedDraft === undefined ? entry.text : pausedDraft;
+      pausedDrafts.delete(entryPath);
       error.textContent = '';
       needsReload = false;
       setBusy(false);
@@ -172,9 +253,14 @@
         if (!updated) throw new Error('找不到这条能力结论。');
         updateView(updated);
         entry = updated;
+        needsReload = false;
+        if (!entry.active) {
+          pausedDrafts.set(entryPath, draftText.value);
+          closeEditor();
+          return;
+        }
         latestText.value = entry.text;
         latestLabel.hidden = false;
-        needsReload = false;
       }).catch(function (failure) {
         error.textContent = failure.message;
       }).finally(function () { setBusy(false); });
@@ -228,8 +314,9 @@
       if (views.some(function (view) { return !view || view.code !== 'OK' || !Array.isArray(view.items); })) {
         throw new Error('未收到偏好列表。');
       }
+      var globals = globalEntries.items.concat(globalEntries.inactive_exceptions || []);
       preferenceBody.replaceChildren(node('h3', '', '全局偏好'));
-      if (globalEntries.items.length) globalEntries.items.forEach(function (entry) { preferenceBody.append(entryView(entry)); });
+      if (globals.length) globals.forEach(function (entry) { preferenceBody.append(entryView(entry)); });
       else preferenceBody.append(node('p', 'wb-meta', '暂无全局偏好。'));
       preferenceBody.append(node('h3', '', '能力偏好'));
       if (abilities.items.length) preferenceBody.append.apply(preferenceBody, abilities.items.map(abilityView));
@@ -255,22 +342,52 @@
     updateDialogButtons();
   }
 
+  function loadMemory() {
+    return api('/api/memory').then(function (data) {
+      if (!data || data.code !== 'OK' || typeof data.markdown !== 'string') {
+        throw new Error('没有读到记忆正文，请重试。');
+      }
+      return data.markdown;
+    });
+  }
+
+  function showMarkdown(markdown, keepDraft) {
+    expectedMarkdown = markdown;
+    if (keepDraft) {
+      latest.value = markdown;
+    } else {
+      draft.value = markdown;
+    }
+    latest.parentElement.hidden = !keepDraft;
+    needsReload = false;
+  }
+
+  function markdownConflict() {
+    needsReload = true;
+    latest.parentElement.hidden = true;
+    errorLine.textContent = '记忆正文已更新，草稿已保留。读取最新正文后合并修改。';
+  }
+
+  function refreshMarkdownAfterException() {
+    if (needsReload || expectedMarkdown !== null && editedText(draft.value, expectedMarkdown) !== expectedMarkdown) {
+      markdownConflict();
+      return;
+    }
+    return loadMemory().then(function (markdown) {
+      showMarkdown(markdown, false);
+      errorLine.textContent = '';
+    }).catch(function () {
+      needsReload = true;
+      errorLine.textContent = '例外状态已保存。请读取最新正文后再编辑。';
+    });
+  }
+
   function readMemory() {
     var hasDraft = expectedMarkdown !== null;
     errorLine.textContent = '';
     setBusy(true);
-    api('/api/memory').then(function (data) {
-      if (!data || data.code !== 'OK' || typeof data.markdown !== 'string') {
-        throw new Error('没有读到记忆正文，请重试。');
-      }
-      expectedMarkdown = data.markdown;
-      if (hasDraft) {
-        latest.value = expectedMarkdown;
-        latest.parentElement.hidden = false;
-      } else {
-        draft.value = expectedMarkdown;
-      }
-      needsReload = false;
+    loadMemory().then(function (markdown) {
+      showMarkdown(markdown, hasDraft);
     }).catch(function (error) {
       needsReload = true;
       errorLine.textContent = error.message;
@@ -283,6 +400,7 @@
   document.getElementById('wb-memory').onclick = function () {
     expectedMarkdown = null;
     needsReload = false;
+    pausedDrafts.clear();
     draft.value = latest.value = '';
     latest.parentElement.hidden = true;
     preferences.open = false;
@@ -320,9 +438,7 @@
       dialog.close();
     }).catch(function (error) {
       if (error.code === 'CONFLICT') {
-        needsReload = true;
-        latest.parentElement.hidden = true;
-        errorLine.textContent = '记忆正文已更新，草稿已保留。读取最新正文后合并修改。';
+        markdownConflict();
       } else {
         errorLine.textContent = error.message;
       }

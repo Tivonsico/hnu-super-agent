@@ -6,15 +6,135 @@ import { tmpdir } from "node:os"
 import { resolve } from "node:path"
 import { Files } from "../src/files.ts"
 import { MemoryEntries } from "../src/memory-entries.ts"
-import type { VerifiedMemoryEdit } from "../src/memory-types.ts"
+import type { VerifiedMemoryEdit, VerifiedMemoryTextEdit } from "../src/memory-types.ts"
 
-function textEdit(id: string, expected_text: string | null, text: string, occurred_at: string | null): VerifiedMemoryEdit {
+function textEdit(id: string, expected_text: string | null, text: string, occurred_at: string | null): VerifiedMemoryTextEdit {
   const source = { note_id: `note-${id}`, kind: "operation" as const, id }
   return {
     scope: "global", entry_id: "summary", expected_text, text, note_ids: [source.note_id], evidence: [source],
     sources: [{ ...source, occurred_at, text: `以后末页使用“${text}”。` }],
   }
 }
+
+test("手工停用写入中断后，下一次操作补齐原依据，旧重投读取当前状态", async t => {
+  const dot = await mkdtemp(resolve(tmpdir(), "hnu-exception-operation-"))
+  t.after(() => rm(dot, { recursive: true, force: true }))
+  const files = new Files(dot)
+  const memory = new MemoryEntries(files)
+  const time = "2026-11-01T09:00:00Z"
+  const rule = { scope: "global", entry_id: "summary" } as const
+  const target = { scope: "global", entry_id: "defense" } as const
+  const exception = { applies_when: "毕业答辩", rule }
+  const edits = [textEdit("base", null, "待确认事项", time),
+    { ...textEdit("scoped", null, "致谢", time), ...target, exception }]
+  assert.deepEqual(await memory.applyReview("review-initial", edits), { code: "OK", changed_entries: 2 })
+  const activeDraft = (await files.readUserMemory()).markdown
+
+  const disable = { action: "deactivate", operation_id: "disable", expected_text: "致谢" } as const
+  const restore = { ...disable, action: "reactivate", operation_id: "restore" } as const
+  const putRecord = files.putRecord.bind(files)
+  t.mock.method(files, "putRecord", async (kind: string, id: string, record: object) => {
+    if (kind === "memory-entry" && id === "global:defense") throw new Error("例外记录暂不可写")
+    return putRecord(kind, id, record)
+  })
+  const disabledAt = "2026-11-02T09:00:00Z"
+  const restoredAt = "2026-11-03T09:00:00Z"
+  assert.deepEqual(await memory.setExceptionState(target, disable, disabledAt), { code: "STORE_UNAVAILABLE" })
+  const inactiveDraft = (await files.readUserMemory()).markdown
+  assert.doesNotMatch(inactiveDraft, /致谢/)
+
+  const reopened = new MemoryEntries(new Files(dot))
+  assert.deepEqual(await reopened.saveUserMemory(inactiveDraft, activeDraft), { code: "CONFLICT" })
+  const result = await reopened.setExceptionState(target, restore, restoredAt)
+  assert.equal(result.code, "OK")
+  assert.deepEqual(result.entry.user_operations, [
+    { action: "deactivate", operation_id: "disable", occurred_at: disabledAt },
+    { action: "reactivate", operation_id: "restore", occurred_at: restoredAt },
+  ])
+  assert.deepEqual(await reopened.setExceptionState(target, disable, restoredAt), { code: "REPLAYED", entry: result.entry })
+  assert.deepEqual(await reopened.setExceptionState(target, { ...disable, expected_text: "鸣谢" }, restoredAt), { code: "CONFLICT" })
+  const current = await reopened.readGlobalMemory()
+  assert.equal(current.exceptions[0].active, true)
+  assert.equal(current.exceptions[0].corrected_by_user, true)
+  assert.deepEqual(current.exceptions[0].exception, exception)
+  assert.match(current.markdown, /致谢/)
+  assert.deepEqual(await reopened.saveUserMemory(current.markdown, inactiveDraft), { code: "CONFLICT" })
+})
+
+test("Dreamer 发布全局例外的撤回后中断，重启仍按原批次补齐状态和来源", async t => {
+  const dot = await mkdtemp(resolve(tmpdir(), "hnu-scoped-review-recovery-"))
+  t.after(() => rm(dot, { recursive: true, force: true }))
+  const files = new Files(dot)
+  const memory = new MemoryEntries(files)
+  const time = "2026-11-01T09:00:00Z"
+  const target = { scope: "global", entry_id: "defense" } as const
+  const rule = { scope: "global", entry_id: "summary" } as const
+  const scoped = { ...textEdit("scoped", null, "致谢", time), ...target, exception: { applies_when: "毕业答辩", rule } }
+  assert.deepEqual(await memory.applyReview("review-initial", [textEdit("base", null, "待确认事项", time), scoped]),
+    { code: "OK", changed_entries: 2 })
+  const source = { note_id: "withdraw-note", kind: "message", id: "withdraw-msg" } as const
+  const withdraw: VerifiedMemoryEdit = { ...target, action: "deactivate", expected_text: "致谢",
+    note_ids: [source.note_id], sources: [{ ...source, text: "毕业答辩也按一般规则。", occurred_at: "2026-11-02T09:00:00Z" }] }
+  const putRecord = files.putRecord.bind(files)
+  t.mock.method(files, "putRecord", async (kind: string, id: string, record: object) => {
+    if (kind === "memory-entry") throw new Error("条目记录暂不可写")
+    return putRecord(kind, id, record)
+  })
+  assert.deepEqual(await memory.applyReview("review-withdraw", [withdraw]), { code: "STORE_UNAVAILABLE" })
+  const reopened = new MemoryEntries(new Files(dot))
+  const current = await reopened.readGlobalMemory()
+  assert.doesNotMatch(current.markdown, /致谢|毕业答辩/)
+  assert.equal(current.exceptions[0].active, false)
+  assert.equal(current.exceptions[0].corrected_by_user, false)
+  assert.deepEqual(current.exceptions[0].sources, [...scoped.sources, ...withdraw.sources])
+  assert.deepEqual(await reopened.applyReview("review-withdraw", [withdraw]), { code: "OK", changed_entries: 1 })
+  assert.deepEqual(await reopened.readGlobalMemory(), current)
+
+  const reaffirm = { note_id: "reaffirm-note", kind: "message", id: "reaffirm-msg" } as const
+  assert.deepEqual(await reopened.applyReview("review-reaffirm", [{
+    ...withdraw, note_ids: [reaffirm.note_id],
+    sources: [{ ...reaffirm, text: "毕业答辩继续按一般规则。", occurred_at: "2026-11-04T09:00:00Z" }],
+  }]), { code: "OK", changed_entries: 0 })
+  const restore = { note_id: "restore-note", kind: "message", id: "restore-msg" } as const
+  assert.deepEqual(await reopened.applyReview("review-late-restore", [{
+    ...withdraw, action: "reactivate", note_ids: [restore.note_id],
+    sources: [{ ...restore, text: "毕业答辩恢复用致谢。", occurred_at: "2026-11-03T09:00:00Z" }],
+  }]), { code: "OK", changed_entries: 0 })
+  const inactive = (await reopened.readGlobalMemory()).exceptions[0]
+  assert.equal(inactive.active, false)
+  assert.deepEqual(inactive.sources.map(source => source.id), ["scoped", "withdraw-msg", "reaffirm-msg"])
+})
+
+test("能力例外已撤回时，随后手工恢复不会抹去原批次的一次变更", async t => {
+  const dot = await mkdtemp(resolve(tmpdir(), "hnu-scoped-ability-recovery-"))
+  t.after(() => rm(dot, { recursive: true, force: true }))
+  const files = new Files(dot)
+  const memory = new MemoryEntries(files)
+  const time = "2026-11-01T09:00:00Z"
+  const ability = { scope: "ability", ability_id: "slides", ability_title: "演示文稿" } as const
+  const general = { ...textEdit("base", null, "待确认事项", time), ...ability }
+  const target = { scope: ability.scope, ability_id: ability.ability_id, entry_id: "defense" } as const
+  const scoped = { ...textEdit("scoped", null, "致谢", time), ...target,
+    exception: { applies_when: "毕业答辩", rule: { ...target, entry_id: "summary" } } }
+  assert.deepEqual(await memory.applyReview("establish", [general, scoped]), { code: "OK", changed_entries: 2 })
+
+  const source = { note_id: "withdraw-note", kind: "message", id: "withdraw-msg" } as const
+  const withdraw: VerifiedMemoryEdit = { ...target, action: "deactivate", expected_text: "致谢",
+    note_ids: [source.note_id], sources: [{ ...source, text: "答辩也按一般规则。", occurred_at: "2026-11-02T09:00:00Z" }] }
+  const putRecord = files.putRecord.bind(files)
+  t.mock.method(files, "putRecord", async (kind: string, id: string, record: object) => {
+    if (kind === "memory-entry") throw new Error("条目记录暂不可写")
+    return putRecord(kind, id, record)
+  })
+  assert.deepEqual(await memory.applyReview("withdraw", [withdraw]), { code: "STORE_UNAVAILABLE" })
+  const reopened = new MemoryEntries(new Files(dot))
+  const restored = await reopened.setExceptionState(target,
+    { action: "reactivate", operation_id: "restore", expected_text: "致谢" }, "2026-11-03T09:00:00Z")
+  assert.equal(restored.code, "OK")
+  assert.deepEqual(restored.entry.sources, [...scoped.sources, ...withdraw.sources])
+  assert.deepEqual(await reopened.applyReview("withdraw", [withdraw]), { code: "OK", changed_entries: 1 })
+  assert.deepEqual((await reopened.list()).find(entry => entry.entry_id === "defense"), restored.entry)
+})
 
 test("保存全局偏好和能力正文，顶层保留原文和相对索引", async t => {
   const dot = await mkdtemp(resolve(tmpdir(), "hnu-memory-entries-"))

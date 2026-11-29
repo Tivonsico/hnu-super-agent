@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto"
 import { isDeepStrictEqual } from "node:util"
 import { Conflict, ID, type Files } from "./files.ts"
 import { MemoryEntries, memoryEntryKey, type MemoryEntrySelection } from "./memory-entries.ts"
-import type { EvidenceSelection, MemoryEdit, MemorySource, VerifiedMemoryEdit } from "./memory-types.ts"
+import type { EvidenceSelection, MemoryEdit, MemoryEntryRef, MemorySource, MemoryStateOperation, VerifiedMemoryEdit } from "./memory-types.ts"
 import type { NoteWithEvidence } from "./note-evidence.ts"
 import type { NoticeItem, NotificationOutcome, OriginReceiptAck } from "./io.ts"
 import type { Notifications } from "./notifications.ts"
@@ -29,7 +29,8 @@ type CompletedReview = {
 type ReadEvidence = (noteId: string) => Promise<NoteWithEvidence | StoreError<"INVALID_INPUT" | "REF_NOT_FOUND" | "STORE_UNAVAILABLE">>
 const submittedEdits = (submission: VerifiedMemoryEdit[]): MemoryEdit[] =>
   submission.map(({ sources, history_sources, ...edit }) => edit)
-const evidenceRefs = (edit: MemoryEdit) => [...edit.evidence, ...(edit.history ?? [])]
+const evidenceRefs = (edit: MemoryEdit) => [...(edit.evidence ?? []), ...(edit.history ?? [])]
+const usesImplicitEvidence = (edit: MemoryEdit) => "action" in edit && edit.evidence === undefined
 
 export class MemoryReviews {
   private files: Files
@@ -98,6 +99,10 @@ export class MemoryReviews {
 
   listEntries = (selection?: MemoryEntrySelection) => this.entries.list(selection)
   listAbilities = () => this.entries.listAbilities()
+  readGlobalMemory = () => this.entries.readGlobalMemory()
+
+  setExceptionState = (target: MemoryEntryRef, operation: MemoryStateOperation) =>
+    this.entries.setExceptionState(target, operation, this.clock())
 
   async saveUserMemory(expected: string, markdown: string) {
     try {
@@ -155,31 +160,39 @@ export class MemoryReviews {
 
   private async verifyEdits(noteIds: string[], edits: MemoryEdit[]): Promise<VerifiedMemoryEdit[] | ReviewError> {
     const allowed = new Set(noteIds)
-    const selected = new Set(edits.flatMap(edit => evidenceRefs(edit).map(ref => ref.note_id)))
     if (new Set(edits.map(memoryEntryKey)).size !== edits.length || edits.some(edit => {
+      if (edit.note_ids.some(id => !allowed.has(id))) return true
+      if (usesImplicitEvidence(edit)) return false
       const cited = new Set(evidenceRefs(edit).map(ref => ref.note_id))
-      return edit.note_ids.some(id => !allowed.has(id) || !cited.has(id)) ||
-        [...cited].some(id => !edit.note_ids.includes(id))
+      return edit.note_ids.some(id => !cited.has(id)) || [...cited].some(id => !edit.note_ids.includes(id))
     })) return { code: "INVALID_INPUT" }
 
-    const evidence = new Map<string, NoteWithEvidence>()
+    const selected = new Set(edits.flatMap(edit => edit.note_ids))
+    const evidence = new Map<string, { sources: MemorySource[]; complete: boolean }>()
     for (const noteId of noteIds) {
       if (selected.has(noteId)) {
         const read = await this.readEvidence(noteId)
         if (read.code !== "OK") return { code: "STORE_UNAVAILABLE" }
-        evidence.set(noteId, read)
+        evidence.set(noteId, { sources: noteSources(read), complete: !read.missing_refs.length })
       } else if ((await this.files.readCommittedNote({ note_id: noteId })).code !== "OK") return { code: "STORE_UNAVAILABLE" }
     }
     const verified: VerifiedMemoryEdit[] = []
     for (const edit of edits) {
       const sources: MemorySource[] = []
-      for (const ref of evidenceRefs(edit)) {
-        const note = evidence.get(ref.note_id)
-        const source = note && findSource(note, ref)
-        if (!source) return { code: "INVALID_INPUT" }
-        sources.push(source)
+      if (usesImplicitEvidence(edit)) {
+        for (const id of edit.note_ids) {
+          const note = evidence.get(id)
+          if (!note?.complete || note.sources.length !== 1) return { code: "INVALID_INPUT" }
+          sources.push(note.sources[0])
+        }
+      } else {
+        for (const ref of evidenceRefs(edit)) {
+          const source = evidence.get(ref.note_id)?.sources.find(source => source.kind === ref.kind && source.id === ref.id)
+          if (!source) return { code: "INVALID_INPUT" }
+          sources.push(source)
+        }
       }
-      const history = edit.history?.length ? { history_sources: sources.splice(edit.evidence.length) } : {}
+      const history = edit.evidence && edit.history?.length ? { history_sources: sources.splice(edit.evidence.length) } : {}
       verified.push({ ...edit, sources, ...history })
     }
     return verified
@@ -321,16 +334,22 @@ export class MemoryReviews {
 function isEdit(value: unknown): value is MemoryEdit {
   if (!value || typeof value !== "object") return false
   const edit = value as Record<string, unknown>
-  return typeof edit.entry_id === "string" && ID.test(edit.entry_id) && typeof edit.text === "string" && !!edit.text.trim() &&
+  if (!isEntryRef(edit) ||
+      edit.scope === "ability" && edit.ability_title !== undefined && !(typeof edit.ability_title === "string" && edit.ability_title.trim()) ||
+      !Array.isArray(edit.note_ids) || !edit.note_ids.length || !edit.note_ids.every(id => typeof id === "string" && ID.test(id)) ||
+      Object.hasOwn(edit, "sources") || Object.hasOwn(edit, "history_sources")) return false
+  if (Object.hasOwn(edit, "action")) {
+    return (edit.action === "deactivate" || edit.action === "reactivate") && typeof edit.expected_text === "string" &&
+      !!edit.expected_text.trim() && (edit.evidence === undefined || isEvidenceList(edit.evidence)) &&
+      (edit.history === undefined || edit.evidence !== undefined && Array.isArray(edit.history) && edit.history.every(isSelection)) &&
+      !["text", "exception", "distinct_from", "operation_id"].some(key => Object.hasOwn(edit, key))
+  }
+  return typeof edit.text === "string" && !!edit.text.trim() &&
     (edit.expected_text === null || typeof edit.expected_text === "string") &&
-    (edit.scope === "global" || (edit.scope === "ability" && typeof edit.ability_id === "string" && ID.test(edit.ability_id) &&
-      (edit.ability_title === undefined || (typeof edit.ability_title === "string" && !!edit.ability_title.trim())))) &&
-    (edit.exception === undefined || isException(edit.exception)) && !Object.hasOwn(edit, "action") &&
-    !Object.hasOwn(edit, "sources") && !Object.hasOwn(edit, "history_sources") &&
+    (edit.exception === undefined || isException(edit.exception)) &&
     (edit.distinct_from === undefined || (edit.scope === "global" && Array.isArray(edit.distinct_from) &&
       edit.distinct_from.every(id => typeof id === "string" && ID.test(id)))) &&
-    Array.isArray(edit.note_ids) && edit.note_ids.length > 0 && edit.note_ids.every(id => typeof id === "string" && ID.test(id)) &&
-    Array.isArray(edit.evidence) && edit.evidence.length > 0 && edit.evidence.every(isSelection) &&
+    isEvidenceList(edit.evidence) &&
     (edit.history === undefined || (Array.isArray(edit.history) && edit.history.every(isSelection)))
 }
 
@@ -338,10 +357,17 @@ function isException(value: unknown): boolean {
   if (!value || typeof value !== "object") return false
   const { applies_when, rule } = value as Record<string, unknown>
   if (typeof applies_when !== "string" || !applies_when.trim() || !rule || typeof rule !== "object") return false
-  const ref = rule as Record<string, unknown>
+  return isEntryRef(rule as Record<string, unknown>)
+}
+
+function isEntryRef(ref: Record<string, unknown>): boolean {
   return typeof ref.entry_id === "string" && ID.test(ref.entry_id) &&
     (ref.scope === "global" && !Object.hasOwn(ref, "ability_id") ||
       ref.scope === "ability" && typeof ref.ability_id === "string" && ID.test(ref.ability_id))
+}
+
+function isEvidenceList(value: unknown): boolean {
+  return Array.isArray(value) && value.length > 0 && value.every(isSelection)
 }
 
 function isSelection(value: unknown): value is EvidenceSelection {
@@ -351,17 +377,16 @@ function isSelection(value: unknown): value is EvidenceSelection {
     (ref.kind === "message" || ref.kind === "operation")
 }
 
-function findSource(note: NoteWithEvidence, ref: EvidenceSelection): MemorySource | undefined {
-  if (ref.kind === "message") {
-    const raw = note.records.find(record => record.ref.id === ref.id)
-    if (raw?.type === "text" && raw.sender_is_confirmed_user === true && raw.content.trim())
-      return { ...ref, text: raw.content, occurred_at: raw.sent_at, sender: raw.sender_id }
-    return
+function noteSources({ note: { note_id }, records, operations }: NoteWithEvidence): MemorySource[] {
+  const sources: MemorySource[] = []
+  for (const raw of records) {
+    if (raw.type === "text" && raw.sender_is_confirmed_user === true && raw.content.trim())
+      sources.push({ note_id, kind: "message", id: raw.ref.id, text: raw.content, occurred_at: raw.sent_at, sender: raw.sender_id })
   }
-  const evidence = note.operations.find(({ operation }) => operation.operation_id === ref.id)
-  if (!evidence) return
-  const { operation } = evidence
-  if ((operation.operation === "supplement" || operation.operation === "feedback") &&
-    typeof operation.text === "string" && operation.text.trim())
-    return { ...ref, text: operation.text, occurred_at: evidence.first_received_at }
+  for (const { operation, first_received_at } of operations) {
+    if (typeof operation.operation_id === "string" && (operation.operation === "supplement" || operation.operation === "feedback") &&
+        typeof operation.text === "string" && operation.text.trim())
+      sources.push({ note_id, kind: "operation", id: operation.operation_id, text: operation.text, occurred_at: first_received_at })
+  }
+  return sources
 }

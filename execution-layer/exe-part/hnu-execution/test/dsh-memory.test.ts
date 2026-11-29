@@ -123,7 +123,7 @@ test("DSH 新建会话加载整理后的完整记忆，清空后恢复会话也�
   assert.equal(adapter.requests.length, 8)
 })
 
-test("课堂汇报和毕业答辩的新 Worker 都能读取能力规则与适用场景", async t => {
+test("新 Worker 读取能力现行规则，撤回例外后回到最新的一般规则", async t => {
   class AbilityReader extends InHistoryAdapter {
     async *stream(request: GenerateOptions): AsyncIterable<StreamChunk> {
       if (request.messages.some(message => message.role === "tool")) {
@@ -150,7 +150,8 @@ test("课堂汇报和毕业答辩的新 Worker 都能读取能力规则与适用
   const rule = { scope: "ability" as const, ability_id: "slides", entry_id: "closing" }
   const closing = { note_id: "note-closing", kind: "operation" as const, id: "op-closing" }
   const defense = { note_id: "note-defense", kind: "operation" as const, id: "op-defense" }
-  assert.deepEqual(await new MemoryEntries(files).applyReview("review-slides", [{
+  const memory = new MemoryEntries(files)
+  assert.deepEqual(await memory.applyReview("review-slides", [{
     ...rule, ability_title: "课堂汇报", expected_text: null, text: "末页用待确认事项",
     note_ids: [closing.note_id], evidence: [closing],
     sources: [{ ...closing, text: "以后课堂汇报 PPT 的末页用待确认事项。", occurred_at: "2026-11-28T09:00:00+08:00" }],
@@ -161,7 +162,7 @@ test("课堂汇报和毕业答辩的新 Worker 都能读取能力规则与适用
     sources: [{ ...defense, text: "只有毕业答辩的 PPT 末页用致谢。", occurred_at: "2026-11-29T09:00:00+08:00" }],
   }]), { code: "OK", changed_entries: 2 })
 
-  for (const [sessionId, task] of [["worker-classroom", "做一份课堂汇报 PPT"], ["worker-defense", "做一份毕业答辩 PPT"]]) {
+  const readAsWorker = async (sessionId: string, task: string) => {
     const agent = await loop.create({ sessionId, role: "worker", cwd: dot, prompt: await loadRolePrompt(files, "worker"), tools: [] })
     try {
       await agent.send(sessionId, task, "queue")
@@ -170,12 +171,44 @@ test("课堂汇报和毕业答辩的新 Worker 都能读取能力规则与适用
     const request = adapter.requests.at(-1)
     assert.ok(request)
     assert.ok(request.messages.some(message => message.role === "user" && JSON.stringify(message.content).includes(task)))
-    const result = request.messages.filter(message => message.role === "tool").flatMap(message => message.content)
+    return request.messages.filter(message => message.role === "tool").flatMap(message => message.content)
       .map(part => part.type === "text" ? part.text : "").join("\n")
+  }
+  const defenseTask = "做一份毕业答辩 PPT"
+  for (const [sessionId, task] of [["worker-classroom", "做一份课堂汇报 PPT"], ["worker-defense", defenseTask]]) {
+    const result = await readAsWorker(sessionId, task)
     assert.match(result, /memory-entry:closing[\s\S]*末页用待确认事项/)
     assert.match(result, /memory-entry:defense-closing[\s\S]*毕业答辩[\s\S]*ability:slides:closing[\s\S]*末页用致谢/)
     assert.match(result, /\[note-closing\]\(\.\.\/notes\/note-closing\.json\)/)
     assert.match(result, /\[note-defense\]\(\.\.\/notes\/note-defense\.json\)/)
   }
-  assert.equal(adapter.requests.length, 4)
+
+  const withdrawal = { note_id: "note-withdrawal", kind: "operation" as const, id: "op-withdrawal" }
+  const change = { note_id: "note-next", kind: "operation" as const, id: "op-next" }
+  assert.deepEqual(await memory.applyReview("review-withdrawal", [
+    {
+      ...rule, entry_id: "defense-closing", action: "deactivate", expected_text: "末页用致谢",
+      note_ids: [withdrawal.note_id], evidence: [withdrawal],
+      sources: [{ ...withdrawal, text: "以后毕业答辩也按一般规则。", occurred_at: "2026-11-30T09:00:00+08:00" }],
+    },
+    {
+      ...rule, expected_text: "末页用待确认事项", text: "末页用下一步",
+      note_ids: [change.note_id], evidence: [change],
+      sources: [{ ...change, text: "以后汇报的一般规则改为末页用下一步。", occurred_at: "2026-11-30T10:00:00+08:00" }],
+    },
+  ]), { code: "OK", changed_entries: 2 })
+  const withdrawn = await readAsWorker("worker-withdrawn", defenseTask)
+  assert.match(withdrawn, /memory-entry:closing[\s\S]*末页用下一步/)
+  assert.doesNotMatch(withdrawn, /末页用待确认事项|末页用致谢|applies_when|note-defense/)
+
+  const restoration = { note_id: "note-restoration", kind: "operation" as const, id: "op-restoration" }
+  assert.deepEqual(await memory.applyReview("review-restoration", [{
+    ...rule, entry_id: "defense-closing", action: "reactivate", expected_text: "末页用致谢",
+    note_ids: [restoration.note_id], evidence: [restoration],
+    sources: [{ ...restoration, text: "毕业答辩末页恢复用致谢。", occurred_at: "2026-12-01T09:00:00+08:00" }],
+  }]), { code: "OK", changed_entries: 1 })
+  const restored = await readAsWorker("worker-restored", defenseTask)
+  assert.match(restored, /memory-entry:closing[\s\S]*末页用下一步/)
+  assert.match(restored, /memory-entry:defense-closing[\s\S]*毕业答辩[\s\S]*ability:slides:closing[\s\S]*末页用致谢/)
+  assert.equal(adapter.requests.length, 8)
 })
