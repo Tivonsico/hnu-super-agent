@@ -82,8 +82,7 @@ export class Orchestrator {
       router: o => this.onRouterReceipt(o),
       worker: o => this.onWorkerReceipt(o),
     }, this.clock)
-    this.memory = new MemoryReviews(this.files, this.notices, this.clock,
-      id => readNoteWithEvidence(id, this.files, this.store, this.loop))
+    this.memory = new MemoryReviews(this.files, this.notices, this.clock, this.readNoteWithEvidence)
   }
 
   // —— Router：看门狗唤醒，判断并派发 ——
@@ -341,12 +340,15 @@ export class Orchestrator {
     return loadRolePrompt(this.files, role, this.prompts?.[role])
   }
 
+  private readNoteWithEvidence = (noteId: string) => readNoteWithEvidence(noteId, this.files, this.store, this.loop)
+
   private async workerSpec(ticketId: string, boundNoteId: string): Promise<AgentSpec> {
     const sessionId = workerSessionId(ticketId)
     const tools = workerTools({
       msg: this.store, tickets: this.tickets, notices: this.notices, ticketId,
       workspace: this.workspace(ticketId), superdot: this.superdot, noteId: boundNoteId, sessionId,
       authorizeDownload: raw => this.allowed.has(raw),
+      readNoteWithEvidence: this.readNoteWithEvidence,
       onNoteCommitted: () => this.memory.check(),
     })
     return { sessionId, role: "worker", cwd: this.workspace(ticketId), prompt: await this.rolePrompt("worker"), tools }

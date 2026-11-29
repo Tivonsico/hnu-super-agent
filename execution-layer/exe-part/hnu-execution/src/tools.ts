@@ -2,6 +2,7 @@
 // 适配层只做工具名限制。此处注册的是执行层自有工具，绑定到当轮上下文。
 import type { MessageTools } from "./message-tools.ts"
 import type { Notifications } from "./notifications.ts"
+import type { readNoteWithEvidence } from "./note-evidence.ts"
 import type { Tickets } from "./tickets.ts"
 import type { Tool } from "./ports.ts"
 import type { Notification } from "./io.ts"
@@ -10,7 +11,7 @@ import { checkAppend, checkCreate, checkMerge, explain, type AppendCtx } from ".
 
 const str = { type: "string", minLength: 1, pattern: "\\S" }
 const id = { type: "string", pattern: "^[A-Za-z0-9][A-Za-z0-9_-]*$" }
-const obj = (properties: object, required: string[]): object =>
+const obj = (properties: object, required: string[]) =>
   ({ type: "object", properties, required, additionalProperties: false })
 
 // 当轮上下文：Router 侧有包与 Router Session；Worker 侧有工单、工作区与下载授权核验。
@@ -19,6 +20,7 @@ export type WorkerCtx = {
   msg: MessageTools; tickets: Tickets; notices: Notifications
   ticketId: string; workspace: string; superdot: string; noteId: string; sessionId: string
   authorizeDownload(rawId: string): boolean
+  readNoteWithEvidence(noteId: string): ReturnType<typeof readNoteWithEvidence>
   onNoteCommitted?(): Promise<void>
 }
 
@@ -87,6 +89,12 @@ export function workerTools(ctx: WorkerCtx): Tool[] {
   return [
     readPackage(ctx), readRawInBatch(ctx),
     {
+      name: "readNoteWithEvidence",
+      description: "按 Note ID 回读正式笔记及其引用的消息原件和用户操作，用于核对记忆条目的来源。",
+      parameters: obj({ note_id: id }, ["note_id"]),
+      execute: a => ctx.readNoteWithEvidence((a as { note_id: string } | null)?.note_id ?? ""),
+    },
+    {
       name: "askDownloadFile",
       description: "按文件记录 ID 获取已授权文件的本地绝对路径。",
       parameters: obj({ raw_id: str }, ["raw_id"]),
@@ -136,6 +144,6 @@ export function workerTools(ctx: WorkerCtx): Tool[] {
 // 06 contract.agentTools：原生工具名由适配层按角色放行。
 export const NATIVE_TOOLS = {
   router: ["read", "skill", "bash", "job_output"],
-  worker: ["read", "glob", "grep", "skill", "write", "edit", "bash", "job_output", "present"],
+  worker: ["read", "glob", "grep", "skill", "write", "edit", "bash", "pwsh", "job_output", "present"],
   dreamer: [],
 } as const

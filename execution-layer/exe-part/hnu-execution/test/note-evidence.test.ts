@@ -7,11 +7,61 @@ import type { Context } from "@deepseek-ai/cordis"
 import { DshAgentLoop } from "../src/dsh/loop.ts"
 import { Files } from "../src/files.ts"
 import { Http, route } from "../src/http.ts"
+import { newTicketId, workerSessionId } from "../src/ids.ts"
 import { MessageTools } from "../src/message-tools.ts"
 import { Orchestrator } from "../src/orchestrator.ts"
 import { Tickets } from "../src/tickets.ts"
 import type { Note, RawRecord } from "../src/types.ts"
 import { FakeLoop } from "./fake-loop.ts"
+
+test("新 Worker 能从另一工单的正式 Note 回查用户原话", async t => {
+  const root = await mkdtemp(join(tmpdir(), "hnu-worker-note-evidence-"))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const dot = join(root, "superdot")
+  const files = new Files(dot)
+  const clock = () => "2026-11-19T09:00:00+08:00"
+  const tickets = new Tickets(files, clock)
+  const record: RawRecord = { ref: { id: "raw-A" }, type: "text", source: "qq", account_id: "me",
+    conversation_id: "class", message_id: "51", sender_id: "me", sender_is_confirmed_user: true,
+    sent_at: clock(), reply_to_message_id: null, content: "以后课堂汇报 PPT 的末页都叫『待确认事项』" }
+  const draft: Note = { note_id: "n-A", ticket_id: "A", session_id: "worker-A", created_at: clock(),
+    content: "记下了课堂汇报末页的要求。", evidence_refs: [{ kind: "message", id: record.ref.id }] }
+  const workspace = join(root, "work", "A")
+  await mkdir(join(workspace, "notes"), { recursive: true })
+  await writeFile(join(workspace, "notes", "n-A.json"), JSON.stringify(draft))
+  assert.equal((await tickets.create({ ticket_id: "A", package_id: "p-A", title: "课堂汇报要求",
+    description: "记录要求", requirement: record.content }, "router-A")).code, "OK")
+  assert.equal((await tickets.append({ ticket_id: "A", node: { node_id: "A/2", kind: "note", text: "已记录要求",
+    refs: [{ kind: "note", id: draft.note_id }] } }, workspace)).code, "OK")
+
+  const package_id = "p-B"
+  const ticket_id = newTicketId(package_id)
+  const replies: unknown[] = []
+  const loop = new FakeLoop({
+    router: [async ({ tool }) => {
+      await tool("readCandidateTickets", {})
+      await tool("createTicket", { package_id, ticket_id, title: "课堂汇报 PPT", description: "制作课件", requirement: "做一份课堂汇报 PPT" })
+    }],
+    worker: [async ({ tool }) => {
+      for (const note_id of [draft.note_id, "missing", "../n-A"]) replies.push(await tool("readNoteWithEvidence", { note_id }))
+    }],
+  })
+  const host = new Orchestrator({ superdot: dot, files, clock, loop, store: new MessageTools({
+    readPackage: async () => ({ code: "REF_NOT_FOUND" }),
+    readRawInBatch: async ids => ({ code: "OK", records: ids.includes(record.ref.id) ? [record] : [], missing_refs: [] }),
+    download: async () => ({ code: "REF_NOT_FOUND" }),
+  }) })
+  t.after(() => host.stopPackages())
+  assert.equal((await host.notify({ id: package_id })).code, "OK")
+  await host.waitForPackageWork()
+
+  assert.ok(loop.sessions.has(workerSessionId(ticket_id)))
+  assert.deepEqual(replies, [
+    { code: "OK", note: draft, records: [record], operations: [], missing_refs: [] },
+    { code: "REF_NOT_FOUND" },
+    { code: "INVALID_INPUT" },
+  ])
+})
 
 test("工单的笔记引用只返回已提交的正式正文及证据引用", async t => {
   const dot = await mkdtemp(join(tmpdir(), "hnu-note-evidence-"))

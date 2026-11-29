@@ -28,7 +28,8 @@ const setup = async (context?: TestContext) => {
 type S = Awaited<ReturnType<typeof setup>>
 const router = (s: S) => routerTools({ ...s, packageId: "pkg-017", routerSessionId: "r-017", newTicketId: "B", searched: { value: false } })
 const worker = (s: S, workspace = s.workspace, allow = true) =>
-  workerTools({ ...s, ticketId: "B", workspace, superdot: s.files.superdot, noteId: "n-017", sessionId: "worker-B", authorizeDownload: () => allow })
+  workerTools({ ...s, ticketId: "B", workspace, superdot: s.files.superdot, noteId: "n-017", sessionId: "worker-B",
+    authorizeDownload: () => allow, readNoteWithEvidence: async () => ({ code: "REF_NOT_FOUND" }) })
 const byName = (tools: Tool[], name: string): Tool => tools.find(t => t.name === name)!
 const make = (s: S) => s.tickets.create({ package_id: "pkg-017", ticket_id: "B", title: "标题", description: "简述。", requirement: "要求。" }, "r-017")
 
@@ -37,7 +38,7 @@ test("Router 工具集与 06 contract.agentTools 一致（HNU 自有工具）", 
 })
 
 test("Worker 工具集与 06 contract.agentTools 一致（HNU 自有工具）", async () => {
-  assert.deepEqual(worker(await setup()).map(t => t.name), ["readPackage", "readRawInBatch", "askDownloadFile", "appendTicketNote", "mergeTickets", "recordNotification"])
+  assert.deepEqual(worker(await setup()).map(t => t.name), ["readPackage", "readRawInBatch", "readNoteWithEvidence", "askDownloadFile", "appendTicketNote", "mergeTickets", "recordNotification"])
 })
 
 test("createTicket：先查候选再建单，带 Router Session 引用；未查候选或号不符回 INVALID_INPUT", async () => {
@@ -151,9 +152,9 @@ test("askDownloadFile 未授权返回 AUTHORIZATION_REQUIRED，授权后返回�
   assert.equal(await byName(worker(s), "askDownloadFile").execute({ raw_id: "raw-020" }), "/dl/raw-020")
 })
 
-test("原生工具名单符合 06 约定；Router 的 bash 拒绝写入", () => {
+test("Worker 可用平台的 shell 工具；Router 的 bash 拒绝写入", () => {
   assert.deepEqual([...NATIVE_TOOLS.router], ["read", "skill", "bash", "job_output"])
-  assert.deepEqual([...NATIVE_TOOLS.worker], ["read", "glob", "grep", "skill", "write", "edit", "bash", "job_output", "present"])
+  assert.deepEqual([...NATIVE_TOOLS.worker], ["read", "glob", "grep", "skill", "write", "edit", "bash", "pwsh", "job_output", "present"])
   assert.equal(routerBashGuard({ name: "bash", arguments: { command: "cat /dot/tickets/B.jsonl" } }), undefined)
   assert.ok(routerBashGuard({ name: "bash", arguments: { command: "echo x >> /dot/tickets/B.jsonl" } }))
 })
