@@ -302,17 +302,20 @@ export class Orchestrator {
       throw new Error("Worker ticket is unavailable")
     const sessionId = workerSessionId(ticketId)
     const original = originalId(input)
+    const requestId = deliveryRequestId(sessionId, input.kind, original)
+    const noteId = `n-${ticketId}-${original}`
     await mkdir(this.workspace(ticketId), { recursive: true }) // Worker 以工作区为 cwd，需先建目录
     const binding: WorkerBinding = {
       ticket_id: ticketId, session_id: sessionId, superdot: this.superdot,
       ticket_path: this.files.ticketPath(ticketId), workspace: this.workspace(ticketId),
-      note_id: noteId(ticketId, input), input,
+      // 包号和操作号可以含路径分隔符，此时用本轮投递键命名 Note。
+      note_id: ID.test(noteId) ? noteId : `n-${requestId}`, input,
     }
     const spec = this.workerSpec(ticketId, binding.note_id)
     const exists = await this.loop.exists(sessionId)
     const agent = exists ? await this.loop.resume(spec) : await this.loop.create(spec)
     try {
-      await agent.send(deliveryRequestId(sessionId, input.kind, original), JSON.stringify(binding), mode)
+      await agent.send(requestId, JSON.stringify(binding), mode)
       const end = await agent.idle()
       if (!end.ok) await this.recordInterrupted(ticketId)
     } finally { await agent.dispose() }
@@ -372,7 +375,6 @@ export class Orchestrator {
   nativeTools = NATIVE_TOOLS
 }
 
-const noteId = (ticketId: string, input: WorkerInput): string => `n-${ticketId}-${originalId(input)}`
 function originalId(input: WorkerInput): string {
   switch (input.kind) {
     case "package": return input.package_ref.id

@@ -1,8 +1,7 @@
 // 工单写入与读取工具的核心逻辑。节点 ID 由调用方给定，宿主补 created_at 并发布引用文件。
-import { join } from "node:path"
 import { Conflict, Files } from "./files.ts"
 import type { AppendTicketNoteArgs, CommitAck, CreateTicketArgs, MergeTicketsArgs, TicketWriteReceipt, WorkerInput } from "./io.ts"
-import type { Candidate, EvidenceRef, Node, StoreError, Ticket, TicketHeader } from "./types.ts"
+import type { Candidate, Node, StoreError, Ticket, TicketHeader } from "./types.ts"
 import { ID } from "./files.ts"
 
 type WriteErr = StoreError<"INVALID_INPUT" | "REF_NOT_FOUND" | "CONFLICT" | "STORE_UNAVAILABLE">
@@ -52,16 +51,7 @@ export class Tickets {
 
   // 追加 Worker 写的节点。result 发布工作区成果，note 发布 Note 草稿，再追加节点。
   async append(args: AppendTicketNoteArgs, workspace: string): Promise<CommitAck | WriteErr> {
-    const n = args.node
-    if (!ID.test(args.ticket_id) || !nonEmpty(n.text) || !n.node_id.startsWith(`${args.ticket_id}/`))
-      return { code: "INVALID_INPUT" }
-    if (!(await this.files.ticket(args.ticket_id))) return { code: "REF_NOT_FOUND" }
-    try {
-      if (n.kind === "result") await this.publishArtifacts(args.ticket_id, workspace, n.refs)
-      if (n.kind === "note") await this.publishNote(workspace, n.refs)
-      const fresh = await this.files.append(args.ticket_id, { ...n, created_at: this.clock() })
-      return { code: fresh ? "OK" : "REPLAYED" }
-    } catch (e) { return mapError(e) }
+    return this.files.appendTicketNode({ ticket_id: args.ticket_id, node: { ...args.node, created_at: this.clock() }, workspace })
   }
 
   // 目标 Worker 合并：源单停写后，目标写 merge_in，源单写 merge_out。节点 ID 由原操作稳定计算。
@@ -102,20 +92,6 @@ export class Tickets {
     const out: Ticket[] = []
     for (const id of await this.files.ticketIds()) { const t = await this.files.ticket(id); if (t) out.push(t) }
     return out
-  }
-
-  private async publishArtifacts(ticketId: string, workspace: string, refs: EvidenceRef[]): Promise<void> {
-    for (const ref of refs) {
-      if (ref.kind !== "artifact") continue
-      const name = ref.id.startsWith(`${ticketId}/`) ? ref.id.slice(ticketId.length + 1) : ref.id
-      await this.files.publishFile(join(workspace, "artifacts", name), this.files.artifactPath(ref.id))
-    }
-  }
-  private async publishNote(workspace: string, refs: EvidenceRef[]): Promise<void> {
-    for (const ref of refs) {
-      if (ref.kind !== "note") continue
-      await this.files.publishFile(join(workspace, "notes", `${ref.id}.json`), this.files.notePath(ref.id))
-    }
   }
 }
 

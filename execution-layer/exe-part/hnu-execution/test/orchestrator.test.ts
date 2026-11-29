@@ -44,6 +44,7 @@ test("notify 新建工单：接管、建单、启动 Worker（session 节点 + p
   assert.equal(t.nodes[1].kind, "session")
   const workerDelivery = loop.deliveries.find(d => d.sessionId === workerSessionId(ticketId))!
   assert.equal(JSON.parse(workerDelivery.text).input.kind, "package")
+  assert.equal(JSON.parse(workerDelivery.text).note_id, `n-${ticketId}-${pkg}`)
   assert.equal(workerDelivery.mode, "queue")
 })
 
@@ -91,6 +92,29 @@ test("用户 supplement：写 input 节点并 steer 交付；去重返回 REPLAY
   const steer = loop.deliveries.find(d => d.text.includes("u-019") && d.mode === "steer")
   assert.ok(steer, "operation 应以 steer 交付")
   assert.deepEqual(await o.action({ operation: "supplement", operation_id: "u-019", ticket_id: tid, text: "补一张路线图。" }), { code: "REPLAYED", operation_id: "u-019", ticket_id: tid })
+})
+
+test("原操作号含分隔符时，Worker 收到合法 Note ID，并在投递重试时复用", async () => {
+  const sourceId = "class:1/反馈", tid = newTicketId(sourceId)
+  const sessionId = workerSessionId(tid)
+  const { o, loop } = await setup({
+    [routerSessionId(sourceId)]: [createTurn(tid)],
+    [sessionId]: [async () => {}, async () => { throw new Error("投递中断") }],
+  })
+  await o.notify({ id: sourceId })
+  await o.waitForPackageWork()
+  const operation = { operation: "supplement" as const, operation_id: sourceId, ticket_id: tid, text: "补充展示日期。" }
+  assert.equal((await o.action(operation)).code, "STORE_UNAVAILABLE")
+  assert.equal((await o.action(operation)).code, "ACCEPTED")
+
+  const [pkg, first, retry] = loop.deliveries.filter(d => d.sessionId === sessionId).map(d => JSON.parse(d.text))
+  assert.equal(pkg.input.package_ref.id, sourceId)
+  assert.equal(first.input.operation_id, sourceId)
+  assert.equal(retry.input.operation_id, sourceId)
+  assert.match(first.note_id, /^[A-Za-z0-9][A-Za-z0-9_-]*$/)
+  assert.match(pkg.note_id, /^[A-Za-z0-9][A-Za-z0-9_-]*$/)
+  assert.notEqual(first.note_id, pkg.note_id)
+  assert.equal(retry.note_id, first.note_id)
 })
 
 test("用户 stop：写 stop 节点、取消 Worker、工单隐藏", async () => {

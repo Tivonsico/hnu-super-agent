@@ -1,6 +1,6 @@
-import { test } from "node:test"
+import { test, type TestContext } from "node:test"
 import assert from "node:assert/strict"
-import { mkdtemp, mkdir, writeFile } from "node:fs/promises"
+import { copyFile, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Files } from "../src/files.ts"
@@ -16,17 +16,19 @@ const store: MessageStore = {
   readRawInBatch: async () => ({ code: "OK", records: [], missing_refs: [] }),
   download: async id => `/dl/${id}`,
 }
-const setup = async () => {
-  const files = new Files(await mkdtemp(join(tmpdir(), "hnu-")))
+const setup = async (context?: TestContext) => {
+  const root = await mkdtemp(join(tmpdir(), "hnu-"))
+  context?.after(() => rm(root, { recursive: true, force: true }))
+  const files = new Files(join(root, "superdot"))
   let t = 0
   const tickets = new Tickets(files, () => `2026-11-17T20:30:${String(t++).padStart(2, "0")}+08:00`)
   const notices = new Notifications(files, { router: async () => ({ code: "OK" }), worker: async () => ({ code: "OK" }) })
-  return { files, tickets, notices, msg: new MessageTools(store) }
+  return { files, tickets, notices, msg: new MessageTools(store), workspace: join(root, "work", "B") }
 }
 type S = Awaited<ReturnType<typeof setup>>
 const router = (s: S) => routerTools({ ...s, packageId: "pkg-017", routerSessionId: "r-017", newTicketId: "B", searched: { value: false } })
-const worker = (s: S, workspace = "/w", allow = true) =>
-  workerTools({ ...s, ticketId: "B", workspace, superdot: "/dot", noteId: "n-017", sessionId: "worker-B", authorizeDownload: () => allow })
+const worker = (s: S, workspace = s.workspace, allow = true) =>
+  workerTools({ ...s, ticketId: "B", workspace, superdot: s.files.superdot, noteId: "n-017", sessionId: "worker-B", authorizeDownload: () => allow })
 const byName = (tools: Tool[], name: string): Tool => tools.find(t => t.name === name)!
 const make = (s: S) => s.tickets.create({ package_id: "pkg-017", ticket_id: "B", title: "标题", description: "简述。", requirement: "要求。" }, "r-017")
 
@@ -60,21 +62,66 @@ test("appendTicketNote：别单号、自造 ref、缺包引用的 input 回 INVA
   assert.deepEqual(await append.execute(node({ kind: "input", refs: [{ kind: "package", id: "pkg-021" }] })), { code: "OK" })
 })
 
-test("appendTicketNote：成果须在 workspace/artifacts，note 须有当轮草稿", async () => {
-  const s = await setup()
+test("appendTicketNote：成果须在 workspace/artifacts", async t => {
+  const s = await setup(t)
   await make(s)
-  const work = await mkdtemp(join(tmpdir(), "hnu-work-"))
-  const append = byName(worker(s, work), "appendTicketNote")
+  const append = byName(worker(s), "appendTicketNote")
   const result = { ticket_id: "B", node: { node_id: "B/3", kind: "result", text: "v1", refs: [{ kind: "artifact", id: "B/v1.svg" }] } }
   assert.equal((await append.execute(result) as { code: string }).code, "REF_NOT_FOUND")
-  await mkdir(join(work, "artifacts"), { recursive: true })
-  await writeFile(join(work, "artifacts", "v1.svg"), "<svg/>")
+  await mkdir(join(s.workspace, "artifacts"), { recursive: true })
+  await writeFile(join(s.workspace, "artifacts", "v1.svg"), "<svg/>")
   assert.deepEqual(await append.execute(result), { code: "OK" })
-  const note = { ticket_id: "B", node: { node_id: "B/4", kind: "note", text: "已保存。", refs: [{ kind: "note", id: "n-017" }] } }
-  assert.equal((await append.execute(note) as { code: string }).code, "REF_NOT_FOUND")
-  await mkdir(join(work, "notes"), { recursive: true })
-  await writeFile(join(work, "notes", "n-017.json"), JSON.stringify({ note_id: "n-017", ticket_id: "B", session_id: "worker-B", content: "做了第一版。", evidence_refs: [{ kind: "node", id: "B/3" }], created_at: "2026-11-17T20:34:01+08:00" }))
-  assert.deepEqual(await append.execute(note), { code: "OK" })
+})
+
+const note = {
+  note_id: "n-017", ticket_id: "B", session_id: "worker-B", created_at: "2026-11-17T20:34:01+08:00",
+  content: "要求来自工单首节点。", evidence_refs: [{ kind: "node", id: "B/1" }, { kind: "package", id: "pkg-017" }],
+}
+const noteRequest = { ticket_id: "B", node: { node_id: "B/4", kind: "note", text: "已保存。", refs: [{ kind: "note", id: note.note_id }] } }
+
+test("appendTicketNote：按工单引用读正式 Note，重投保留唯一节点和首次时间", async t => {
+  const s = await setup(t)
+  await make(s)
+  const append = byName(worker(s), "appendTicketNote")
+  const draft = join(s.workspace, "notes", note.note_id + ".json")
+  assert.equal((await append.execute(noteRequest) as { code: string }).code, "REF_NOT_FOUND")
+  await mkdir(join(s.workspace, "notes"), { recursive: true })
+  await writeFile(draft, JSON.stringify(note))
+  assert.deepEqual(await append.execute(noteRequest), { code: "OK" })
+
+  const ticket = await s.tickets.ticket("B")
+  const saved = ticket?.nodes.find(n => n.kind === "note" && n.node_id === noteRequest.node.node_id)
+  assert.ok(saved)
+  const ref = saved.refs.find(r => r.kind === "note")
+  assert.ok(ref)
+  const published = join(s.files.superdot, "memory", "notes", ref.id + ".json")
+  assert.deepEqual(JSON.parse(await readFile(published, "utf8")), note)
+  assert.deepEqual(await s.files.readCommittedNote({ note_id: ref.id }), { code: "OK", note })
+
+  assert.deepEqual(await append.execute(noteRequest), { code: "REPLAYED" })
+  await writeFile(draft, JSON.stringify({ ...note, content: "已改写。" }))
+  assert.equal((await append.execute(noteRequest) as { code: string }).code, "CONFLICT")
+  await rm(draft)
+  assert.deepEqual(await append.execute(noteRequest), { code: "REPLAYED" })
+
+  const reopened = new Files(s.files.superdot)
+  assert.deepEqual(await reopened.readCommittedNote({ note_id: ref.id }), { code: "OK", note })
+  const lines = (await readFile(reopened.ticketPath("B"), "utf8")).trimEnd().split("\n").map(line => JSON.parse(line))
+  assert.deepEqual(lines.filter(row => row.node_id === saved.node_id), [saved])
+})
+
+test("appendTicketNote：发布文件后中断，补交节点前读不到正式 Note", async t => {
+  const s = await setup(t)
+  await make(s)
+  const append = byName(worker(s), "appendTicketNote")
+  const draft = join(s.workspace, "notes", note.note_id + ".json")
+  await mkdir(join(s.workspace, "notes"), { recursive: true })
+  await writeFile(draft, JSON.stringify(note))
+  await mkdir(join(s.files.superdot, "memory", "notes"), { recursive: true })
+  await copyFile(draft, s.files.notePath(note.note_id))
+  assert.deepEqual(await s.files.readCommittedNote({ note_id: note.note_id }), { code: "REF_NOT_FOUND" })
+  assert.deepEqual(await append.execute(noteRequest), { code: "OK" })
+  assert.deepEqual(await s.files.readCommittedNote({ note_id: note.note_id }), { code: "OK", note })
 })
 
 test("mergeTickets：只有目标单 Worker 能调用，参数须与原操作一致", async () => {

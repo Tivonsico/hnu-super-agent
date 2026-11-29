@@ -4,12 +4,12 @@
 import { promises as fs } from "node:fs"
 import { join } from "node:path"
 import type { AppendTicketNoteArgs, CreateTicketArgs, MergeTicketsArgs } from "./io.ts"
-import type { EvidenceRef, StoreError } from "./types.ts"
+import type { EvidenceRef, Note, StoreError } from "./types.ts"
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9_-]*$/
 const REF_KINDS = ["package", "message", "attachment", "artifact", "ticket", "node", "note", "operation"]
 
-export type WriteErr = StoreError<"INVALID_INPUT" | "REF_NOT_FOUND">
+export type WriteErr = StoreError<"INVALID_INPUT" | "REF_NOT_FOUND" | "STORE_UNAVAILABLE">
 
 // 引用必须是 06 的 EvidenceRef：八种 kind 带 id，session 还要带 role。多出来的字段一律不算。
 export function evidenceRef(v: unknown): EvidenceRef | undefined {
@@ -19,7 +19,25 @@ export function evidenceRef(v: unknown): EvidenceRef | undefined {
   const keys = Object.keys(r).sort().join(",")
   if (r.kind === "session")
     return keys === "id,kind,role" && (r.role === "router" || r.role === "worker") ? { kind: "session", id: r.id, role: r.role } : undefined
-  return REF_KINDS.includes(r.kind) && keys === "id,kind" ? { kind: r.kind as EvidenceRef["kind"], id: r.id } : undefined
+  return REF_KINDS.includes(r.kind) && keys === "id,kind" ? { kind: r.kind as Exclude<EvidenceRef["kind"], "session">, id: r.id } : undefined
+}
+
+const dateTimeWithZone = /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i
+
+function validNoteTime(value: unknown): boolean {
+  if (typeof value !== "string" || !dateTimeWithZone.test(value) || !Number.isFinite(Date.parse(value))) return false
+  const date = value.slice(0, 10)
+  return new Date(date + "T00:00:00Z").toISOString().startsWith(date)
+}
+
+export function isNote(value: unknown): value is Note {
+  if (!value || typeof value !== "object") return false
+  const note = value as Record<string, unknown>
+  return [note.note_id, note.ticket_id, note.session_id].every(id => typeof id === "string" && ID.test(id))
+    && validNoteTime(note.created_at)
+    && typeof note.content === "string" && /\S/.test(note.content)
+    && Array.isArray(note.evidence_refs) && note.evidence_refs.length > 0
+    && note.evidence_refs.every(ref => evidenceRef(ref) !== undefined)
 }
 
 export type NodeCheck = { node: { node_id: string; kind: AppendTicketNoteArgs["node"]["kind"]; text: string; refs: EvidenceRef[] } } | WriteErr
@@ -51,9 +69,9 @@ export function nodeRefs(kind: string, refs: EvidenceRef[]): WriteErr | undefine
   return undefined
 }
 
-export type AppendCtx = { ticketId: string; workspace: string; superdot: string; noteId: string; sessionId: string }
+export type AppendCtx = { ticketId: string; workspace: string; noteId: string }
 
-// 追加节点的完整校验：形状、约束、成果文件在 workspace/artifacts、Note 草稿在 workspace/notes 且字段与当轮绑定一致。
+// 核对节点形状与当轮绑定。note 节点由存储在发布时校验正文。
 export async function checkAppend(args: AppendTicketNoteArgs, ctx: AppendCtx): Promise<NodeCheck> {
   if (args.ticket_id !== ctx.ticketId) return { code: "INVALID_INPUT" }
   const shape = nodeShape(ctx.ticketId, args.node)
@@ -62,26 +80,13 @@ export async function checkAppend(args: AppendTicketNoteArgs, ctx: AppendCtx): P
   if (bad) return bad
   for (const ref of shape.node.refs) {
     if (ref.kind === "artifact" && !(await staged(ctx.workspace, "artifacts", ctx.ticketId, ref.id))) return { code: "REF_NOT_FOUND" }
-    if (ref.kind === "note") {
-      if (ref.id !== ctx.noteId) return { code: "INVALID_INPUT" }
-      if (!(await noteDraft(ctx, ref.id))) return { code: "REF_NOT_FOUND" }
-    }
+    if (ref.kind === "note" && (!ID.test(ref.id) || ref.id !== ctx.noteId)) return { code: "INVALID_INPUT" }
   }
   return shape
 }
 
 const staged = (workspace: string, dir: string, ticketId: string, id: string): Promise<boolean> =>
   fs.access(join(workspace, dir, id.startsWith(`${ticketId}/`) ? id.slice(ticketId.length + 1) : id)).then(() => true, () => false)
-
-// Note 草稿是正式 Note 的预览：字段齐全，ticket_id、session_id 与当轮绑定一致。
-async function noteDraft(ctx: AppendCtx, noteId: string): Promise<boolean> {
-  try {
-    const draft = JSON.parse(await fs.readFile(join(ctx.workspace, "notes", `${noteId}.json`), "utf8"))
-    return draft.note_id === noteId && draft.ticket_id === ctx.ticketId && draft.session_id === ctx.sessionId
-      && typeof draft.content === "string" && /\S/.test(draft.content)
-      && Array.isArray(draft.evidence_refs) && draft.evidence_refs.length > 0 && typeof draft.created_at === "string"
-  } catch { return false }
-}
 
 export type CreateCtx = { packageId: string; ticketId: string; searched: boolean }
 

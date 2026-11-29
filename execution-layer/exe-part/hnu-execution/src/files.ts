@@ -1,11 +1,14 @@
 // superdot 下的文件存储：工单 JSONL、原操作、成果与 Note 的发布。
 // 写入一律先写同目录临时文件并同步，再 rename 发布并同步父目录。
 import { promises as fs } from "node:fs"
-import { createHash, randomUUID } from "node:crypto"
+import { randomUUID } from "node:crypto"
 import { dirname, join } from "node:path"
-import type { MergeTicketsArgs } from "./io.ts"
+import { isDeepStrictEqual } from "node:util"
+import { workerSessionId } from "./ids.ts"
+import type { CommitAck, MergeTicketsArgs } from "./io.ts"
 import { reviewNodes } from "./review.ts"
-import type { Node, Ticket, TicketHeader } from "./types.ts"
+import type { Node, Note, StoreError, Ticket, TicketHeader } from "./types.ts"
+import { isNote } from "./validate.ts"
 
 export const ID = /^[A-Za-z0-9][A-Za-z0-9_-]*$/
 
@@ -15,6 +18,8 @@ export type CommittedNote = { note_id: string; ticket_id: string; node_id: strin
 const noteCommits = "memory/notes"
 
 export type Saved = { state: "fresh" | "replay"; saved: unknown } | { state: "conflict" }
+type AppendTicketNodeArgs = { ticket_id: string; node: Node; workspace?: string }
+type WriteError = StoreError<"INVALID_INPUT" | "REF_NOT_FOUND" | "CONFLICT" | "STORE_UNAVAILABLE">
 
 async function publish(path: string, data: Buffer | string): Promise<void> {
   await fs.mkdir(dirname(path), { recursive: true })
@@ -29,11 +34,19 @@ async function publish(path: string, data: Buffer | string): Promise<void> {
 const read = (path: string): Promise<Buffer | undefined> =>
   fs.readFile(path).catch(e => { if (e.code === "ENOENT") return undefined; throw e })
 
-const sha = (data: Buffer): string => createHash("sha256").update(data).digest("hex")
+function decodeNote(data: Buffer): Note | undefined {
+  try {
+    const value: unknown = JSON.parse(data.toString("utf8"))
+    return isNote(value) ? value : undefined
+  } catch (error) {
+    if (error instanceof SyntaxError) return undefined
+    throw error
+  }
+}
 
 // 节点比较不含 created_at：重试同一节点对象沿用首次保存的时间
 const same = (a: Omit<Node, "created_at">, b: Omit<Node, "created_at">): boolean =>
-  JSON.stringify([a.node_id, a.kind, a.text, a.refs]) === JSON.stringify([b.node_id, b.kind, b.text, b.refs])
+  a.node_id === b.node_id && a.kind === b.kind && a.text === b.text && isDeepStrictEqual(a.refs, b.refs)
 
 export class Files {
   readonly superdot: string
@@ -81,9 +94,28 @@ export class Files {
     }
   }
 
-  // 追加节点：原有字节保持为前缀。同 ID 同内容返回 false（重放），不同内容冲突。
+  // 宿主内部写入沿用布尔回值和 Conflict 异常。
   async append(ticketId: string, node: Node): Promise<boolean> {
-    return this.serializeWrite(ticketId, () => this.appendNode(ticketId, node))
+    const ack = await this.appendTicketNode({ ticket_id: ticketId, node })
+    if (ack.code === "OK") return true
+    if (ack.code === "REPLAYED") return false
+    if (ack.code === "CONFLICT") throw new Conflict()
+    throw new Error(ack.code)
+  }
+
+  // 同一工单内先判重、发布引用文件，再写节点。两者均可读后才回执。
+  async appendTicketNode(args: AppendTicketNodeArgs): Promise<CommitAck | WriteError> {
+    const { ticket_id, node } = args
+    if (typeof ticket_id !== "string" || !ID.test(ticket_id) || typeof node?.node_id !== "string" ||
+        !node.node_id.startsWith(ticket_id + "/") || typeof node.text !== "string" || !node.text.trim() || !Array.isArray(node.refs))
+      return { code: "INVALID_INPUT" }
+    try { return await this.serializeWrite(ticket_id, () => this.appendNode(args)) }
+    catch (err) {
+      if (err instanceof Conflict) return { code: "CONFLICT" }
+      if (err instanceof Error && (err.message === "REF_NOT_FOUND" || err.message === "INVALID_INPUT"))
+        return { code: err.message }
+      return { code: "STORE_UNAVAILABLE" }
+    }
   }
 
   private writes = new Map<string, Promise<void>>()
@@ -97,28 +129,65 @@ export class Files {
     finally { if (this.writes.get(key) === settled) this.writes.delete(key) }
   }
 
-  private async appendNode(ticketId: string, node: Node): Promise<boolean> {
+  private async appendNode({ ticket_id: ticketId, node, workspace }: AppendTicketNodeArgs): Promise<CommitAck | WriteError> {
     const path = this.ticketPath(ticketId)
     const data = await read(path)
-    if (!data) throw new Error(`ticket ${ticketId} missing`)
+    if (!data) return { code: "REF_NOT_FOUND" }
     const old = data.toString("utf8").split("\n").filter(Boolean).slice(1).map(l => JSON.parse(l) as Node)
     const hit = old.find(n => n.node_id === node.node_id)
-    if (hit) { if (same(hit, node)) return false; throw new Conflict() }
-    if (node.kind === "confirm" || node.kind === "feedback") {
+    if (hit && !same(hit, node)) return { code: "CONFLICT" }
+    if (!hit && (node.kind === "confirm" || node.kind === "feedback")) {
       const current = reviewNodes(old).result_node_id
       if (!current || !node.refs.some(ref => ref.kind === "node" && ref.id === current)) throw new Conflict()
     }
-    if (node.kind === "unblocked") {
+    if (!hit && node.kind === "unblocked") {
       const targets = node.refs.filter(ref => ref.kind === "node").map(ref => ref.id)
       if (!targets.length || targets.some(id => !old.some(n => n.node_id === id && n.kind === "blocked")))
         throw new Conflict()
       if (old.some(n => n.kind === "unblocked" && n.refs.some(ref => ref.kind === "node" && targets.includes(ref.id))))
         throw new Conflict()
     }
+    if (node.kind === "note" && !node.refs.some(ref => ref.kind === "note")) return { code: "INVALID_INPUT" }
+    for (const ref of node.refs) {
+      if (ref.kind === "note" && (node.kind === "note" || workspace)) {
+        if (!ID.test(ref.id)) return { code: "INVALID_INPUT" }
+        const staged = workspace && join(workspace, "notes", ref.id + ".json")
+        const target = this.notePath(ref.id)
+        const valid = (bytes: Buffer) => {
+          const note = decodeNote(bytes)
+          return !!note && note.note_id === ref.id && note.ticket_id === ticketId && note.session_id === workerSessionId(ticketId)
+        }
+        if (node.kind === "note") await this.publishFile(staged, target, valid)
+        else {
+          const draft = staged ? await read(staged) : undefined
+          const bytes = draft ?? await read(target)
+          if (!bytes) return { code: "REF_NOT_FOUND" }
+          if (!valid(bytes)) return { code: draft ? "INVALID_INPUT" : "STORE_UNAVAILABLE" }
+        }
+      }
+      if (node.kind === "result" && ref.kind === "artifact") {
+        const name = ref.id.startsWith(ticketId + "/") ? ref.id.slice(ticketId.length + 1) : ref.id
+        await this.publishFile(workspace && join(workspace, "artifacts", name), this.artifactPath(ref.id))
+      }
+    }
+    if (hit) return { code: "REPLAYED" }
     const writeNode = () => publish(path, Buffer.concat([data, Buffer.from(`${JSON.stringify(node)}\n`)]))
     if (node.kind === "note") await this.serializeWrite(noteCommits, writeNode)
     else await writeNode()
-    return true
+    return { code: "OK" }
+  }
+
+  async readCommittedNote({ note_id }: { note_id: string }): Promise<{ code: "OK"; note: Note } | StoreError<"INVALID_INPUT" | "REF_NOT_FOUND" | "STORE_UNAVAILABLE">> {
+    if (typeof note_id !== "string" || !ID.test(note_id)) return { code: "INVALID_INPUT" }
+    try {
+      const data = await read(this.notePath(note_id))
+      if (!data) return { code: "REF_NOT_FOUND" }
+      const note = decodeNote(data)
+      if (!note || note.note_id !== note_id) return { code: "STORE_UNAVAILABLE" }
+      const ticket = await this.ticket(note.ticket_id)
+      const committed = ticket?.nodes.some(n => n.kind === "note" && n.refs.some(ref => ref.kind === "note" && ref.id === note_id))
+      return committed ? { code: "OK", note } : { code: "REF_NOT_FOUND" }
+    } catch { return { code: "STORE_UNAVAILABLE" } }
   }
 
   async commitTicketMerge(args: MergeTicketsArgs & { merge_in: Node; merge_out: Node }) {
@@ -224,13 +293,14 @@ export class Files {
     return { state: "fresh", saved: value }
   }
 
-  // 发布草稿到目标路径。已有同内容复用，内容不同冲突。返回发布后的绝对路径。
-  async publishFile(staged: string, target: string): Promise<string> {
-    const data = await read(staged)
-    const old = await read(target)
-    if (!data) { if (old) return target; throw new Error("REF_NOT_FOUND") }
-    if (old) { if (sha(old) === sha(data)) return target; throw new Conflict() }
-    await publish(target, data)
+  async publishFile(staged: string | undefined, target: string, valid?: (bytes: Buffer) => boolean): Promise<string> {
+    const draft = staged ? await read(staged) : undefined
+    const published = await read(target)
+    const bytes = draft ?? published
+    if (!bytes) throw new Error("REF_NOT_FOUND")
+    if (draft && published && !draft.equals(published)) throw new Conflict()
+    if (valid && !valid(bytes)) throw new Error(draft ? "INVALID_INPUT" : "STORE_UNAVAILABLE")
+    if (!published) await publish(target, bytes)
     return target
   }
 
