@@ -260,7 +260,7 @@ export class Orchestrator {
   getTicket = (id: string) => this.tickets.ticket(id)
   readCommittedNote = (args: { note_id: string }) => this.files.readCommittedNote(args)
   readUserMemory = () => this.files.readUserMemory()
-  saveUserMemory = (expectedMarkdown: string, markdown: string) => this.files.saveUserMemory(expectedMarkdown, markdown)
+  saveUserMemory = (expectedMarkdown: string, markdown: string) => this.memory.saveUserMemory(expectedMarkdown, markdown)
   readNoteEvidence = ({ note_id }: { note_id: string }) => readNoteEvidence(note_id, this.files, this.store, this.loop)
   listTickets = () => this.tickets.all()
   listNotifications = (state?: "pending" | "handled") => this.notices.list(state)

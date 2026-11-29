@@ -19,7 +19,7 @@ const noteCommits = "memory/notes"
 
 export type Saved = { state: "fresh" | "replay"; saved: unknown } | { state: "conflict" }
 type UserMemory = { markdown: string; path: string }
-type SavedMemoryMarkdown = { code: "OK" | "REPLAYED"; markdown: string } | StoreError<"CONFLICT">
+export type SavedMemoryMarkdown = { code: "OK" | "REPLAYED"; markdown: string } | StoreError<"CONFLICT">
 type AppendTicketNodeArgs = { ticket_id: string; node: Node; workspace?: string }
 type WriteError = StoreError<"INVALID_INPUT" | "REF_NOT_FOUND" | "CONFLICT" | "STORE_UNAVAILABLE">
 
@@ -130,6 +130,7 @@ export class Files {
       // rename 同时发布正文并消耗该批的待写文件。
       if (staged && !replay) await publish(staged, markdown)
       await beforePublish?.()
+      if (staged && (await readCurrent())?.markdown !== current?.markdown) return { code: "CONFLICT" }
       if (replay) {
         if (staged) {
           await fs.rm(staged, { force: true })
@@ -374,14 +375,18 @@ export class Files {
   }
 
   async listRecords<T>(kind: string): Promise<T[]> {
-    const dir = join(this.superdot, "host", kind)
-    const names = await fs.readdir(dir).catch(e => { if (e.code === "ENOENT") return []; throw e })
     const out: T[] = []
-    for (const name of names.filter(name => name.endsWith(".json")).sort()) {
-      const data = await read(join(dir, name))
-      if (data) out.push(JSON.parse(data.toString("utf8")) as T)
+    for (const id of await this.recordIds(kind)) {
+      const record = await this.getRecord<T>(kind, id)
+      if (record !== undefined) out.push(record)
     }
     return out
+  }
+
+  async recordIds(kind: string): Promise<string[]> {
+    const dir = join(this.superdot, "host", kind)
+    const names = await fs.readdir(dir).catch(e => { if (e.code === "ENOENT") return []; throw e })
+    return names.filter(name => name.endsWith(".json")).sort().map(name => decodeURIComponent(name.slice(0, -5)))
   }
 
   // 幂等写入：首次写盘返回 fresh；已存同内容返回 replay；不同内容记 conflict。

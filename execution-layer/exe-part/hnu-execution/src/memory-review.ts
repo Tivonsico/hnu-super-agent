@@ -99,6 +99,14 @@ export class MemoryReviews {
   listEntries = (selection?: MemoryEntrySelection) => this.entries.list(selection)
   listAbilities = () => this.entries.listAbilities()
 
+  async saveUserMemory(expected: string, markdown: string) {
+    try {
+      const reviews = await this.files.listRecords<SavedReview>("memory-review")
+      const active = reviews.find(review => review.state === "confirmed" && review.submission)
+      return await this.entries.saveUserMemory(expected, markdown, active?.notification_id)
+    } catch { return { code: "STORE_UNAVAILABLE" } as const }
+  }
+
   correctAbilityEntry = (abilityId: string, entryId: string, expectedText: string, text: string) =>
     this.entries.correctAbilityEntry(abilityId, entryId, expectedText, text)
 
@@ -319,6 +327,8 @@ function isEdit(value: unknown): value is MemoryEdit {
       (edit.ability_title === undefined || (typeof edit.ability_title === "string" && !!edit.ability_title.trim())))) &&
     !Object.hasOwn(edit, "exception") && !Object.hasOwn(edit, "action") &&
     !Object.hasOwn(edit, "sources") && !Object.hasOwn(edit, "history_sources") &&
+    (edit.distinct_from === undefined || (edit.scope === "global" && Array.isArray(edit.distinct_from) &&
+      edit.distinct_from.every(id => typeof id === "string" && ID.test(id)))) &&
     Array.isArray(edit.note_ids) && edit.note_ids.length > 0 && edit.note_ids.every(id => typeof id === "string" && ID.test(id)) &&
     Array.isArray(edit.evidence) && edit.evidence.length > 0 && edit.evidence.every(isSelection) &&
     (edit.history === undefined || (Array.isArray(edit.history) && edit.history.every(isSelection)))

@@ -1,10 +1,10 @@
 import { isDeepStrictEqual } from "node:util"
-import { Conflict, ID, type Files } from "./files.ts"
+import { Conflict, ID, type Files, type SavedMemoryMarkdown } from "./files.ts"
 import { compareTimestamps } from "./message-tools.ts"
 import type { MemoryEntry, MemorySource, VerifiedMemoryEdit } from "./memory-types.ts"
 import type { StoreError } from "./types.ts"
 
-type StoredEntry = MemoryEntry & { supported_at: string | null }
+type StoredEntry = MemoryEntry & { supported_at: string | null; user_text?: string }
 export type MemoryEntrySelection = { scope: "global" } | { scope: "ability"; ability_id: string }
 type DocumentWrite = { ability_id?: string; expected: string; markdown: string; uses_staging?: true }
 type ReviewPlan = {
@@ -62,14 +62,43 @@ function addAbilityLink(document: string, id: string, title: string): string {
 
 function entryBlock(document: string, id: string): string | undefined {
   const { start, end } = entryMarkers(id)
-  let from = 0
-  if (!document.startsWith(start + "\n")) {
-    const newline = document.indexOf("\n" + start + "\n")
-    if (newline < 0) return
-    from = newline + 1
-  }
-  const to = document.indexOf("\n" + end, from + start.length)
-  return to >= 0 ? document.slice(from, to + 1 + end.length) : undefined
+  const first = new RegExp(`^${start}\\r?$`, "m").exec(document)
+  if (!first) return
+  const last = new RegExp(`^${end}\\r?$`, "gm")
+  last.lastIndex = first.index + first[0].length
+  const closing = last.exec(document)
+  return closing ? document.slice(first.index, closing.index + end.length) : undefined
+}
+
+const lf = (text: string) => text.replaceAll("\r\n", "\n")
+const sameBlock = (a: string | undefined, b: string | undefined): boolean =>
+  a === b || (a !== undefined && b !== undefined && lf(a) === lf(b))
+
+function globalText(block: string | undefined): string | null {
+  if (!block) return null
+  const normalized = lf(block)
+  const body = normalized.slice(normalized.indexOf("\n") + 1, normalized.lastIndexOf("\n"))
+  const text = body.startsWith("- ") ? body.slice(2).replaceAll("\n  ", "\n") : body
+  return text.trim() ? text : null
+}
+
+function globalDecision(entry: StoredEntry, block: string | undefined): StoredEntry {
+  if (!entry.corrected_by_user && sameBlock(block, renderEntry(entry))) return entry
+  const text = globalText(block)
+  const active = text !== null
+  const user_text = text ?? entry.user_text
+  return entry.corrected_by_user && entry.active === active && entry.user_text === user_text ? entry
+    : { ...entry, corrected_by_user: true, active, user_text }
+}
+
+function restoresProtectedGlobal(edit: VerifiedMemoryEdit, entries: StoredEntry[]): boolean {
+  if (edit.scope !== "global") return false
+  const text = edit.text.trim()
+  return entries.some(entry => {
+    if (text === entry.text.trim() || text === entry.user_text?.trim()) return true
+    if (edit.distinct_from?.includes(entry.entry_id)) return false
+    return edit.sources.some(source => entry.sources.some(previous => source.kind === previous.kind && source.id === previous.id))
+  })
 }
 
 function readAbilityEntry(document: string, id: string) {
@@ -88,7 +117,7 @@ function isCorrectedAbilityEntry(document: string, id: string): boolean {
 }
 
 function publishedEntry(entries: StoredEntry[], key: string, block: string): StoredEntry | undefined {
-  return entries.find(entry => memoryEntryKey(entry) === key && renderEntry(entry) === block)
+  return entries.find(entry => memoryEntryKey(entry) === key && sameBlock(renderEntry(entry), block))
 }
 
 function rebaseTop(top: DocumentWrite, entries: StoredEntry[], current: string) {
@@ -102,14 +131,14 @@ function rebaseTop(top: DocumentWrite, entries: StoredEntry[], current: string) 
       continue
     }
     const block = renderEntry(entry)
-    if (top.expected.includes(block)) continue
-    if (!top.uses_staging && current.includes(block)) continue
     const before = entryBlock(top.expected, entry.entry_id)
-    if (entryBlock(current, entry.entry_id) !== before) {
+    const present = entryBlock(current, entry.entry_id)
+    if (sameBlock(before, block) || (!top.uses_staging && sameBlock(present, block))) continue
+    if (!sameBlock(present, before)) {
       skipped.add(entry)
       continue
     }
-    markdown = before ? markdown.replace(before, () => block) : addBlock(markdown, block)
+    markdown = present ? markdown.replace(present, () => block) : addBlock(markdown, block)
   }
   return { markdown, skipped }
 }
@@ -154,7 +183,7 @@ export class MemoryEntries {
       const records = await this.files.listRecords<StoredEntry>("memory-entry")
       const entries = records.filter(entry => !selection || entry.scope === selection.scope &&
         (entry.scope === "global" || selection.scope === "ability" && entry.ability_id === selection.ability_id))
-      const top = entries.some(entry => entry.scope === "global" && entry.active)
+      const top = entries.some(entry => entry.scope === "global")
         ? (await this.files.readUserMemory()).markdown : ""
       const abilities = new Map<string, string>()
       const views: MemoryEntry[] = []
@@ -169,25 +198,75 @@ export class MemoryEntries {
           const current = readAbilityEntry(document, entry.entry_id)
           let published = entry
           if (current && !current.corrected_by_user && current.block !== renderEntry(entry)) {
-            pendingEntries ??= await this.pendingReviewEntries()
+            pendingEntries ??= await this.pendingReviewEntries(top)
             const matched = publishedEntry(pendingEntries, memoryEntryKey(entry), current.block)
             if (matched?.scope === "ability") published = matched
           }
           const { supported_at, ...view } = published
           views.push(current?.corrected_by_user ? { ...view, text: current.text, corrected_by_user: true } : view)
         } else {
-          const { supported_at, ...view } = entry
-          views.push(entry.active && !top.includes(renderEntry(entry))
-            ? { ...view, active: false, corrected_by_user: true } : view)
+          const block = entryBlock(top, entry.entry_id)
+          let published = entry
+          if (!entry.corrected_by_user && block && !sameBlock(block, renderEntry(entry))) {
+            pendingEntries ??= await this.pendingReviewEntries(top)
+            const matched = publishedEntry(pendingEntries, memoryEntryKey(entry), block)
+            if (matched?.scope === "global") published = matched
+          }
+          const { supported_at, user_text, ...view } = globalDecision(published, block)
+          views.push(user_text === undefined || user_text === view.text ? view
+            : { ...view, text: user_text, previous_text: view.text })
         }
       }
       return views
     })
   }
 
-  private async pendingReviewEntries(): Promise<StoredEntry[]> {
-    const plans = await this.files.listRecords<ReviewPlan>("memory-entry-review")
-    return plans.flatMap(plan => plan.applied ? [] : plan.entries)
+  saveUserMemory(expected: string, markdown: string, reviewId?: string): Promise<SavedMemoryMarkdown> {
+    return this.files.serializeMemoryEntries(async () => {
+      const { markdown: current } = await this.files.readUserMemory()
+      if (current !== expected && current !== markdown) return { code: "CONFLICT" }
+      const plan = reviewId ? await this.files.getRecord<ReviewPlan>("memory-entry-review", reviewId) : undefined
+      const top = reviewId && plan ? await this.unpublishedTop(reviewId, plan, current) : undefined
+      const observed = await this.rememberGlobalDecisions(current, top ? undefined : plan)
+      const saved = await this.files.saveUserMemory(expected, markdown)
+      if (saved.code !== "CONFLICT") await this.rememberGlobalDecisions(saved.markdown, undefined, observed)
+      return saved
+    })
+  }
+
+  private async rememberGlobalDecisions(markdown: string, published?: ReviewPlan, records?: StoredEntry[]): Promise<StoredEntry[]> {
+    const entries = new Map((records ?? await this.files.listRecords<StoredEntry>("memory-entry"))
+      .map(entry => [memoryEntryKey(entry), entry]))
+    // 批次可能已发布正文，但还没补齐条目。用实际发布过的版本识别手改。
+    if (published && !published.applied) for (const entry of published.entries) {
+      if (entry.scope !== "global") continue
+      const key = memoryEntryKey(entry)
+      const previous = entries.get(key)
+      if (!previous?.corrected_by_user && previous?.text !== entry.text) entries.set(key, entry)
+    }
+    const observed: StoredEntry[] = []
+    for (const entry of entries.values()) {
+      const updated = entry.scope === "global" ? globalDecision(entry, entryBlock(markdown, entry.entry_id)) : entry
+      if (updated !== entry) await this.files.putRecord("memory-entry", memoryEntryKey(entry), updated)
+      observed.push(updated)
+    }
+    return observed
+  }
+
+  private async unpublishedTop(id: string, plan: ReviewPlan, markdown: string): Promise<DocumentWrite | undefined> {
+    const top = plan.documents.find(doc => doc.ability_id === undefined)
+    if (top && (top.uses_staging ? await this.files.hasStagedUserMemory(id) : markdown !== top.markdown)) return top
+  }
+
+  private async pendingReviewEntries(markdown?: string): Promise<StoredEntry[]> {
+    const entries: StoredEntry[] = []
+    for (const id of await this.files.recordIds("memory-entry-review")) {
+      const plan = await this.files.getRecord<ReviewPlan>("memory-entry-review", id)
+      if (!plan || plan.applied) continue
+      const publishedTop = markdown !== undefined && !await this.unpublishedTop(id, plan, markdown)
+      entries.push(...plan.entries.filter(entry => entry.scope === "ability" || publishedTop))
+    }
+    return entries
   }
 
   async correctAbilityEntry(abilityId: string, entryId: string, expectedText: string, text: string): Promise<CorrectionResult> {
@@ -227,18 +306,16 @@ export class MemoryEntries {
 
   private async applyReviewOnce(notificationId: string, edits: VerifiedMemoryEdit[]): Promise<ApplyResult> {
     try {
-      const saved = await this.files.getRecord<ReviewPlan>("memory-entry-review", notificationId)
-      if (saved) {
-        if (!isDeepStrictEqual(edits, saved.edits)) return { code: "CONFLICT" }
-        return await this.publishPlan(notificationId, saved, false)
-      }
-      // 工作台刚保存时，按最新顶层正文重做一次计划。此时本批尚未写入。
+      // 磁盘正文变化时，重读已保存的计划和最新基线。
       for (let attempt = 0; attempt < 2; attempt++) {
-        const plan = await this.plan(edits)
+        const saved = await this.files.getRecord<ReviewPlan>("memory-entry-review", notificationId)
+        if (saved && !isDeepStrictEqual(edits, saved.edits)) return { code: "CONFLICT" }
+        const plan = saved ?? await this.plan(edits)
         if (!plan) break
-        const result = await this.publishPlan(notificationId, plan, true)
+        const result = await this.publishPlan(notificationId, plan, !saved)
         if (result.code !== "CONFLICT") return result
       }
+      if (await this.files.getRecord<ReviewPlan>("memory-entry-review", notificationId)) return { code: "CONFLICT" }
       return { code: "CONFLICT", prepared: false }
     } catch (error) {
       return { code: error instanceof Conflict ? "CONFLICT" : "STORE_UNAVAILABLE" }
@@ -251,17 +328,38 @@ export class MemoryEntries {
     if (!fresh) plan = await this.protectAbilityCorrections(plan)
     const oldTop = plan.documents.find(doc => doc.ability_id === undefined)
     let top = oldTop
-    if (top?.uses_staging && !(await this.files.hasStagedUserMemory(id))) {
-      top = undefined
-    } else if (top && !fresh) {
+    if (!fresh) {
       const { markdown: current } = await this.files.readUserMemory()
-      if (current !== top.expected && (top.uses_staging || current !== top.markdown)) {
-        const { markdown, skipped } = rebaseTop(top, plan.entries, current)
+      top = await this.unpublishedTop(id, plan, current)
+      const observed = await this.rememberGlobalDecisions(current, top ? undefined : plan)
+      const records = new Map(observed.map(entry => [memoryEntryKey(entry), entry]))
+      const protectedGlobals = observed.filter(entry => entry.scope === "global" && entry.corrected_by_user)
+      const proposed = new Map(plan.edits.map(edit => [memoryEntryKey(edit), edit]))
+      const skipped = new Set(plan.entries.filter(entry => {
+        if (entry.scope !== "global") return false
+        const key = memoryEntryKey(entry)
+        const previous = records.get(key)
+        const edit = proposed.get(key)
+        return previous?.corrected_by_user || !!(top && !previous && edit && restoresProtectedGlobal(edit, protectedGlobals))
+      }))
+      if (top && (current !== top.expected || skipped.size)) {
+        const remaining = plan.entries.filter(entry => !skipped.has(entry))
+        const rebased = rebaseTop(top, remaining, current)
+        for (const entry of rebased.skipped) skipped.add(entry)
+        const { markdown } = rebased
         top = { expected: current, markdown, uses_staging: true }
+      }
+      if (skipped.size) {
+        let changed_entries = plan.changed_entries
+        for (const entry of skipped) {
+          const key = memoryEntryKey(entry)
+          const differs = changesEntry(records.get(key), entry)
+          if ((top || differs) && (plan.changed_entry_keys?.includes(key) ?? differs)) changed_entries--
+        }
         plan = {
           ...plan,
           entries: plan.entries.filter(entry => !skipped.has(entry)),
-          changed_entries: plan.changed_entries - skipped.size,
+          changed_entries,
         }
       }
     }
@@ -294,16 +392,21 @@ export class MemoryEntries {
     let currentTop: string | undefined
     for (const entry of plan.entries) {
       const key = memoryEntryKey(entry)
-      if (!fresh) {
+      if (!fresh || entry.scope === "global") {
         const previous = await this.files.getRecord<StoredEntry>("memory-entry", key)
         if (isDeepStrictEqual(previous, entry)) continue
-        // 只补来源的条目从未改过正文。用户已改正文时，舍弃待补的来源。
-        if (entry.scope === "global" && previous?.text === entry.text) {
+        if (entry.scope === "global") {
           currentTop ??= (await this.files.readUserMemory()).markdown
-          if (!currentTop.includes(renderEntry(entry))) {
+          const block = entryBlock(currentTop, entry.entry_id)
+          // 只补来源的条目从未改过正文。用户已改正文时，舍弃待补的来源。
+          if (previous?.text === entry.text && (previous.corrected_by_user || globalDecision(previous, block) !== previous)) {
+            const observed = globalDecision(previous, block)
+            if (observed !== previous) await this.files.putRecord("memory-entry", key, observed)
             if (changesEntry(previous, entry)) changed_entries--
             continue
           }
+          await this.files.putRecord("memory-entry", key, globalDecision(entry, block))
+          continue
         }
       }
       await this.files.putRecord("memory-entry", key, entry)
@@ -348,12 +451,12 @@ export class MemoryEntries {
   private async plan(edits: VerifiedMemoryEdit[]): Promise<ReviewPlan | undefined> {
     const changedEntryKeys: string[] = []
     const plan: ReviewPlan = { edits, documents: [], entries: [], changed_entries: 0, changed_entry_keys: changedEntryKeys, applied: false }
-    if (!edits.length) return plan
-    const current = await this.files.listRecords<StoredEntry>("memory-entry")
+    const { markdown } = await this.files.readUserMemory()
+    const current = await this.rememberGlobalDecisions(markdown)
+    const protectedGlobals = current.filter(entry => entry.scope === "global" && entry.corrected_by_user)
     const entries = new Map(current.map(entry => [memoryEntryKey(entry), entry]))
     const titles = new Map(current.flatMap(entry =>
       entry.scope === "ability" && entry.ability_title ? [[entry.ability_id, entry.ability_title] as const] : []))
-    const { markdown } = await this.files.readUserMemory()
     const top = { expected: markdown, markdown }
     const abilities = new Map<string, DocumentWrite>()
 
@@ -361,6 +464,7 @@ export class MemoryEntries {
       const key = memoryEntryKey(edit)
       const previous = entries.get(key)
       if (previous?.corrected_by_user) continue
+      if (!previous && restoresProtectedGlobal(edit, protectedGlobals)) continue
 
       let document: DocumentWrite = top
       let title: string | undefined
@@ -379,8 +483,8 @@ export class MemoryEntries {
         if (isCorrectedAbilityEntry(document.markdown, edit.entry_id)) continue
       }
 
-      const oldBlock = previous && renderEntry(previous)
-      if (oldBlock && !document.markdown.includes(oldBlock)) continue
+      const oldBlock = previous && entryBlock(document.markdown, previous.entry_id)
+      if (previous && !sameBlock(oldBlock, renderEntry(previous))) continue
       const at = lastSpokenAt(edit.sources)
       const previousAt = previous?.supported_at ?? null
       const unchanged = previous?.text === edit.text

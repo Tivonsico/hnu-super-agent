@@ -9,6 +9,7 @@ export type MemoryEdit = MemoryScope & {
   note_ids: string[]
   evidence: EvidenceSelection[]
   history?: EvidenceSelection[]
+  distinct_from?: string[]
 }
 
 export type MemorySource = EvidenceSelection & { text: string; occurred_at: string | null; sender?: string }
@@ -18,6 +19,7 @@ export type VerifiedMemoryEdit = MemoryEdit & { sources: MemorySource[]; history
 export type MemoryEntry = MemoryScope & {
   entry_id: string
   text: string
+  previous_text?: string
   note_ids: string[]
   sources: MemorySource[]
   corrected_by_user: boolean

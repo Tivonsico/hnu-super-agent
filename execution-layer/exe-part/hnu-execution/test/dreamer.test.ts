@@ -147,6 +147,52 @@ test("Dreamer 分析时用户纠正一条能力结论，写回只提交同能力
   assert.deepEqual(await host.readCommittedNote({ note_id: "n2" }), { code: "OK", note: notes[1] })
 })
 
+test("旧原话出现在另一份 Note 时，只整理其中独立于已删除偏好的要求", async t => {
+  const old = original("short-replies", "今后所有回复都用短句，并使用简体中文。")
+  const repeated = original("repeated", "以后回答时用简短的句子。")
+  const evidence = (note_id: string, id: string) => ({ note_id, kind: "message" as const, id })
+  const published = { scope: "global" as const, entry_id: "short-replies", text: "所有回复都用短句。",
+    expected_text: null, note_ids: ["previous"], evidence: [evidence("previous", old.ref.id)] }
+  const edits = [
+    { scope: "global", entry_id: "brief-style", text: "答复一律采用简短句子。", expected_text: null,
+      note_ids: ["n1"], evidence: [evidence("n1", old.ref.id), evidence("n1", repeated.ref.id)] },
+    { scope: "global", entry_id: "language", text: "用简体中文回复。", expected_text: null,
+      note_ids: ["n1"], evidence: [evidence("n1", old.ref.id)], distinct_from: [published.entry_id] },
+  ]
+  const turn: Turn = async ({ binding, tool, spec }) => {
+    assert.deepEqual(binding.entries, [{ scope: "global", entry_id: published.entry_id, text: published.text,
+      active: false, corrected_by_user: true, source_refs: [{ kind: "message", id: old.ref.id }] }])
+    assert.match(spec.prompt, /已删除的全局偏好.*换措辞.*新 ID/)
+    await tool("readReviewNote", { note_id: "n1" })
+    await tool("readReviewNote", { note_id: "n2" })
+    return { text: JSON.stringify({ edits }) }
+  }
+  const { host, files, openHost } = await setup(t, turn, {
+    firstNote: { content: "记录两条回复偏好。", evidence_refs: [
+      { kind: "message", id: old.ref.id }, { kind: "message", id: repeated.ref.id },
+    ] },
+    readRawInBatch: readRaw(old, repeated, lasting),
+  })
+  const source = { ...published.evidence[0], text: old.content, sender: old.sender_id, occurred_at: old.sent_at }
+  const freeText = "# 我的记忆\n\n这段正文由我维护。\n"
+  assert.equal((await host.saveUserMemory("", freeText)).code, "OK")
+  assert.deepEqual(await new MemoryEntries(files).applyReview("previous", [{ ...published, sources: [source] }]), {
+    code: "OK", changed_entries: 1,
+  })
+  assert.equal((await host.saveUserMemory((await host.readUserMemory()).markdown, freeText)).code, "OK")
+  assert.equal((await host.handleNotification(batch.notification_id, "allow")).code, "OK")
+
+  const reopened = openHost(turn)
+  await runDreamer(reopened.host, reopened.loop, batch.notification_id)
+  assert.deepEqual(await reopened.host.memory.finishMemoryReview({ ...batch, edits }), {
+    code: "REPLAYED", ...batch, state: "completed", result: { reviewed_count: 2, changed_entries: 1 },
+  })
+  const { markdown } = await reopened.host.readUserMemory()
+  assert.ok(markdown.startsWith(freeText))
+  assert.match(markdown, /用简体中文回复/)
+  assert.doesNotMatch(markdown, /短句|简短句子/)
+})
+
 test("Dreamer 漏读确认清单中的 Note 时保留 confirmed", async t => {
   const { host, loop } = await setup(t, async ({ tool }) => {
     await tool("readReviewNote", { note_id: "n1" })

@@ -52,11 +52,110 @@ test("保存全局偏好和能力正文，顶层保留原文和相对索引", as
   const modified = top.markdown.replace(global.text, "用户手工写入的新正文。")
   assert.equal((await files.saveUserMemory(top.markdown, modified)).code, "OK")
   const globalView = (await reopened.list()).find(entry => entry.entry_id === "language")
-  assert.equal(globalView?.active, false)
+  assert.equal(globalView?.text, "用户手工写入的新正文。")
+  assert.equal(globalView?.active, true)
   assert.equal(globalView?.corrected_by_user, true)
   assert.equal((await reopened.list()).find(entry => entry.scope === "ability")?.active, true)
   assert.equal((await files.saveUserMemory(modified, "")).code, "OK")
   assert.equal((await reopened.list()).find(entry => entry.entry_id === "language")?.active, false)
+})
+
+test("保存手改和恢复原句后，重启仍由用户维护该全局条目", async t => {
+  const dot = await mkdtemp(resolve(tmpdir(), "hnu-global-correction-"))
+  t.after(() => rm(dot, { recursive: true, force: true }))
+  const files = new Files(dot)
+  const memory = new MemoryEntries(files)
+  const original = "# 我的正文\r\n保留末尾空格  \r\n\r\n- [课堂汇报](abilities/slides.md)\r\n"
+  await files.saveUserMemory("", original)
+  const initial = textEdit("first", null, "总结", "2026-11-01T09:00:00Z")
+  assert.deepEqual(await memory.applyReview("review-original", [initial]), { code: "OK", changed_entries: 1 })
+  const { markdown } = await files.readUserMemory()
+  const modified = markdown.replace("- 总结", "- 待确认事项\n  保留术语全称")
+  assert.deepEqual(await memory.saveUserMemory(markdown, modified), { code: "OK", markdown: modified })
+  const reopened = new MemoryEntries(new Files(dot))
+  const [edited] = await reopened.list()
+  assert.deepEqual([edited.entry_id, edited.text, edited.active, edited.corrected_by_user],
+    ["summary", "待确认事项\n保留术语全称", true, true])
+  assert.deepEqual(edited.sources, initial.sources)
+  assert.deepEqual(await reopened.saveUserMemory(modified, markdown), { code: "OK", markdown })
+  const restart = new MemoryEntries(new Files(dot))
+  const proposed = textEdit("newer", "总结", "自动整理的新结论", "2026-11-03T09:00:00Z")
+  assert.deepEqual(await restart.applyReview("review-new", [proposed]), { code: "OK", changed_entries: 0 })
+  assert.deepEqual(await restart.applyReview("review-new", [proposed]), { code: "OK", changed_entries: 0 })
+  assert.equal((await files.readUserMemory()).markdown, markdown)
+  assert.ok(markdown.startsWith(original))
+  assert.equal((await restart.list())[0].corrected_by_user, true)
+})
+
+test("删除人工改过的全局条目后，重启不会用新 ID 加回用户最后删掉的值", async t => {
+  const dot = await mkdtemp(resolve(tmpdir(), "hnu-global-delete-"))
+  t.after(() => rm(dot, { recursive: true, force: true }))
+  const files = new Files(dot)
+  const memory = new MemoryEntries(files)
+  const initial = textEdit("first", null, "总结", "2026-11-01T09:00:00Z")
+  assert.deepEqual(await memory.applyReview("review-original", [initial]), { code: "OK", changed_entries: 1 })
+  const { markdown } = await files.readUserMemory()
+  const modified = markdown.replace("- 总结", "- 列出待确认事项")
+  assert.equal((await memory.saveUserMemory(markdown, modified)).code, "OK")
+  assert.equal((await memory.saveUserMemory(modified, "")).code, "OK")
+
+  const reopened = new MemoryEntries(new Files(dot))
+  const [deleted] = await reopened.list()
+  assert.deepEqual([deleted.entry_id, deleted.text, deleted.previous_text, deleted.active, deleted.corrected_by_user],
+    ["summary", "列出待确认事项", "总结", false, true])
+  const duplicate = { ...textEdit("repeat", null, "列出待确认事项", "2026-11-03T09:00:00Z"), entry_id: "new-summary" }
+  assert.deepEqual(await reopened.applyReview("review-repeat", [duplicate]), { code: "OK", changed_entries: 0 })
+  assert.equal((await files.readUserMemory()).markdown, "")
+})
+
+test("正文已发布但记录暂不可写时，回读对应来源并保留自动维护状态", async t => {
+  const dot = await mkdtemp(resolve(tmpdir(), "hnu-global-source-"))
+  t.after(() => rm(dot, { recursive: true, force: true }))
+  const files = new Files(dot)
+  const memory = new MemoryEntries(files)
+  const initial = textEdit("first", null, "总结", "2026-11-01T09:00:00Z")
+  assert.deepEqual(await memory.applyReview("review-original", [initial]), { code: "OK", changed_entries: 1 })
+  const newer = textEdit("newer", "总结", "待确认事项", "2026-11-03T09:00:00Z")
+  const putRecord = files.putRecord.bind(files)
+  t.mock.method(files, "putRecord", async (kind: string, key: string, value: object) => {
+    if (kind === "memory-entry") throw new Error("条目记录暂不可写")
+    return putRecord(kind, key, value)
+  })
+  assert.deepEqual(await memory.applyReview("review-publish", [newer]), { code: "STORE_UNAVAILABLE" })
+  const reopened = new MemoryEntries(new Files(dot))
+  const [entry] = await reopened.list()
+  assert.equal(entry.text, "待确认事项")
+  assert.equal(entry.corrected_by_user, false)
+  assert.deepEqual(entry.sources, [...initial.sources, ...newer.sources])
+})
+
+test("Dreamer 已保存计划时，直接编辑顶层文件仍优先于计划正文", async t => {
+  const dot = await mkdtemp(resolve(tmpdir(), "hnu-global-disk-edit-"))
+  t.after(() => rm(dot, { recursive: true, force: true }))
+  const files = new Files(dot)
+  const memory = new MemoryEntries(files)
+  const initial = textEdit("first", null, "总结", "2026-11-01T09:00:00Z")
+  assert.deepEqual(await memory.applyReview("review-original", [initial]), { code: "OK", changed_entries: 1 })
+  const { markdown } = await files.readUserMemory()
+  const manual = "# 我的正文\r\n\r\n" + markdown.replace("- 总结", "- 留出讨论时间").replaceAll("\n", "\r\n")
+  const id = "review-pending"
+  const putRecord = files.putRecord.bind(files)
+  const editOnDisk = t.mock.method(files, "putRecord", async (kind: string, key: string, value: object) => {
+    await putRecord(kind, key, value)
+    if (kind === "memory-entry-review" && key === id) {
+      editOnDisk.mock.restore()
+      await fs.writeFile(resolve(dot, "memory", "MEMORY.md"), manual)
+    }
+  })
+  const edits = [textEdit("newer", "总结", "待确认事项", "2026-11-03T09:00:00Z"),
+    { ...textEdit("language", null, "用中文", "2026-11-03T09:00:00Z"), entry_id: "language" }]
+  assert.deepEqual(await memory.applyReview(id, edits), { code: "OK", changed_entries: 1 })
+  const result = (await files.readUserMemory()).markdown
+  assert.ok(result.startsWith(manual))
+  assert.match(result, /用中文/)
+  assert.doesNotMatch(result, /待确认事项/)
+  const view = (await new MemoryEntries(new Files(dot)).list()).find(entry => entry.entry_id === "summary")
+  assert.deepEqual([view?.text, view?.active, view?.corrected_by_user], ["留出讨论时间", true, true])
 })
 
 test("按本人原话的实际时刻维护同一条目，保留迟到和先后不明的来源", async t => {
@@ -171,13 +270,14 @@ test("局部能力正文已发布，恢复时补顶层索引并保留用户改�
     scope: "ability", ability_id: "slides", ability_title: "课堂汇报", entry_id: "wording" }
   const extra = { ...textEdit("language", null, "用中文", "2026-11-03T09:00:00Z"), entry_id: "language" }
   const sourceOnly = { ...textEdit("same-format", "每段一行", "每段一行", "2026-11-03T09:00:00Z"), entry_id: "format" }
+  const oldSourceAsNewEntry = { ...prior, entry_id: "renamed-summary", text: "文末加小结" }
   const rename = fs.rename.bind(fs)
   const fail = t.mock.method(fs, "rename", async (...args: Parameters<typeof fs.rename>) => {
     if (args[1] === resolve(dot, "memory", "MEMORY.md")) throw new Error("顶层正文暂不可写")
     return rename(...args)
   })
   const id = "review-before-top"
-  const edits = [edit, ability, extra, sourceOnly]
+  const edits = [edit, ability, extra, sourceOnly, oldSourceAsNewEntry]
   assert.deepEqual(await memory.applyReview(id, edits), { code: "STORE_UNAVAILABLE" })
   fail.mock.restore()
   const abilityMarkdown = await files.readMemoryAbility("slides")
@@ -186,16 +286,18 @@ test("局部能力正文已发布，恢复时补顶层索引并保留用户改�
 
   const reopened = new Files(dot)
   const edited = "# 用户手写正文\n\n" + before.replace("总结", "待确认事项").replace("每段一行", "保留小标题")
-  assert.equal((await reopened.saveUserMemory(before, edited)).code, "OK")
+  await fs.writeFile(resolve(dot, "memory", "MEMORY.md"), edited)
   const resumed = new MemoryEntries(reopened)
   assert.deepEqual(await resumed.applyReview(id, edits), { code: "OK", changed_entries: 2 })
   const { markdown } = await reopened.readUserMemory()
   assert.ok(markdown.startsWith(edited))
   assert.match(markdown, /\[课堂汇报\]\(abilities\/slides\.md\)/)
   assert.match(markdown, /- 用中文/)
+  assert.doesNotMatch(markdown, /文末加小结/)
   assert.equal(await reopened.readMemoryAbility("slides"), abilityMarkdown)
   const entries = await resumed.list()
-  assert.deepEqual(entries.filter(entry => entry.active).map(entry => entry.text), ["用短句", "用中文"])
+  assert.deepEqual(entries.filter(entry => entry.active).map(entry => entry.text), ["用短句", "保留小标题", "用中文", "待确认事项"])
+  assert.deepEqual(entries.filter(entry => entry.corrected_by_user).map(entry => entry.entry_id), ["format", "summary"])
   assert.deepEqual(entries.find(entry => entry.entry_id === "format")?.sources, format.sources)
 })
 

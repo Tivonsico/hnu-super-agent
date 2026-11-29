@@ -15,7 +15,8 @@ export async function runDreamer(o: Orchestrator, loop: AgentLoop, notificationI
   const [prompt, entries, { markdown }] = await Promise.all([
     loadRoleTemplate("dreamer"), o.memory.listEntries(), o.readUserMemory(),
   ])
-  const current = entries.map(({ note_ids: _notes, sources: _sources, ...entry }) => entry)
+  const current = entries.map(({ note_ids: _notes, sources, ...entry }) => entry.scope === "global"
+    ? { ...entry, source_refs: sources.map(({ kind, id }) => ({ kind, id })) } : entry)
   const spec: AgentSpec = {
     role: "dreamer", sessionId: `dreamer-${notificationId}`, cwd: process.cwd(), prompt,
     tools: [{
