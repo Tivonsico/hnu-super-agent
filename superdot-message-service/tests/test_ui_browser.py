@@ -490,6 +490,45 @@ class QrViewportBrowserTest(unittest.TestCase):
                 safe_close(context)
                 browser.close()
 
+    def test_execution_input_opens_its_supplement_package_in_the_inbox(self) -> None:
+        now = datetime.datetime.now(datetime.timezone.utc)
+        original, supplement = [
+            self.server.store.submit_frontend_package(
+                {"kind": "new_task", "operation_id": key, "text": text}, now,
+            )["package_ref"]["id"]
+            for key, text in [("initial", "请准备报告。"), ("followup", "末页附上实验记录。")]
+        ]
+        stamp = now.isoformat()
+        ticket = {
+            "ticket_id": "A", "title": "实验报告", "created_at": stamp,
+            "description": {"text": "整理材料", "visible": 1}, "note_refs": [],
+            "package_refs": [{"id": original}, {"id": supplement}], "nodes": [
+                {"node_id": "A/1", "kind": "requirement", "text": "准备报告", "created_at": stamp,
+                 "refs": [{"kind": "package", "id": original}]},
+                {"node_id": "A/2", "kind": "input", "text": "收到末页要求", "created_at": stamp,
+                 "refs": [{"kind": "package", "id": supplement}]},
+            ],
+        }
+        view = {"ticket": ticket, "available_package_ids": [original, supplement]}
+        with sync_playwright() as runner:
+            browser = runner.chromium.launch(channel=BROWSER_CHANNEL, headless=True)
+            context = browser.new_context()
+            page = context.new_page()
+            try:
+                page.route("**/api/execution/status", lambda r: r.fulfill(json={"configured": True}))
+                page.route("**/api/tickets", lambda r: r.fulfill(json={"code": "OK", "items": [view]}))
+                page.route("**/api/tickets/A", lambda r: r.fulfill(json={"code": "OK", **view}))
+                open_authed_page(context, page, self.base, TOKEN)
+                page.locator(".wb-list").get_by_role("button", name="实验报告").click()
+                entry = page.locator(".wb-node").filter(has_text="收到末页要求")
+                link = entry.get_by_role("link", name="查看原始消息")
+                expect(link).to_be_visible()
+                link.click()
+                expect(page.locator("#inbox-items .inbox-original-body")).to_have_text("末页附上实验记录。")
+            finally:
+                safe_close(context)
+                browser.close()
+
     def test_workbench_toolbar_hides_and_merges_without_losing_the_source(self) -> None:
         store = self.server.store
         store.insert_message(msg_id="qq:origin", group_id="class", content="命中的完整原话", source="onebot")

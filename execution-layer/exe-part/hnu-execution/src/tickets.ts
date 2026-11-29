@@ -1,7 +1,7 @@
 // 工单写入与读取工具的核心逻辑。节点 ID 由调用方给定，宿主补 created_at 并发布引用文件。
 import { join } from "node:path"
 import { Conflict, Files } from "./files.ts"
-import type { AppendTicketNoteArgs, CommitAck, CreateTicketArgs, MergeTicketsArgs, TicketWriteReceipt } from "./io.ts"
+import type { AppendTicketNoteArgs, CommitAck, CreateTicketArgs, MergeTicketsArgs, TicketWriteReceipt, WorkerInput } from "./io.ts"
 import type { Candidate, EvidenceRef, Node, StoreError, Ticket, TicketHeader } from "./types.ts"
 import { ID } from "./files.ts"
 
@@ -25,10 +25,29 @@ export class Tickets {
       node_id: `${args.ticket_id}/1`, created_at: header.created_at, kind: "requirement", text: args.requirement,
       refs: [{ kind: "package", id: args.package_id }, { kind: "session", id: routerSessionId, role: "router" }],
     }
+    const record = await this.files.createTicketRecord({ header, first_node: first })
+    if (!("ticket_id" in record)) return record
     try {
-      const fresh = await this.files.create(header, first)
-      return { code: fresh ? "OK" : "REPLAYED", ticket_id: args.ticket_id }
-    } catch (e) { return e instanceof Conflict ? { code: "CONFLICT" } : { code: "STORE_UNAVAILABLE" } }
+      const dispatch = await this.saveFirstInput(args.ticket_id, args.package_id, first.node_id)
+      return { code: dispatch.fresh ? "OK" : "REPLAYED", ticket_id: args.ticket_id }
+    } catch (e) { return mapError(e) }
+  }
+
+  private async saveFirstInput(ticketId: string, packageId: string, nodeId: string) {
+    const input = { kind: "package", package_ref: { id: packageId }, input_node_id: nodeId } as const
+    const saved = await this.files.saveRecord("first-worker-input", ticketId, input)
+    if (saved.state === "conflict") throw new Conflict()
+    return { input, fresh: saved.state === "fresh" }
+  }
+
+  async firstInput(ticketId: string, packageId: string) {
+    type PackageInput = Extract<WorkerInput, { kind: "package" }>
+    const saved = await this.files.getRecord<PackageInput>("first-worker-input", ticketId)
+    if (saved) return saved
+    // 旧工单或中断在固定头发布之后：从首节点恢复原派工输入。
+    const first = (await this.files.ticket(ticketId))?.nodes[0]
+    if (first?.kind !== "requirement" || !first.refs.some(r => r.kind === "package" && r.id === packageId)) return
+    return (await this.saveFirstInput(ticketId, packageId, first.node_id)).input
   }
 
   // 追加 Worker 写的节点。result 发布工作区成果，note 发布 Note 草稿，再追加节点。
@@ -49,22 +68,22 @@ export class Tickets {
   async merge(args: MergeTicketsArgs): Promise<TicketWriteReceipt | WriteErr> {
     const { source_ticket_id: src, target_ticket_id: tgt, operation_id: op } = args
     if (!ID.test(src) || !ID.test(tgt) || src === tgt || !nonEmpty(op)) return { code: "INVALID_INPUT" }
-    if (!(await this.files.ticket(src)) || !(await this.files.ticket(tgt))) return { code: "REF_NOT_FOUND" }
-    const at = this.clock()
-    const into: Node = {
-      node_id: `${tgt}/operation-${op}`, created_at: at, kind: "merge_in",
-      text: `已并入工单 ${src}，原要求和材料见来源工单。`,
-      refs: [{ kind: "operation", id: op }, { kind: "ticket", id: src }],
-    }
-    const out: Node = {
-      node_id: `${src}/operation-${op}`, created_at: at, kind: "merge_out",
-      text: `本单已并入工单 ${tgt}，后续工作在 ${tgt} 继续。`,
-      refs: [{ kind: "operation", id: op }, { kind: "ticket", id: tgt }],
-    }
     try {
-      await this.files.append(tgt, into)
-      await this.files.append(src, out)
-      return { code: "OK", ticket_id: tgt }
+      const target = await this.files.ticket(tgt)
+      if (!target) return { code: "REF_NOT_FOUND" }
+      const intoId = `${tgt}/operation-${op}`
+      const at = target.nodes.find(n => n.node_id === intoId)?.created_at ?? this.clock()
+      const into: Node = {
+        node_id: intoId, created_at: at, kind: "merge_in",
+        text: `已并入工单 ${src}，原要求和材料见来源工单。`,
+        refs: [{ kind: "operation", id: op }, { kind: "ticket", id: src }],
+      }
+      const out: Node = {
+        node_id: `${src}/operation-${op}`, created_at: at, kind: "merge_out",
+        text: `本单已并入工单 ${tgt}，后续工作在 ${tgt} 继续。`,
+        refs: [{ kind: "operation", id: op }, { kind: "ticket", id: tgt }],
+      }
+      return await this.files.commitTicketMerge({ ...args, merge_in: into, merge_out: out })
     } catch (e) { return mapError(e) }
   }
 

@@ -948,12 +948,17 @@ window.superdotWorkbench = (function () {
       }
       item.tabIndex = -1;
       var line = item.firstElementChild;
-      if (entry === requirement && order.availablePackages.includes(primaryPackage)) {
-        var originalLink = inboxLink(primaryPackage);
+      var packages = entry === requirement ? [primaryPackage] : [];
+      if (entry.kind === 'input') entry.refs.forEach(function (ref) {
+        if (ref.kind === 'package') packages.push(ref.id);
+      });
+      packages.forEach(function (id) {
+        if (!order.availablePackages.includes(id)) return;
+        var originalLink = inboxLink(id);
         originalLink.className = 'wb-original-button';
         originalLink.textContent = '查看原始消息';
-        line.querySelector('strong').after(originalLink);
-      }
+        line.insertBefore(originalLink, line.querySelector('time'));
+      });
       var pendingReview = ticket.review ? ticket.review.result_node_id === entry.node_id : entry === awaitingReview;
       var reviewState = confirmed.has(entry.node_id) ? 'confirmed' : pendingReview ? 'review' : 'skipped';
       if (entry.kind === 'result') line.append(badge({state: reviewState}));

@@ -1,0 +1,162 @@
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import { promises as fs } from "node:fs"
+import { mkdtemp } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { Files } from "../src/files.ts"
+import { Http } from "../src/http.ts"
+import { newTicketId, routerSessionId, workerSessionId } from "../src/ids.ts"
+import { MessageTools } from "../src/message-tools.ts"
+import { Orchestrator } from "../src/orchestrator.ts"
+import { FakeLoop, type Turn } from "./fake-loop.ts"
+
+const fixture = async () => join(await mkdtemp(join(tmpdir(), "hnu-merge-")), "superdot")
+function start(dot: string, script: Record<string, Turn[]>, clock?: () => string) {
+  const loop = new FakeLoop(script)
+  const o = new Orchestrator({
+    superdot: dot, files: new Files(dot), loop, clock, prompts: { router: "R", worker: "W" },
+    store: new MessageTools({
+      readPackage: async () => ({ code: "OK", records: [], missing_refs: [] }),
+      readRawInBatch: async () => ({ code: "OK", records: [], missing_refs: [] }),
+      download: async () => ({ code: "REF_NOT_FOUND" }),
+    }),
+  })
+  return { o, loop, http: new Http(o) }
+}
+
+test("Router 收到建单回执后退出，重启直接交付已保存的原输入", async () => {
+  const dot = await fixture()
+  const pkg = "sealed-1", tid = newTicketId(pkg)
+  const replies: unknown[] = []
+  const first = start(dot, { router: [async ({ binding, tool }) => {
+    await tool("readCandidateTickets", {})
+    const args = { package_id: pkg, ticket_id: binding.new_ticket_id, title: "讲义", description: "汇总", requirement: "保留原文。" }
+    replies.push(await tool("createTicket", args), await tool("createTicket", args))
+    throw new Error("宿主在派工前退出")
+  }] })
+  await first.http.notify({ package_ref: { id: pkg } })
+  await first.o.waitForPackageWork()
+  await first.o.stopPackages()
+  assert.deepEqual(replies, [{ code: "OK", ticket_id: tid }, { code: "REPLAYED", ticket_id: tid }])
+
+  const restarted = start(dot, {})
+  await restarted.o.resumePackages()
+  await restarted.o.waitForPackageWork()
+  assert.deepEqual(restarted.loop.deliveries.map(d => d.sessionId), [workerSessionId(tid)])
+  assert.deepEqual(JSON.parse(restarted.loop.deliveries[0].text).input, {
+    kind: "package", package_ref: { id: pkg }, input_node_id: tid + "/1",
+  })
+  const ticket = await restarted.o.getTicket(tid)
+  assert.equal(ticket?.title, "讲义")
+  assert.equal(ticket.nodes[0].text, "保留原文。")
+  assert.deepEqual(ticket.package_refs, [{ id: pkg }])
+})
+
+test("待派工输入未落盘时 Router 收到失败，原建单可重试", async t => {
+  const dot = await fixture()
+  const pkg = "sealed-2", tid = newTicketId(pkg)
+  const replies: unknown[] = []
+  const rename = fs.rename
+  const host = start(dot, { router: [async ({ binding, tool }) => {
+    await tool("readCandidateTickets", {})
+    const args = { package_id: pkg, ticket_id: binding.new_ticket_id, title: "讲义", description: "汇总", requirement: "保留原文。" }
+    const fault = t.mock.method(fs, "rename", async (from: string, to: string) => {
+      if (to.startsWith(join(dot, "host") + "/")) throw new Error("待派工输入写入失败")
+      return rename(from, to)
+    })
+    try { replies.push(await tool("createTicket", args)) }
+    finally { fault.mock.restore() }
+    replies.push(await tool("createTicket", args), await tool("createTicket", args))
+  }] })
+  await host.http.notify({ package_ref: { id: pkg } })
+  await host.o.waitForPackageWork()
+  assert.deepEqual(replies, [{ code: "STORE_UNAVAILABLE" }, { code: "OK", ticket_id: tid }, { code: "REPLAYED", ticket_id: tid }])
+  assert.deepEqual((await host.o.getTicket(tid))?.nodes.map(n => n.kind), ["requirement", "session"])
+})
+
+test("并发建同一工单只能保存一份需求，异内容返回冲突", async () => {
+  const dot = await fixture()
+  const pkg = "sealed-3", tid = newTicketId(pkg)
+  const replies: unknown[] = []
+  const host = start(dot, { router: [async ({ tool }) => {
+    await tool("readCandidateTickets", {})
+    const args = { package_id: pkg, ticket_id: tid, title: "讲义", description: "汇总", requirement: "保留原文。" }
+    replies.push(...await Promise.all([tool("createTicket", args), tool("createTicket", { ...args, requirement: "改写。" })]))
+  }] })
+  await host.http.notify({ package_ref: { id: pkg } })
+  await host.o.waitForPackageWork()
+  assert.deepEqual(replies, [{ code: "OK", ticket_id: tid }, { code: "CONFLICT" }])
+  assert.equal((await host.o.getTicket(tid))?.nodes[0].text, "保留原文。")
+})
+
+test("补充包号含分隔符时，Worker 可登记输入并沿节点读回原包", async () => {
+  const dot = await fixture()
+  const pkg = "original", extra = "class:1/反馈", tid = newTicketId(pkg)
+  const replies: unknown[] = []
+  const host = start(dot, {
+    [routerSessionId(pkg)]: [async ({ tool }) => {
+      await tool("readCandidateTickets", {})
+      await tool("createTicket", { package_id: pkg, ticket_id: tid, title: "讲义", description: "汇总", requirement: "保留原文。" })
+    }],
+    [routerSessionId(extra)]: [async () => ({ text: JSON.stringify({ ticket_id: tid, package_ref: { id: extra } }) })],
+    [workerSessionId(tid)]: [async () => {}, async ({ binding, tool }) => {
+      const input = binding.input
+      replies.push(await tool("appendTicketNote", { ticket_id: tid, node: { node_id: input.input_node_id, kind: "input",
+        text: "补充讲义。", refs: [{ kind: "package", id: input.package_ref.id }] } }))
+    }],
+  })
+  for (const id of [pkg, extra]) {
+    await host.http.notify({ package_ref: { id } })
+    await host.o.waitForPackageWork()
+  }
+  assert.deepEqual(replies, [{ code: "OK" }])
+  const ticket = await host.o.getTicket(tid)
+  const supplement = ticket?.nodes.find(n => n.kind === "input")
+  assert.deepEqual(supplement?.refs, [{ kind: "package", id: extra }])
+  assert.deepEqual(ticket?.package_refs, [{ id: pkg }, { id: extra }])
+})
+
+test("并单写完目标后中断，工作台原操作重投补齐源单，Worker 重投返回 REPLAYED", async t => {
+  const dot = await fixture()
+  const source = newTicketId("source"), target = newTicketId("target")
+  const operation = { operation: "merge" as const, operation_id: "merge-2", source_ticket_id: source, target_ticket_id: target }
+  const create: Turn = async ({ binding, tool }) => {
+    await tool("readCandidateTickets", {})
+    assert.deepEqual(await tool("createTicket", { ticket_id: binding.new_ticket_id, package_id: binding.package_id,
+      title: binding.package_id, description: "工单", requirement: "保留原话" }), { code: "OK", ticket_id: binding.new_ticket_id })
+  }
+  let workerReply: unknown
+  const first = start(dot, { router: [create], [workerSessionId(target)]: [async () => {}, async ({ tool }) => {
+    workerReply = await tool("mergeTickets", operation)
+  }] }, () => "2026-11-20T09:00:00Z")
+  for (const id of ["source", "target"]) {
+    await first.http.notify({ package_ref: { id } })
+    await first.o.waitForPackageWork()
+  }
+  const rename = fs.rename
+  const fault = t.mock.method(fs, "rename", async (from: string, to: string) => {
+    if (to === join(dot, "tickets", source + ".jsonl")) throw new Error("源单磁盘暂不可写")
+    return rename(from, to)
+  })
+  const interrupted = await first.http.actions(operation)
+  fault.mock.restore()
+  assert.deepEqual(workerReply, { code: "STORE_UNAVAILABLE" })
+  assert.equal(interrupted.status, 503)
+  const into = (await first.o.getTicket(target))?.nodes.filter(n => n.kind === "merge_in")
+  assert.equal(into?.length, 1)
+  assert.equal((await first.o.getTicket(source))?.description.visible, 1)
+
+  const restarted = start(dot, {}, () => "2026-11-21T18:00:00Z")
+  assert.equal((await restarted.http.actions(operation)).status, 202)
+  assert.deepEqual(await restarted.http.actions(operation), {
+    status: 200, body: { code: "REPLAYED", operation_id: "merge-2", ticket_id: target },
+  })
+  const worker = await restarted.o.nativeWorkerSpec(workerSessionId(target))
+  const merge = worker?.tools.find(t => t.name === "mergeTickets")
+  assert.deepEqual(await merge?.execute(operation), { code: "REPLAYED", ticket_id: target })
+  const original = await restarted.o.getTicket(source)
+  assert.equal(original?.description.visible, 0)
+  assert.deepEqual(original.nodes.filter(n => n.kind === "merge_out").map(n => n.created_at), ["2026-11-20T09:00:00Z"])
+  assert.deepEqual((await restarted.o.getTicket(target))?.nodes.filter(n => n.kind === "merge_in"), into)
+})

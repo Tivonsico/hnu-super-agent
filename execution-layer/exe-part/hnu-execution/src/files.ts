@@ -3,6 +3,7 @@
 import { promises as fs } from "node:fs"
 import { createHash, randomUUID } from "node:crypto"
 import { dirname, join } from "node:path"
+import type { MergeTicketsArgs } from "./io.ts"
 import { reviewNodes } from "./review.ts"
 import type { Node, Ticket, TicketHeader } from "./types.ts"
 
@@ -48,7 +49,11 @@ export class Files {
   }
 
   // 建单：写固定头与首节点。已存在时内容一致则返回 false（重放），否则冲突。
-  async create(header: TicketHeader, first: Node): Promise<boolean> {
+  create(header: TicketHeader, first: Node): Promise<boolean> {
+    return this.serializeWrite(header.ticket_id, () => this.createRecord(header, first))
+  }
+
+  private async createRecord(header: TicketHeader, first: Node): Promise<boolean> {
     const old = await this.lines(header.ticket_id)
     if (old) {
       const [h, n] = old
@@ -59,17 +64,35 @@ export class Files {
     return true
   }
 
-  // 追加节点：原有字节保持为前缀。同 ID 同内容返回 false（重放），不同内容冲突。
-  async append(ticketId: string, node: Node): Promise<boolean> {
-    const previous = this.appends.get(ticketId) ?? Promise.resolve()
-    const result = previous.then(() => this.appendNode(ticketId, node))
-    const settled = result.then(() => {}, () => {})
-    this.appends.set(ticketId, settled)
-    try { return await result }
-    finally { if (this.appends.get(ticketId) === settled) this.appends.delete(ticketId) }
+  async createTicketRecord({ header, first_node }: { header: TicketHeader; first_node: Node }) {
+    if (!ID.test(header.ticket_id) || first_node.kind !== "requirement" ||
+        !first_node.node_id.startsWith(header.ticket_id + "/") ||
+        !first_node.refs.some(r => r.kind === "package") ||
+        !first_node.refs.some(r => r.kind === "session" && r.role === "router"))
+      return { code: "INVALID_INPUT" } as const
+    try {
+      const fresh = await this.create(header, first_node)
+      return { code: fresh ? "OK" as const : "REPLAYED" as const, ticket_id: header.ticket_id }
+    } catch (error) {
+      return { code: error instanceof Conflict ? "CONFLICT" as const : "STORE_UNAVAILABLE" as const }
+    }
   }
 
-  private appends = new Map<string, Promise<void>>()
+  // 追加节点：原有字节保持为前缀。同 ID 同内容返回 false（重放），不同内容冲突。
+  async append(ticketId: string, node: Node): Promise<boolean> {
+    return this.serializeWrite(ticketId, () => this.appendNode(ticketId, node))
+  }
+
+  private writes = new Map<string, Promise<void>>()
+
+  private async serializeWrite<T>(key: string, write: () => Promise<T>): Promise<T> {
+    const previous = this.writes.get(key) ?? Promise.resolve()
+    const result = previous.then(write)
+    const settled = result.then(() => {}, () => {})
+    this.writes.set(key, settled)
+    try { return await result }
+    finally { if (this.writes.get(key) === settled) this.writes.delete(key) }
+  }
 
   private async appendNode(ticketId: string, node: Node): Promise<boolean> {
     const path = this.ticketPath(ticketId)
@@ -91,6 +114,24 @@ export class Files {
     }
     await publish(path, Buffer.concat([data, Buffer.from(`${JSON.stringify(node)}\n`)]))
     return true
+  }
+
+  async commitTicketMerge(args: MergeTicketsArgs & { merge_in: Node; merge_out: Node }) {
+    const { operation_id: op, source_ticket_id: source, target_ticket_id: target, merge_in, merge_out } = args
+    const matches = (n: Node, id: string, kind: "merge_in" | "merge_out", peer: string) =>
+      n.kind === kind && n.node_id.startsWith(id + "/") &&
+      n.refs.some(r => r.kind === "operation" && r.id === op) && n.refs.some(r => r.kind === "ticket" && r.id === peer)
+    if (!ID.test(source) || !ID.test(target) || source === target || !op?.trim() ||
+        !matches(merge_in, target, "merge_in", source) || !matches(merge_out, source, "merge_out", target))
+      return { code: "INVALID_INPUT" } as const
+    try {
+      if (!(await this.ticket(source)) || !(await this.ticket(target))) return { code: "REF_NOT_FOUND" } as const
+      const into = await this.append(target, merge_in)
+      const out = await this.append(source, merge_out)
+      return { code: into || out ? "OK" as const : "REPLAYED" as const, ticket_id: target }
+    } catch (error) {
+      return { code: error instanceof Conflict ? "CONFLICT" as const : "STORE_UNAVAILABLE" as const }
+    }
   }
 
   async ticket(id: string): Promise<Ticket | undefined> {
@@ -117,8 +158,10 @@ export class Files {
   private recordPath = (kind: string, id: string): string =>
     join(this.superdot, "host", kind, `${encodeURIComponent(id)}.json`)
 
-  saveRecord = (kind: string, id: string, value: object): Promise<Saved> =>
-    this.saveJson(this.recordPath(kind, id), value)
+  saveRecord(kind: string, id: string, value: object): Promise<Saved> {
+    const path = this.recordPath(kind, id)
+    return this.serializeWrite(path, () => this.saveJson(path, value))
+  }
 
   async getRecord<T>(kind: string, id: string): Promise<T | undefined> {
     const data = await read(this.recordPath(kind, id))

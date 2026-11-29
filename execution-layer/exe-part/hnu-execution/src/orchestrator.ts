@@ -27,6 +27,7 @@ export type OrchestratorDeps = {
   clock?: () => string
 }
 type Err = StoreError
+type OperationResult = { replay: boolean } | Err
 const ok = <T>(v: T | Err): v is T => !(v && typeof v === "object" && "code" in v && isErrCode((v as Err).code))
 const isErrCode = (c: string): boolean =>
   ["INVALID_INPUT", "REF_NOT_FOUND", "CONFLICT", "STORE_UNAVAILABLE", "AUTHORIZATION_REQUIRED", "TICKET_HIDDEN"].includes(c)
@@ -95,6 +96,8 @@ export class Orchestrator {
   private async runRouter(packageId: string, notification?: NotificationReplyInput): Promise<void> {
     const sessionId = routerSessionId(packageId)
     const ticketId = newTicketId(packageId)
+    const pending = await this.tickets.firstInput(ticketId, packageId)
+    if (pending) return this.launchPackage(ticketId, pending)
     const binding: RouterBinding = { package_id: packageId, session_id: sessionId, superdot: this.superdot, new_ticket_id: ticketId, ...(notification ? { notification } : {}) }
     const tools = routerTools({ msg: this.store, tickets: this.tickets, notices: this.notices, packageId, routerSessionId: sessionId, newTicketId: ticketId, searched: { value: false } })
     const attemptKey = notification ? notification.notification_id : packageId
@@ -113,7 +116,8 @@ export class Orchestrator {
       throw new Error("Router failed")
     }
     // 新建：Router 用 createTicket 落盘后，宿主启动 Worker。
-    if (await this.files.ticket(ticketId)) { await this.launchPackage(ticketId, packageId, sessionId); return }
+    const input = await this.tickets.firstInput(ticketId, packageId)
+    if (input) return this.launchPackage(ticketId, input)
     // 归入：最终回复给出目标工单，宿主把包交付目标 Worker。
     const attach = parseDelivery(end.text)
     if (attach) {
@@ -128,17 +132,19 @@ export class Orchestrator {
   }
 
   // 新建工单后首次启动 Worker：追加 session 节点，交付 package 输入。
-  private async launchPackage(ticketId: string, packageId: string, routerSession: string): Promise<void> {
+  private async launchPackage(ticketId: string, input: Extract<WorkerInput, { kind: "package" }>): Promise<void> {
     await this.appendHostNode(ticketId, {
       node_id: `${ticketId}/session`, kind: "session", text: "Worker 开始处理。",
       refs: [{ kind: "session", id: workerSessionId(ticketId), role: "worker" }],
     })
-    await this.deliverWorker(ticketId, { kind: "package", package_ref: { id: packageId }, input_node_id: `${ticketId}/1` }, "queue")
+    await this.deliverWorker(ticketId, input, "queue")
   }
 
   // 归入已有工单：Worker 自行追加 input 节点，宿主只交付 package 输入。
   private async attachPackage(ticketId: string, packageId: string): Promise<void> {
-    await this.deliverWorker(ticketId, { kind: "package", package_ref: { id: packageId }, input_node_id: `${ticketId}/package-${packageId}` })
+    const suffix = ID.test(packageId) ? "package-" + packageId
+      : "delivery-" + deliveryRequestId(workerSessionId(ticketId), "package", packageId)
+    await this.deliverWorker(ticketId, { kind: "package", package_ref: { id: packageId }, input_node_id: ticketId + "/" + suffix })
   }
 
   // —— 用户对已有工单的操作 ——
@@ -154,7 +160,7 @@ export class Orchestrator {
 
   private operationLocks = new Map<string, Promise<void>>()
 
-  private async commitOperation(req: SteerRequest | ConfirmRequest, ticketId: string, apply: () => Promise<void | Err>): Promise<{ replay: boolean } | Err> {
+  private async commitOperation(req: SteerRequest | ConfirmRequest, ticketId: string, apply: () => Promise<void | OperationResult>): Promise<OperationResult> {
     if (typeof req?.operation_id !== "string" || !req.operation_id.trim() || typeof ticketId !== "string" || !ID.test(ticketId))
       return { code: "INVALID_INPUT" }
     const id = req.operation_id
@@ -166,9 +172,9 @@ export class Orchestrator {
       await previous
       const saved = await this.files.saveOperation(req)
       if (saved.state === "conflict") return { code: "CONFLICT" }
-      if (await this.files.getRecord("completed-operation", id)) return { replay: true }
-      const failure = await apply()
-      if (failure) return failure
+      if (req.operation !== "merge" && await this.files.getRecord("completed-operation", id)) return { replay: true }
+      const outcome = await apply()
+      if (outcome) return outcome
       await this.files.putRecord("completed-operation", id, { operation_id: id })
       return { replay: false }
     } catch (e) {
@@ -179,7 +185,7 @@ export class Orchestrator {
     }
   }
 
-  private async applyOperation(req: SteerRequest, ticketId: string): Promise<void | Err> {
+  private async applyOperation(req: SteerRequest, ticketId: string): Promise<void | OperationResult> {
     const t = await this.files.ticket(ticketId)
     if (!t) return { code: "REF_NOT_FOUND" }
     const op = req.operation_id
@@ -207,10 +213,20 @@ export class Orchestrator {
         return this.deliverWorker(ticketId, { kind: "operation", operation_id: op, input_node_id: nodeId })
       }
       case "merge": {
-        // 暂停源单派工并取消旧执行，再把合并操作交付目标 Worker（由其调用 mergeTickets）。
-        if (!(await this.files.ticket(req.source_ticket_id))) return { code: "REF_NOT_FOUND" }
-        await this.cancelWorker(req.source_ticket_id)
-        return this.deliverWorker(ticketId, { kind: "operation", operation_id: op })
+        // merge_in 表明目标 Worker 已执行过原操作。恢复时直接补齐源单。
+        const isMergeIn = (n: Node) => n.kind === "merge_in" && n.node_id === nodeId
+        const started = t.nodes.some(isMergeIn)
+        if (!started) {
+          if (!(await this.files.ticket(req.source_ticket_id))) return { code: "REF_NOT_FOUND" }
+          await this.cancelWorker(req.source_ticket_id)
+          await this.deliverWorker(ticketId, { kind: "operation", operation_id: op })
+          const target = await this.files.ticket(ticketId)
+          if (!target?.nodes.some(isMergeIn))
+            return { code: "STORE_UNAVAILABLE" }
+        }
+        const ack = await this.tickets.merge(req)
+        if (!("ticket_id" in ack)) return ack
+        return { replay: started && ack.code === "REPLAYED" }
       }
     }
   }
