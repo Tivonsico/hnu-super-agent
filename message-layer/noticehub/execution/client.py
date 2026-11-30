@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 REQUEST_TIMEOUT = 5
+WORKER_ACTION_TIMEOUT = 180
 RESPONSE_LIMIT = 8 * 1024 * 1024
 
 
@@ -48,7 +49,10 @@ class ExecutionHost:
             # 顶层正文和全局例外列表各有一个响应预算。
             limit = 2 * RESPONSE_LIMIT if path == "/api/memory" and request.get_method() == "GET" else RESPONSE_LIMIT
             try:
-                response = self.opener.open(request, timeout=REQUEST_TIMEOUT)
+                waits_for_worker = request.get_method() == "POST" and (
+                    path == "/api/tickets/actions" or path.startswith("/api/notifications/") and path.endswith("/handle")
+                )
+                response = self.opener.open(request, timeout=WORKER_ACTION_TIMEOUT if waits_for_worker else REQUEST_TIMEOUT)
             except HTTPError as error:
                 if not 400 <= error.code <= 599:
                     error.close()

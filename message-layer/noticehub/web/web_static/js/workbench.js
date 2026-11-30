@@ -16,12 +16,11 @@ window.superdotWorkbench = (function () {
   var execution = false;
   var artifactsAvailable = false;
   var noticePanel = root.querySelector('.wb-notices');
-  var noticeButton = root.querySelector('#wb-notifications');
   var memoryButton = root.querySelector('#wb-memory');
   var notices = [];
   var noticeError = '';
   var noticeState = 'pending';
-  var pendingNoticeCount = 0;
+  var previousPendingCount = null;
   var pendingNotices = [];
   var pendingRequest = null;
   var noticeWrites = 0;
@@ -251,14 +250,31 @@ window.superdotWorkbench = (function () {
     return stateNames[order.state];
   }
 
+  function updateApprovalBadge(element) {
+    var pending = pendingNotices.some(function (notice) {
+      return notice.ticket_id === element.dataset.approvalTicket &&
+        (['APPROVAL_REQUIRED', 'APPROVAL_NEEDED'].includes(notice.code) ||
+          (notice.code === 'INPUT_NEEDED' && (notice.options || []).some(function (option) { return option.value === 'allow'; })));
+    });
+    element.textContent = pending ? '待审批' : '执行受阻';
+  }
+
   function badge(order) {
     var element = node('span', 'wb-badge', name(order));
     element.dataset.state = order.state;
     return element;
   }
 
-  function dateLabel(value, short) {
+  function localTimestamp(value) {
     var raw = String(value || '');
+    if (!/(Z|[+-]\d\d:\d\d)$/i.test(raw)) return raw;
+    var date = new Date(raw);
+    if (Number.isNaN(date.getTime())) return raw;
+    return date.toLocaleDateString('sv-SE') + 'T' + date.toLocaleTimeString('en-GB', {hour12: false});
+  }
+
+  function dateLabel(value, short) {
+    var raw = localTimestamp(value);
     if (!raw) return '';
     var day = raw.slice(0, 10);
     var time = raw.slice(11, 16);
@@ -277,7 +293,7 @@ window.superdotWorkbench = (function () {
       merged: ['已并出', archived.filter(function (order) { return order.state === 'merged'; })]
     } : {
       all: ['全部', rows.filter(function (order) { return !closed(order); })],
-      new: ['今日新增', active.filter(function (order) { return order.created_at.slice(0, 10) === board.today; })],
+      new: ['今日新增', active.filter(function (order) { return localTimestamp(order.created_at).slice(0, 10) === board.today; })],
       blocked: ['待处理', active.filter(function (order) { return ['blocked', 'interrupted', 'review'].includes(order.state); })]
     };
     return archive ? {
@@ -287,7 +303,7 @@ window.superdotWorkbench = (function () {
       merged: ['已并出', archived.filter(function (order) { return order.state === 'merged'; })],
       ignored: ['已忽略', archived.filter(function (order) { return order.state === 'ignored'; })]
     } : {
-      new: ['今日新获取', rows.filter(function (order) { return !closed(order) && order.created_at.slice(0, 10) === board.today; })
+      new: ['今日新获取', rows.filter(function (order) { return !closed(order) && localTimestamp(order.created_at).slice(0, 10) === board.today; })
         .sort(function (left, right) { return right.id - left.id; })],
       running: ['正在进行', active.filter(function (order) { return ['queued', 'running', 'blocked'].includes(order.state); })],
       blocked: ['待处理', active.filter(function (order) { return ['blocked', 'interrupted', 'review'].includes(order.state); })],
@@ -305,13 +321,11 @@ window.superdotWorkbench = (function () {
     root.dataset.execution = String(execution);
     if (!execution) {
       noticePanel.hidden = true;
-      noticeButton.setAttribute('aria-expanded', 'false');
     }
     var archiveLabel = '归档工单';
     heading.textContent = archive ? archiveLabel : '工单工作台';
     archiveButton.textContent = archive ? '返回工单工作台' : archiveLabel;
     addMessageButton.textContent = execution ? '＋ 新任务' : '＋ 添加消息';
-    noticeButton.hidden = !execution;
     memoryButton.hidden = !execution;
     addMessageButton.hidden = archive;
     nav.replaceChildren();
@@ -325,7 +339,12 @@ window.superdotWorkbench = (function () {
         nav.querySelector('[aria-pressed="true"]').focus();
       });
       tab.setAttribute('aria-pressed', key === filter ? 'true' : 'false');
-      tab.append(node('span', 'wb-count', String(lane[1].length)));
+      var count = node('span', 'wb-count', String(lane[1].length));
+      if (execution && key === 'blocked') {
+        if (previousPendingCount !== null && lane[1].length > previousPendingCount) count.classList.add('wb-count-new');
+        previousPendingCount = lane[1].length;
+      }
+      tab.append(count);
       nav.append(tab);
     });
     var listScroll = list.dataset.filter === filter ? list.scrollTop : 0;
@@ -351,7 +370,10 @@ window.superdotWorkbench = (function () {
       if (source(order)) row.append(node('span', 'wb-meta wb-row-summary', source(order)));
       if (order.state !== 'visible') {
         var statusBadge = badge(order);
-        if (order.state === 'review') statusBadge.textContent = '待审批';
+        if (order.ticket && order.state === 'blocked') {
+          statusBadge.dataset.approvalTicket = order.id;
+          updateApprovalBadge(statusBadge);
+        }
         row.append(statusBadge);
       }
       list.append(row);
@@ -884,7 +906,38 @@ window.superdotWorkbench = (function () {
         window.setTimeout(function () { URL.revokeObjectURL(download.href); }, 30000);
       }).catch(showExecutionError);
     });
-    return link;
+    if (!/\.(md|markdown|txt|csv|json|log)$/i.test(filename)) return link;
+    var actions = node('span', 'wb-file-actions');
+    actions.append(button('预览 ' + filename, 'btn', async function () {
+      var preview = node('dialog', 'wb-file-preview');
+      var content = node('pre', '', '正在读取…');
+      var close = button('关闭', 'btn', function () { preview.close(); });
+      var controller = new AbortController();
+      preview.setAttribute('aria-label', filename);
+      preview.append(node('h3', '', filename), close, content);
+      document.body.append(preview);
+      preview.addEventListener('close', function () { controller.abort(); preview.remove(); }, {once: true});
+      preview.showModal();
+      try {
+        var response = await fetch(url, {headers: typeof token === 'string' && token ? {'X-Token': token} : {}, signal: controller.signal});
+        if (!response.ok) throw new Error();
+        var reader = response.body.getReader();
+        var decoder = new TextDecoder();
+        var remaining = 65536, excerpt = '';
+        while (remaining > 0) {
+          var part = await reader.read();
+          if (part.done) break;
+          var chunk = part.value.subarray(0, remaining);
+          excerpt += decoder.decode(chunk, {stream: true});
+          remaining -= chunk.length;
+        }
+        if (!remaining) await reader.cancel();
+        content.textContent = excerpt + decoder.decode() + (remaining ? '' : '\n（预览上限 64 KB，可下载完整文件。）');
+      } catch (error) {
+        if (!controller.signal.aborted) content.textContent = '读取失败，请关闭后重试。';
+      }
+    }), link);
+    return actions;
   }
 
   function renderExecutionDetail(order) {
@@ -914,7 +967,9 @@ window.superdotWorkbench = (function () {
     titleRow.append(heading);
     if (order.state !== 'visible') titleRow.append(badge(order));
     head.append(titleRow);
-    if (source(order)) head.append(node('p', 'wb-meta', source(order)));
+    var origin = order.source_conversation || {};
+    var provenance = [source(order), origin.sender, dateLabel(origin.sent_at)].filter(Boolean);
+    if (provenance.length) head.append(node('p', 'wb-meta', provenance.join(' · ')));
     if (ticket.description.text) head.append(node('p', 'wb-description', ticket.description.text));
     var actions = node('div', 'wb-actions wb-toolbar');
     appendWorkerSession(actions, order);
@@ -976,7 +1031,9 @@ window.superdotWorkbench = (function () {
         if (summary.length > 60) summary = summary.slice(0, 59) + '…';
       }
       var item = timelineNode(names[entry.kind] || '执行记录', entry.created_at, summary, number);
-      if (entry.kind === 'unblocked' && entry.refs.some(function (ref) { return ref.kind === 'package' || ref.kind === 'ticket'; })) {
+      if (ticket.review && (ticket.review.rejected_unblock_ids || []).includes(entry.node_id)) {
+        item.querySelector('strong').textContent = '解除未生效';
+      } else if (entry.kind === 'unblocked' && entry.refs.some(function (ref) { return ref.kind === 'package' || ref.kind === 'ticket'; })) {
         item.querySelector('strong').textContent = '卡点已自动解除';
       }
       item.tabIndex = -1;
@@ -995,7 +1052,7 @@ window.superdotWorkbench = (function () {
       var pendingReview = ticket.review ? ticket.review.result_node_id === entry.node_id : entry === awaitingReview;
       var reviewState = confirmed.has(entry.node_id) ? 'confirmed' : pendingReview ? 'review' : 'skipped';
       if (entry.kind === 'result') line.append(badge({state: reviewState}));
-      if (entry.kind === 'blocked' && (resolved.has(entry.node_id) || (ticket.review && !ticket.review.blocked_node_ids.includes(entry.node_id)))) line.append(badge({state: 'cleared'}));
+      if (entry.kind === 'blocked' && (ticket.review ? !ticket.review.blocked_node_ids.includes(entry.node_id) : resolved.has(entry.node_id))) line.append(badge({state: 'cleared'}));
       else if (entry.kind === 'blocked' && order.state === 'blocked') {
         line.append(badge({state: 'waiting'}));
       }
@@ -1057,7 +1114,6 @@ window.superdotWorkbench = (function () {
   }
 
   function renderNotices() {
-    noticeButton.textContent = pendingNoticeCount ? '通知（' + pendingNoticeCount + '）' : '通知';
     var drafts = new Map();
     noticePanel.querySelectorAll('form[data-notice-id]').forEach(function (form) {
       var input = form.querySelector('select, textarea');
@@ -1110,7 +1166,6 @@ window.superdotWorkbench = (function () {
     if (!inTicket && notice.ticket_id) view.append(button(linkedResult && notice.state === 'pending' ? '审阅成果' : '查看工单', 'btn', function () {
       open(notice.ticket_id).then(function () {
         noticePanel.hidden = true;
-        noticeButton.setAttribute('aria-expanded', 'false');
         var target = linkedResult && detail.querySelector('[data-result-node]') || detail;
         target.tabIndex = -1;
         target.focus();
@@ -1189,7 +1244,7 @@ window.superdotWorkbench = (function () {
         noticeWrites++;
         notices = notices.filter(function (item) { return item.id !== notice.id; });
         pendingNotices = pendingNotices.filter(function (item) { return item.id !== notice.id; });
-        pendingNoticeCount = pendingNotices.length;
+        list.querySelectorAll('[data-approval-ticket]').forEach(updateApprovalBadge);
         renderNotices();
         renderTicketNotices();
         refreshNotices();
@@ -1241,7 +1296,6 @@ window.superdotWorkbench = (function () {
     noticeState = 'pending';
     notices = pendingNotices;
     noticePanel.hidden = false;
-    noticeButton.setAttribute('aria-expanded', 'true');
     renderNotices();
     var target = Array.from(noticePanel.querySelectorAll('section[data-notice-id]')).find(function (card) {
       return card.dataset.noticeId === id;
@@ -1260,8 +1314,7 @@ window.superdotWorkbench = (function () {
       requireCode(data, ['OK']);
       if (writes !== noticeWrites) return pendingNotices;
       pendingNotices = data.items;
-      pendingNoticeCount = pendingNotices.length;
-      noticeButton.textContent = pendingNoticeCount ? '通知（' + pendingNoticeCount + '）' : '通知';
+      list.querySelectorAll('[data-approval-ticket]').forEach(updateApprovalBadge);
       renderTicketNotices();
       return pendingNotices;
     }).finally(function () { pendingRequest = null; });
@@ -1435,11 +1488,6 @@ window.superdotWorkbench = (function () {
     if (form.querySelector('[type="submit"]').disabled) event.preventDefault();
   });
   form.querySelector('[data-close]').onclick = function () { dialog.close(); };
-  noticeButton.onclick = function () {
-    noticePanel.hidden = !noticePanel.hidden;
-    noticeButton.setAttribute('aria-expanded', String(!noticePanel.hidden));
-    if (!noticePanel.hidden) refreshNotices();
-  };
   function openDesktopNotice(id) {
     return fetchPendingNotices().then(function (items) {
       if (!items.some(function (notice) { return notice.id === id; })) return false;

@@ -12,7 +12,7 @@ hiddenimports = [
 ]
 datas = []
 binaries = []
-for package in ("PIL", "pypdfium2"):
+for package in ("PIL", "pypdfium2", "webview"):
     try:
         d, b, h = collect_all(package)
     except ImportError:

@@ -152,7 +152,7 @@ POST：`/api/onboarding/accept`、`/api/pair/start`
 | GET | `/api/chaoxing/courses` | T | 课程列表 | `chaoxing_receiver` |
 | GET | `/api/chaoxing/cookie/status` | T | Cookie 校验状态 | `_chaoxing_cookie_validation_payload` |
 | POST | `/api/chaoxing/cookie/validate` | T | 校验粘贴的 Cookie | `chaoxing_receiver` |
-| POST | `/api/chaoxing/auto_cookie` | T | 从本机浏览器读 Cookie | `browser_cookie` |
+| POST | `/api/chaoxing/auto_cookie` | T | 打开学习通官方登录窗口并验证本次会话 | `chaoxing_login` |
 | GET | `/api/sync/info` | T | 手机同步地址信息 | `weburl` |
 | GET | `/api/sync/test` | T | 自测同步 URL 可达（含 webcal） | `weburl` |
 | GET | `/api/sync/qr.png` | T | 同步二维码 | `qr` |

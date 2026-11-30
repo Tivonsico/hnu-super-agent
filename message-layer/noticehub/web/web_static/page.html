@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="theme-color" content="#F7F8FA">
-<script>try{var t=localStorage.getItem('nh_theme');var auto=(t===null||t===''||t==='auto');var dark=t==='dark'||(auto&&window.matchMedia&&window.matchMedia('(prefers-color-scheme:dark)').matches);document.documentElement.dataset.theme=dark?'dark':'light';var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute('content',dark?'#111318':'#F7F8FA');var a=localStorage.getItem('nh_accent');if(a){var pa=JSON.parse(a);if(pa&&pa.a){document.documentElement.style.setProperty('--teal',pa.a);document.documentElement.style.setProperty('--teal-soft',pa.s||pa.a);}}var n=localStorage.getItem('nh_notice_tint');if(n){document.documentElement.style.setProperty('--notice-tint',n);}var fw=localStorage.getItem('nh_feed_width');document.documentElement.dataset.feedWidth=(fw==='narrow'||fw==='wide'||fw==='full')?fw:'standard';var fs=localStorage.getItem('nh_font_scale');document.documentElement.dataset.fontScale=(fs==='large'||fs==='xlarge')?fs:'default';}catch(e){document.documentElement.dataset.theme='light';}</script>
+<script>try{var t=localStorage.getItem('nh_theme');var auto=(t===null||t===''||t==='auto');var dark=t==='dark'||(auto&&window.matchMedia&&window.matchMedia('(prefers-color-scheme:dark)').matches);document.documentElement.dataset.theme=dark?'dark':'light';var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute('content',dark?'#111318':'#F7F8FA');var a=localStorage.getItem('nh_accent');if(a){var pa=JSON.parse(a);if(pa&&/^#[0-9a-f]{6}$/i.test(pa.a)&&pa.a!=='#2459D3'){document.documentElement.style.setProperty('--user-accent',pa.a);}}var n=localStorage.getItem('nh_notice_tint');if(n){document.documentElement.style.setProperty('--notice-tint',n);}var fw=localStorage.getItem('nh_feed_width');document.documentElement.dataset.feedWidth=(fw==='narrow'||fw==='wide'||fw==='full')?fw:'standard';var fs=localStorage.getItem('nh_font_scale');document.documentElement.dataset.fontScale=(fs==='large'||fs==='xlarge')?fs:'default';}catch(e){document.documentElement.dataset.theme='light';}</script>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
@@ -22,17 +22,19 @@
 :root{
   color-scheme:light;
   /* 纸墨四色 */
+  --layer-subtle:color-mix(in srgb,var(--ink) 2%,var(--paper-raise));
+  --panel-inset:clamp(12px,2vw,20px);
   --paper:#F7F8FA;--paper-raise:#FFFFFF;--paper-sink:#EDF0F5;--sand:#B7C1D0;
   --line:rgba(22,32,50,.16);--line-strong:rgba(22,32,50,.30);
-  --selection-bg:#ededed;--selection-edge:#575757;
+  --selection-bg:var(--teal-soft);--selection-edge:var(--accent-strong);
   --ink:#161A23;--text:#161A23;--muted:#535E70;--dim:#526075;--faint:rgba(22,32,50,.75);
   /* 品牌标记两色：标记大圆用 --brand-ink，挖空的圆点与对勾用 --brand-cut（等于纸色，暗色下跟着翻）。
      以前这两个变量没定义，SVG 只能吃写死的深墨色，暗色主题下大圆和纸面几乎同色，整个标记只剩一个飘着的勾。 */
-  --brand-ink:#161A23;--brand-cut:#F7F8FA;
+  --brand-ink:var(--accent-strong);--brand-cut:#F7F8FA;
   /* 强调色两级 + 状态三色：取值与原型 --accent/--accent-strong/--state-* 一一对应。
      --teal / --teal-soft 是历史别名（JS 与自定义强调色仍写这两个），语义等同 accent-strong / accent-wash。 */
-  --accent:#3169E8;--accent-strong:#2459D3;
-  --teal:#2459D3;--teal-soft:rgba(36,89,211,.14);
+  --accent:var(--user-accent,#3169E8);--accent-strong:var(--user-accent,#2459D3);
+  --teal:var(--accent-strong);--teal-soft:color-mix(in srgb,var(--teal) 14%,var(--paper-raise));
   --red:#B0503A;--red-soft:#F7E4DC;--amber:#9A7B2E;--amber-soft:#F6ECD2;
   --ok:#2459D3;--warn:#9A7B2E;--bad:#B0503A;
   --on-accent:#FFFFFF;--sheen:rgba(255,255,255,.62);
@@ -92,11 +94,11 @@ html[data-theme=dark]{
   color-scheme:dark;
   --paper:#111318;--paper-raise:#191D25;--paper-sink:#101217;--sand:#3B4556;
   --line:rgba(240,243,249,.14);--line-strong:rgba(240,243,249,.28);
-  --selection-bg:#303030;--selection-edge:#bcbcbc;
+  --selection-bg:var(--teal-soft);--selection-edge:var(--accent-strong);
   --ink:#F0F3F9;--text:#F0F3F9;--muted:#BBC4D3;--dim:#ABB8CC;--faint:rgba(240,243,249,.58);
-  --brand-ink:#F0F3F9;--brand-cut:#111318;
-  --accent:#8CACFF;--accent-strong:#9BB8FF;
-  --teal:#9BB8FF;--teal-soft:rgba(140,172,255,.16);
+  --brand-ink:var(--accent-strong);--brand-cut:#111318;
+  --accent:var(--user-accent,#8CACFF);--accent-strong:var(--user-accent,#9BB8FF);
+  --teal:var(--accent-strong);--teal-soft:color-mix(in srgb,var(--teal) 14%,var(--paper-raise));
   --red:#C97A62;--red-soft:#3A2620;--amber:#C9A55C;--amber-soft:#3A3320;
   --ok:#9BB8FF;--warn:#C9A55C;--bad:#C97A62;
   --on-accent:#111318;--sheen:rgba(255,255,255,.07);
@@ -502,7 +504,7 @@ details.section[open]>summary::after{transform:rotate(90deg)}
 .kv{display:flex;align-items:baseline;justify-content:space-between;gap:var(--space-3);padding:var(--space-2) 0;border-bottom:1px dashed var(--line);font-size:var(--fs-3)}
 .kv span:first-child{color:var(--dim)}
 .kv span:last-child{color:var(--text);text-align:right}
-.preference-list{display:grid;gap:0;margin:var(--space-3) 0 0;padding:0;border:1px solid var(--line);border-radius:var(--r-2);background:var(--paper)}
+.preference-list{display:grid;min-inline-size:0;grid-template-columns:minmax(0,1fr);gap:0;margin:var(--space-3) 0 0;padding:var(--space-2) var(--panel-inset) var(--panel-inset);border:1px solid var(--line);border-radius:var(--r-2);background:var(--paper)}
 .preference-list legend{padding:0 var(--space-2);color:var(--faint);font-size:var(--fs-2);letter-spacing:.1em}
 .preference{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-3);min-height:44px;margin:0;padding:var(--space-2) var(--space-3);border:0;border-bottom:1px dashed var(--line);border-radius:0;background:transparent;cursor:pointer}
 .preference:last-child{border-bottom:0}
@@ -519,18 +521,10 @@ input[type=radio]{width:16px;height:16px;accent-color:var(--selection-edge)}
 /* 开关配色全走变量：浅/深两套只换这四个值，不重写 background-* 长属性，
    避免被别处的 background 简写重置（深色曾因此把圆钮甩到左上角）。 */
 :root{
-  --switch-track-off:#D7DFEB;   /* 关：比卡片深一档的纸灰，边界靠 line-strong */
-  --switch-knob-off:#FFFFFF;    /* 关：白钮 + 阴影，浅沙轨上也清楚 */
-  --switch-track-on:var(--selection-edge);
-  --switch-knob-on:#FFFFFF;
-}
-html[data-theme=dark]{
-  /* 深色下 --paper-sink(#101217) 与页面底(#111318)几乎同色，看不出是开关：
-     轨道提亮到 #414D61，白钮换成纸白。 */
-  --switch-track-off:#414D61;
-  --switch-knob-off:#F0F3F9;
-  --switch-track-on:var(--selection-edge);
-  --switch-knob-on:#111318;
+  --switch-track-off:#fff;
+  --switch-knob-off:#9aA2ad;
+  --switch-track-on:var(--accent-strong);
+  --switch-knob-on:#fff;
 }
 input[type=checkbox]{
   appearance:none;-webkit-appearance:none;
@@ -654,6 +648,11 @@ input[type=checkbox]:disabled{opacity:.42;cursor:not-allowed}
 .gsel-cat{margin:0 0 var(--space-2)}
 .gsel-cat>h3{margin:0;padding:var(--space-1) var(--space-3);color:var(--faint);font-size:var(--fs-2);font-weight:600;letter-spacing:.04em}
 .gsel-list{display:grid;gap:2px}
+#tab-settings :is(.group-list,.gsel-list){grid-template-columns:minmax(0,1fr)}
+@media(min-width:960px){
+  #tab-settings :is(.group-list,.gsel-list){grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+#tab-settings .group-list>:not(.group-row){grid-column:1/-1}
 .gsel .group-name{white-space:normal;overflow-wrap:anywhere}
 .gsel .group-meta{flex:1 1 auto;min-width:0}
 /* 群名在手机上换行占整行（较长的群名 + 别名输入框同行会被挤窄）。 */
@@ -728,7 +727,7 @@ input[type=checkbox]:disabled{opacity:.42;cursor:not-allowed}
 .inbox-filter{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:var(--space-1);align-items:stretch;flex:0 1 18rem;min-width:0}
 .inbox-filter input{width:100%;min-width:0}
 .inbox-filter .btn{white-space:nowrap}
-.inbox-list-panel{background:var(--paper)}
+.inbox-list-panel{background:var(--layer-subtle)}
 .inbox-items,.inbox-day-items{display:grid;margin:0;padding:0;list-style:none;min-width:0}
 .inbox-items{gap:var(--space-5)}
 .inbox-day-items{
@@ -896,7 +895,7 @@ html[data-theme=dark] .settings-subnav button:hover{background:var(--paper-sink)
   color:var(--faint);letter-spacing:0;
 }
 #tab-settings .settings-group-body{padding:0 var(--space-4) var(--space-2)}
-#tab-settings .settings-group-body>[data-setting-anchor]{margin:0 0 var(--space-4)}
+#tab-settings .settings-group-body>[data-setting-anchor]{border:0;box-shadow:none;margin:0 0 var(--space-4)}
 #tab-settings .settings-group-body>[data-setting-anchor]:last-child{margin-bottom:var(--space-2)}
 #tab-settings .settings-group-body :is(.section-title,.panel-heading h2){color:var(--ink);font-size:var(--fs-5)}
 #tab-settings .settings-group[hidden]{display:none}
@@ -912,9 +911,6 @@ html[data-theme=dark] .settings-subnav button:hover{background:var(--paper-sink)
    子导航用显式 span 而不是 `2/-1`——隐式网格里 `-1` 会解析成第一条线，
    结果它落到第 1 行、和通栏抬头压在一起（实测过 y 完全相同）。 */
 #tab-settings>.masthead{grid-column:1/-1;grid-row:1;padding:var(--space-4) 0 var(--space-5);scroll-margin-top:calc(var(--island-pad) + var(--space-4))}
-/* 常用设置：只占右列第一行，左栏与它同排起算——
-   之前它通栏，左栏被压到它下面，视觉上「左侧栏偏低」。 */
-#tab-settings>.quick-settings{grid-column:2;grid-row:2;margin:0 0 var(--space-4)}
 #tab-settings>.settings-subnav{grid-row:2/span 40}
 #tab-settings>.settings-subnav{grid-column:1;align-self:start}
 /* span 10 是「覆盖后面所有内容行」的余量：span 999 会生成几百条隐式空行，
@@ -1003,14 +999,16 @@ html[data-theme=dark] .settings-subnav button:hover{background:var(--paper-sink)
 #tab-settings .hosting-settings,
 #tab-settings .hosting-quick-card,
 #tab-settings .connect-panel,
-#tab-settings .subscription-panel,
-#tab-settings .quick-setting{
+#tab-settings .subscription-panel{
   border:1px solid var(--line);border-radius:var(--r-3);background:var(--paper-raise);
   padding:var(--space-4);
 }
 /* 卡片内的字段行共用同一条左右内缩线（卡片 padding + 行自身 0 横向内边距） */
 #tab-settings .field{padding:var(--space-3) 0}
-.settings-subsection,.settings-extra{margin-top:var(--space-3);padding-top:var(--space-3);border-top:1px solid var(--line)}
+#tab-settings :is(.field,.preference){border-bottom:0}
+#tab-settings .group-category>.group-list{border:0;background:transparent}
+.brand-text strong{color:var(--accent-strong)}
+.settings-subsection,.settings-extra{margin-top:var(--space-3);padding-top:var(--space-3)}
 .settings-extra>summary{cursor:pointer;font-size:var(--fs-3);font-weight:500}
 .package-rule{margin-bottom:var(--space-4)}
 .package-rule h3{margin:0 0 var(--space-3)}
@@ -1178,18 +1176,6 @@ html[data-theme=dark] .settings-subnav button:hover{background:var(--paper-sink)
 [data-setting-anchor="mobile"] label[for="pair-candidate"]{margin-top:var(--space-3)}
 [data-setting-anchor="mobile"] #pair-candidate,
 [data-setting-anchor="mobile"] #pair-url{margin-top:var(--space-2)}
-/* 常用设置：六个入口磁贴，纸面卡片、悬停浮起，点击跳到对应面板 */
-.quick-settings-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--space-3)}
-.quick-setting{
-  display:flex;flex-direction:column;gap:2px;align-items:flex-start;text-align:left;
-  border:1px solid var(--line);border-radius:var(--r-3);background:var(--paper-raise);
-  transition:border-color 200ms var(--ease-in),transform 200ms var(--ease-out);
-}
-.quick-setting:hover{border-color:var(--sand);transform:translateY(-1px)}
-.quick-setting strong{font-size:var(--fs-3);font-weight:600;color:var(--ink)}
-.quick-setting small{color:var(--faint);font-size:var(--fs-2)}
-@media(max-width:900px){.quick-settings-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media(max-width:360px){.quick-settings-grid{grid-template-columns:minmax(0,1fr)}}
 /* 体检列表：渲染在通知弹窗里（不再是页头横幅下方的展开区） */
 .setup-checkup[hidden]{display:none}
 .setup-checkup{margin:0;padding:0;list-style:none}
@@ -1537,12 +1523,31 @@ html[data-theme=dark] .btn.ghost:not(:disabled):hover
 html[data-theme=dark] .journey-step[data-state=done],
 html[data-theme=dark] .journey-step[data-state=current]{background:var(--paper-sink)}
 
+#tab-settings .preference-list,#tab-settings .settings-group{background:var(--layer-subtle)}
+#tab-settings .preference-list>.preference{padding-inline:0}
+#tab-settings .preference-list :is(p,summary,label,legend,button){min-inline-size:0;overflow-wrap:anywhere}
+#tab-settings .preference-list :is(button,input,summary){scroll-margin-block-start:calc(var(--island-pad) + 24px)}
+#tab-settings .preference-list :is(input:not([type=checkbox]),select,button){max-inline-size:100%}
+:is(#tab-settings,#tab-inbox,#tab-tasks){font-variant-numeric:tabular-nums}
+html[data-theme=dark] :is(#tab-settings,#tab-inbox,#tab-tasks){color:var(--ink);-webkit-font-smoothing:auto}
+@media(prefers-reduced-motion:no-preference){
+  html:not([data-motion=paused]) :is(#tab-settings,#tab-inbox,#tab-tasks) details[open]::details-content{
+    animation:panel-open 150ms ease-out;
+  }
+  @keyframes panel-open{from{opacity:.3;transform:translateY(-2px)}to{opacity:1;transform:none}}
+}
+@media(max-width:640px){
+  #tab-settings .settings-group-body{padding-inline:var(--space-2)}
+  #tab-settings .settings-group-body>[data-setting-anchor]{padding-inline:var(--space-3)}
+  #tab-settings .field>input:not([type=checkbox], [type=radio]),#tab-settings .field>select{min-width:0}
+}
+
 /* ── 19. 响应式：桌面优先 ────────────────────────────────────────── */
 @media(max-width:1100px){
   .bento{grid-template-columns:minmax(0,1fr)}
   /* 单列：抬头 → 子导航横排 → 其余面板，全部回到第 1 列（不然会撑出隐性第 2 列）。 */
   #tab-settings{grid-template-columns:minmax(0,1fr)}
-  #tab-settings>.masthead,#tab-settings>.quick-settings,#tab-settings>.settings-subnav,
+  #tab-settings>.masthead,#tab-settings>.settings-subnav,
   #tab-settings>:not(.masthead):not(.settings-subnav){grid-column:1;grid-row:auto}
   /* display:contents 升格的面板与 settings-body 的挂载子节点都要回到第 1 列，
      否则残留的 grid-column:2 会撑出隐性的第二列。 */
@@ -1641,10 +1646,9 @@ html[data-theme=dark] .journey-step[data-state=current]{background:var(--paper-s
 
 [data-qq-mode="framework"] :is(#install-box,.connect-actions,.status-slot-fit,#qq-qr-details,#connect .login-choice,#connect .login-note,#hosting-quick-card,.hosting-actions-main,label:has(#pref-quit_qq),label:has(#pref-restore_qq),label:has(#pref-quit_restore_qq),label:has(#pref-auto_on_start)){display:none}
 </style>
-<style>.btn[data-select-list],.btn.bulk-link{background:transparent;border:0;box-shadow:none;color:var(--dim);font-size:.875rem;min-height:1.75rem;padding:.15rem .45rem}.btn[data-select-list]:hover,.btn.bulk-link:hover{text-decoration:underline;color:inherit}.package-rule legend .btn{margin-inline-start:.45rem;vertical-align:middle}.keyword-choices{display:flex;flex-wrap:wrap;gap:.7rem;padding:.5rem 0}.keyword-chip{position:relative;display:inline-flex;border:1px solid #8998ab;border-radius:.55rem;padding:.3rem .65rem}.keyword-chip label{display:inline-flex;align-items:center;gap:.35rem;cursor:pointer}.keyword-remove{position:absolute;right:-.45rem;top:-.65rem;border-radius:50%;border:1px solid #aaa;background:white;color:#923334;width:1.45rem;height:1.45rem;cursor:pointer;line-height:1}.keyword-chip:has(.keyword-remove){margin:.2rem}.keyword-chip input{width:auto;accent-color:#15724b}
-.keyword-chip input[type=checkbox]:checked,.keyword-chip input[type=checkbox]:checked:hover{background-color:white;border-color:#88929d;--switch-knob-on:#485461}
+<style>.btn[data-select-list],.btn.bulk-link{background:transparent;border:0;box-shadow:none;color:var(--dim);font-size:.875rem;min-height:1.75rem;padding:.15rem .45rem}.btn[data-select-list]:hover,.btn.bulk-link:hover{text-decoration:underline;color:inherit}.package-rule legend .btn{margin-inline-start:.45rem;vertical-align:middle}.keyword-choices{display:flex;flex-wrap:wrap;gap:.7rem;padding:.5rem 0}.keyword-chip{position:relative;display:inline-flex;border:1px solid #8998ab;border-radius:.55rem;padding:.3rem .65rem}.keyword-chip label{display:inline-flex;align-items:center;gap:.35rem;cursor:pointer}.keyword-remove{position:absolute;right:-.45rem;top:-.65rem;border-radius:50%;border:1px solid #aaa;background:white;color:#923334;width:1.45rem;height:1.45rem;cursor:pointer;line-height:1}.keyword-chip:has(.keyword-remove){margin:.2rem}.keyword-chip input{width:auto;accent-color:var(--accent-strong)}
 .keyword-chip:focus-within{outline:2px solid currentColor;outline-offset:2px}
-#channel-screening h3{margin:1.1rem 0 .65rem}#channel-screening .channel-switch{display:flex;flex-wrap:wrap;gap:.3rem;margin-bottom:.85rem}.channel-switch button{font:inherit;border:1px solid currentColor;border-radius:.45rem;background:transparent;color:inherit;padding:.35rem .9rem;cursor:pointer}.channel-switch button[aria-pressed="true"]{background:#263955;color:white;border-color:#263955}#channel-screening section[hidden],#channel-screening [data-custom][hidden]{display:none}#channel-screening [data-screening-channel]{padding:.75rem 0}#channel-screening .preference{margin-block:.5rem}.scope-manual{display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;margin-block:.8rem}.scope-manual input{flex:1 1 12rem;min-width:0;max-width:26rem}.scope-manual button{flex:none}</style>
+#channel-screening h3{margin:1.1rem 0 .65rem}#channel-screening .channel-switch{display:flex;flex-wrap:wrap;gap:.3rem;margin-bottom:.85rem}.channel-switch button{font:inherit;border:1px solid currentColor;border-radius:.45rem;background:transparent;color:inherit;padding:.35rem .9rem;cursor:pointer}.channel-switch button[aria-pressed="true"]{background:var(--accent-strong);color:var(--on-accent);border-color:var(--accent-strong)}#channel-screening section[hidden],#channel-screening [data-custom][hidden]{display:none}#channel-screening [data-screening-channel]{padding:.75rem 0}#channel-screening .preference{margin-block:.5rem}.scope-manual{display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;margin-block:.8rem}.scope-manual input{flex:1 1 12rem;min-width:0;max-width:26rem}.scope-manual button{flex:none}</style>
 </head>
 <body>
 <div id="token-hint" class="token-hint" role="alert" hidden></div>
@@ -1722,20 +1726,19 @@ html[data-theme=dark] .journey-step[data-state=current]{background:var(--paper-s
         <section id="guide-chaoxing-panel" class="start-guide-panel" aria-label="学习通接入" hidden>
           <div class="cx-connect">
             <div class="cx-actions">
-              <button id="guide-chaoxing-auto" class="btn primary cx-primary" type="button" hidden>自动连接</button>
-              <a class="btn cx-link" href="https://i.chaoxing.com/" target="_blank" rel="noopener noreferrer">打开学习通 ↗</a>
+              <button id="guide-chaoxing-auto" class="btn primary cx-primary" type="button" hidden>连接学习通</button>
               <button id="guide-chaoxing-load" class="btn" type="button" hidden>刷新课程</button>
             </div>
             <p id="guide-chaoxing-note" class="cx-hint" role="status"></p>
             <details id="guide-chaoxing-import" class="cx-alt">
-              <summary>其他接入方式</summary>
+              <summary>高级接入</summary>
               <div class="cx-alt-body">
                 <label class="field"><span>粘贴登录凭证（Cookie 或 cURL）</span><textarea data-guide-setting="chaoxing_cookie" rows="3" autocomplete="off" spellcheck="false" disabled></textarea></label>
                 <button id="guide-chaoxing-import-apply" class="btn" type="button">验证并读取课程</button>
               </div>
             </details>
             <label id="guide-chaoxing-switch" class="start-guide-switch" hidden><input id="guide-chaoxing-enabled" type="checkbox" data-guide-setting="chaoxing_enabled" disabled> 接收已选课程的通知</label>
-            <button type="button" class="btn" data-select-list="#guide-chaoxing-list">全选</button><div id="guide-chaoxing-list" class="cx-courses" aria-label="学习通课程"></div>
+            <button id="guide-chaoxing-select-all" hidden type="button" class="btn" data-select-list="#guide-chaoxing-list">全选</button><div id="guide-chaoxing-list" class="cx-courses" aria-label="学习通课程"></div>
           </div>
         </section>
       </li>
@@ -1832,7 +1835,6 @@ html[data-theme=dark] .journey-step[data-state=current]{background:var(--paper-s
       <section id="tab-tasks" class="view-screen" role="tabpanel" aria-label="工单工作台" aria-labelledby="tab-tasks-button">
         <div id="workbench">
           <header class="wb-heading"><h1 class="whale-title"><span class="wb-heading-label">工单工作台</span><img src="/whale/done.png" width="68" height="68" alt=""></h1><div class="wb-actions">
-            <button id="wb-notifications" class="btn" type="button" aria-expanded="false" aria-controls="wb-notices" hidden>通知</button>
             <button id="wb-memory" class="btn" type="button" aria-haspopup="dialog" hidden>用户记忆</button>
             <button id="wb-archive" class="btn" type="button">终止与忽略</button>
             <button id="wb-new" class="btn primary" type="button">＋ 添加消息</button>
@@ -1972,16 +1974,6 @@ html[data-theme=dark] .journey-step[data-state=current]{background:var(--paper-s
       </section>
       <section id="tab-settings" class="view-screen" role="tabpanel" aria-label="服务设置" aria-labelledby="tab-settings-button" hidden>
         <header class="masthead"><h1 class="whale-title">设置<img src="/whale/settings.png" width="68" height="68" alt=""></h1></header>
-        <section id="quick-settings" class="quick-settings" aria-label="常用设置">
-          <h2 class="section-title">常用设置</h2>
-          <div class="quick-settings-grid">
-            <button type="button" class="quick-setting" data-quick-goto="llm"><strong>AI API Key 配置</strong></button>
-            <button type="button" class="quick-setting" data-quick-goto="groups"><strong>监听范围</strong></button>
-            <button type="button" class="quick-setting" data-quick-goto="rules"><strong>消息触发规则</strong></button>
-            <button type="button" class="quick-setting" data-quick-goto="push"><strong>手机通知设置</strong></button>
-            <button type="button" class="quick-setting" data-quick-goto="appearance"><strong>外观设置</strong></button>
-          </div>
-        </section>
         <aside class="settings-subnav" aria-label="设置分组">
           <div class="settings-search" role="search">
             <label class="sr-only" for="settings-search">搜索设置项</label>
@@ -2265,23 +2257,6 @@ function scrollTargetIntoView(target, behavior) {
   function setActive(button) {
     items.forEach(function (item) { item.classList.toggle('is-active', item === button); });
   }
-
-  // ---- 常用设置磁贴：点一下跳到对应面板并高亮导航项 ----
-  settings.addEventListener('click', function (event) {
-    var tile = event.target.closest('[data-quick-goto]');
-    if (!tile) return;
-    var anchor = tile.getAttribute('data-quick-goto');
-    var target = panelEl(anchor);
-    var button = buttonFor(anchor);
-    if (button) {
-      var navGroup = button.closest('details');
-      if (navGroup) navGroup.open = true;
-      setActive(button);
-    }
-    if (!target) return;
-    lockSpy(motionIsPaused() ? 400 : 1600);
-    scrollTargetIntoView(target, motionIsPaused() ? 'auto' : 'smooth');
-  });
 
   // ---- 跳转 ----
   // 点击后要「锁住」高亮，直到平滑滚动真的停下：设一个超时不够——
@@ -2593,17 +2568,12 @@ function initAccentPreference() {
   var buttons = Array.prototype.slice.call(box.querySelectorAll('.accent-swatch'));
   var apply = function (button, persist) {
     var accent = button.getAttribute('data-accent') || '';
-    var soft = button.getAttribute('data-accent-soft') || accent;
-    if (button === buttons[0]) {
-      document.documentElement.style.removeProperty('--teal');
-      document.documentElement.style.removeProperty('--teal-soft');
-    } else {
-      document.documentElement.style.setProperty('--teal', accent);
-      document.documentElement.style.setProperty('--teal-soft', soft);
-    }
+    var style = document.documentElement.style;
+    if (button === buttons[0]) style.removeProperty('--user-accent');
+    else style.setProperty('--user-accent', accent);
     buttons.forEach(function (item) { item.setAttribute('aria-checked', item === button ? 'true' : 'false'); });
     if (!persist) return;
-    try { localStorage.setItem('nh_accent', JSON.stringify({a: accent, s: soft})); } catch (error) {}
+    try { localStorage.setItem('nh_accent', JSON.stringify({a: accent})); } catch (error) {}
   };
   var initial = buttons[0];
   if (saved && saved.a) {

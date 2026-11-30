@@ -181,6 +181,8 @@ function initOnboarding() {
       node('guide-chaoxing-switch').hidden = !rows.length && !data.chaoxing_enabled;
       node('guide-chaoxing-load').textContent = '刷新课程';
       node('guide-chaoxing-load').hidden = false;
+      cookieButton.textContent = '重新连接';
+      node('guide-chaoxing-select-all').hidden = !rows.length;
       note('guide-chaoxing-status', '已连接');
       note('guide-chaoxing-note', rows.length ? '勾选要接收通知的课程。' : '');
     } else {
@@ -244,30 +246,23 @@ function initOnboarding() {
   function showChaoxingConnection(data) {
     const status = data.chaoxing_status || {};
     const hasCookie = !!(status.has_cookie || data.chaoxing_cookie?.has_cookie);
-    cookieButton.hidden = status.auto_cookie_supported !== true;
+    cookieButton.hidden = status.official_login_supported !== true;
     chaoxingLoad.hidden = !hasCookie;
-    if (node('guide-chaoxing-status').textContent === '已连接') return;
-    note('guide-chaoxing-note', status.expired ? '登录已过期：在浏览器重新登录学习通后点「自动连接」。'
+    const ready = hasCookie && status.validation === '有效' && !status.expired;
+    cookieButton.textContent = ready ? '重新连接' : '连接学习通';
+    note('guide-chaoxing-status', status.expired ? '登录已过期' : ready ? '已连接' : hasCookie ? '待验证' : '未连接');
+    note('guide-chaoxing-note', status.expired ? '登录已过期，请重新连接。'
       : hasCookie ? '' : chaoxingDetectionHint(status));
   }
 
-  cookieButton.onclick = () => runAction(cookieButton, 'guide-chaoxing-note', '正在读取浏览器登录态…', async () => {
+  cookieButton.onclick = () => runAction(cookieButton, 'guide-chaoxing-note', '请在学习通官方窗口中完成登录…', async () => {
     const settingsData = await loadSettings();
-    let result;
-    try {
-      result = await request('/api/chaoxing/auto_cookie', {}, 120000);
-    } catch (error) {
-      throw Error(chaoxingConnectError({category: error.category, error: error.message}));
-    }
+    const result = await request('/api/chaoxing/auto_cookie', {}, 240000);
     settingsData.chaoxing_cookie = {has_cookie: true};
+    settingsData.chaoxing_status = result.chaoxing_status;
     settingsData.chaoxing_enabled = true;
     if (!Object.hasOwn(changes.chaoxing, 'chaoxing_enabled')) node('guide-chaoxing-enabled').checked = true;
     await loadPicker('chaoxing', {courses: result.course_items || []});
-    const from = chaoxingBrowserLabel(result.source);
-    if (from) {
-      const hasRows = (result.course_items || []).length > 0;
-      note('guide-chaoxing-note', '已从本机 ' + from + ' 读取登录状态。' + (hasRows ? '勾选课程后保存。' : ''));
-    }
     chaoxingImport.open = false;
   });
   chaoxingLoad.onclick = () => runAction(chaoxingLoad, 'guide-chaoxing-note', '正在读取课程…', () => loadPicker('chaoxing'));

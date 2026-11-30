@@ -1,4 +1,4 @@
-#workbench { --wb-edge: var(--line, #dce3ee); --wb-blue: #2453c3; --wb-clue: var(--muted, #536177); max-width: 1260px; margin: 0 auto 42px; }
+#workbench { --wb-edge: var(--line, #dce3ee); --wb-blue: var(--accent-strong); --wb-clue: var(--muted, #536177); max-width: 1260px; margin: 0 auto 42px; }
 .wb-heading, .wb-title-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
 .wb-heading { margin: 24px 0 18px; flex-wrap: wrap; }
 .wb-heading h1 { margin: 0; font-size: clamp(26px, 3vw, 33px); line-height: 1.2; letter-spacing: -.045em; }
@@ -182,3 +182,23 @@ html[data-theme=dark] #workbench { --wb-blue: #a9c0ff; }
 .wb-node-heading a.wb-original-button:hover { background: #151c26; }
 
 .wb-row > strong { display:block; white-space:nowrap; text-overflow:ellipsis; }
+
+#workbench .wb-detail-head {
+  background: var(--layer-subtle);
+}
+#workbench .wb-queue { background: color-mix(in srgb, var(--accent) 3%, var(--paper)); }
+#workbench .wb-row[aria-current=true] {
+  background: color-mix(in srgb, var(--accent) 14%, var(--paper));
+  box-shadow: inset 3px 0 var(--accent);
+}
+#workbench .wb-stage-result { background: color-mix(in srgb, var(--accent) 3%, var(--paper)); }
+.wb-file-actions { display: inline-flex; flex-wrap: wrap; gap: .4rem; }
+.wb-file-preview { width: min(44rem, 90vw); max-height: 78vh; background: var(--paper); color: var(--ink); border: 1px solid var(--line); border-radius: 14px; padding: 1.3rem; }
+.wb-file-preview h3 { display: inline-block; margin: 0 1rem .8rem 0; overflow-wrap: anywhere; }
+.wb-file-preview pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.65; }
+.wb-file-preview::backdrop { background: rgb(18 29 48 / .42); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .wb-count-new { animation: wb-count-bump .45s ease-out; }
+  @keyframes wb-count-bump { 45% { transform: translateY(-3px); color: var(--accent-strong); } }
+}

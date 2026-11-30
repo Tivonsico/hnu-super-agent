@@ -164,15 +164,13 @@ class PageStructureTest(unittest.TestCase):
     def test_settings_page_places_masthead_and_panels_in_the_right_columns(self) -> None:
         # 设置页是两列 grid：抬头通栏、子导航占左列、其余面板全在右列。
         # 靠 auto-placement 猜会错位——实测过抬头挤进 212px 窄栏、12 个面板被压成 212px 宽。
-        css = PAGE_HTML.rsplit("<style>", 1)[1].split("</style>", 1)[0]
+        css = "\n".join(re.findall(r"<style>(.*?)</style>", PAGE_HTML, re.S))
         self.assertIn("grid-template-columns:212px minmax(0,1fr)", css)
         self.assertIn("#tab-settings>.masthead{grid-column:1/-1;grid-row:1;", css)
         # 子导航必须用显式 span 而不是 `2/-1`：隐式网格里 -1 解析成第一条线，
         # 结果它落到第 1 行，和通栏抬头压在一起（实测 y 完全相同）。
         # 面板各自成行后行数超过 10，span 40 兜住（span 999 会生成几百条空行）。
-        # 常用设置插在抬头与两列主体之间：抬头 1 → 常用 2 → 子导航从第 3 行跨到末尾。
-        # 常用设置只占右列第一行，左栏与它同排起算（通栏会把左栏压到下面，视觉上「偏低」）。
-        self.assertIn("#tab-settings>.quick-settings{grid-column:2;grid-row:2;margin:0 0 var(--space-4)}", css)
+        self.assertNotIn('id="quick-settings"', PAGE_HTML)
         self.assertIn("#tab-settings>.settings-subnav{grid-column:1;align-self:start}", css)
         self.assertIn("#tab-settings>.settings-subnav{grid-row:2/span 40}", css)
         # 两栏从同一 grid 行起算（row 2），首元素天然同顶；不许再额外加 padding-top
@@ -215,11 +213,8 @@ class PageStructureTest(unittest.TestCase):
         self.assertLess(stack, announce_pane, "#notice-stack 不许跑到公告页签里")
 
     def test_settings_subnav_aligns_with_the_first_panel(self) -> None:
-        css = PAGE_HTML.rsplit("<style>", 1)[1].split("</style>", 1)[0]
-        # 左栏（sticky top）与右列首块的落点必须是同一条线：常用设置区通栏，
-        # 子导航从它下面开始，与右列第一个面板同一行。
-        # 常用设置只占右列第一行，左栏与它同排起算（通栏会把左栏压到下面，视觉上「偏低」）。
-        self.assertIn("#tab-settings>.quick-settings{grid-column:2;grid-row:2;margin:0 0 var(--space-4)}", css)
+        css = "\n".join(re.findall(r"<style>(.*?)</style>", PAGE_HTML, re.S))
+        self.assertNotIn('id="quick-settings"', PAGE_HTML)
         self.assertIn("#tab-settings>.settings-subnav{grid-column:1;align-self:start}", css)
         self.assertIn("#tab-settings>.settings-subnav{grid-row:2/span 40}", css)
         # 两栏从同一 grid 行起算（row 2），首元素天然同顶；不许再额外加 padding-top
@@ -780,12 +775,12 @@ class DashboardThemeTest(unittest.TestCase):
         self.assertIn(".journey-next{margin:0;color:var(--dim);font-size:var(--fs-3)}", css)
 
     def test_dark_native_checkboxes_and_radios_follow_theme(self) -> None:
-        css = self._current_stylesheet()
+        css = "\n".join(re.findall(r"<style>(.*?)</style>", PAGE_HTML, re.S))
         # 原生控件跟着 color-scheme 走：亮色写在 :root，暗色写在 html[data-theme=dark]，不再逐控件打补丁。
         self.assertIn("color-scheme:light", self._rule(css, ":root{"))
         self.assertIn("color-scheme:dark", self._rule(css, "html[data-theme=dark]{"))
         # radio 保持原生（accent-color）；checkbox 全部换成胶囊开关（纯 CSS，DOM/JS 不变）。
-        self.assertIn("input[type=radio]{width:16px;height:16px;accent-color:var(--teal)}", css)
+        self.assertIn("input[type=radio]{width:16px;height:16px;accent-color:var(--selection-edge)}", css)
         switch_rule = _css_rule(css, "input[type=checkbox]{")
         self.assertIn("appearance:none", switch_rule)
         # 尺寸钉死（.field>input 的 min-width:180px 曾把 5 个开关拉成 180×28）
@@ -800,11 +795,10 @@ class DashboardThemeTest(unittest.TestCase):
         self.assertIn("background-image:radial-gradient(circle at center,var(--switch-knob-on) 0 8px,transparent 8.5px)", checked_rule)
         # 表单行里的开关不参与输入框定宽
         self.assertIn(".field>input[type=checkbox]{width:42px;min-width:42px;max-width:42px;flex:none;margin-left:auto}", css)
-        # 配色走变量：深浅两套只换四个值，不重写 background-*（重写会被简写规则重置）。
-        self.assertIn("--switch-track-off:#E3D9C2", css)
-        self.assertIn("--switch-knob-off:#FFFFFF", css)
-        self.assertIn("--switch-track-off:#3E3E31", css)
-        self.assertIn("--switch-knob-on:#1F1F18", css)
+        self.assertIn("--switch-track-off:#fff;", css)
+        self.assertIn("--switch-knob-on:#fff;", css)
+        self.assertIn("--switch-track-on:var(--accent-strong)", css)
+        self.assertIn("--selection-edge:var(--accent-strong)", css)
         # 根因守门：深色通用 input 简写必须排除 checkbox，否则 background 简写会把
         # background-position 重置成 0% 0%，未选中态的圆钮被甩到左上角。
         self.assertIn("html[data-theme=dark] input:not([type=checkbox]),html[data-theme=dark] select,html[data-theme=dark] textarea{background:var(--paper-alt);border-color:var(--line)}", css)
@@ -814,22 +808,22 @@ class DashboardThemeTest(unittest.TestCase):
         self.assertNotIn("html[data-theme=light]", css)
 
     def test_dark_tokens_reach_contrast_thresholds(self) -> None:
-        css = self._current_stylesheet()
+        css = "\n".join(re.findall(r"<style>(.*?)</style>", PAGE_HTML, re.S))
         dark = self._rule(css, "html[data-theme=dark]{")
         for token in (
-            "--page:#23231B",
-            "--paper:#23231B",
-            "--paper-raise:#2B2B21",
-            "--paper-alt:#242419",
-            "--ink:#EDE6D2",
-            "--muted:#C3BCA4",
-            "--line:rgba(237,230,210,.14)",
-            "--line-strong:rgba(237,230,210,.28)",
+            "--page:#111318",
+            "--paper:#111318",
+            "--paper-raise:#191D25",
+            "--paper-alt:#202632",
+            "--ink:#F0F3F9",
+            "--muted:#BBC4D3",
+            "--line:rgba(240,243,249,.14)",
+            "--line-strong:rgba(240,243,249,.28)",
             # 强调色两级 + 状态三色：取值与原型 --accent / --accent-strong / --state-* 一致
-            "--accent:#97A878",
-            "--accent-strong:#A9BA8A",
-            "--teal:#A9BA8A",
-            "--teal-soft:rgba(151,168,120,.16)",
+            "--accent:var(--user-accent,#8CACFF)",
+            "--accent-strong:var(--user-accent,#9BB8FF)",
+            "--teal:var(--accent-strong)",
+            "--teal-soft:color-mix(in srgb,var(--teal) 14%,var(--paper-raise))",
             "--red:#C97A62",
             "--red-soft:#3A2620",
             "--amber:#C9A55C",
@@ -847,13 +841,10 @@ class DashboardThemeTest(unittest.TestCase):
             return float(match.group(1))
 
         self.assertLess(line_alpha("--line"), line_alpha("--line-strong"))
-        # 实算背书：正文 / 次要文字 ≥4.5:1（含柔光抬亮后的最坏底色；
-        # --teal-soft 叠在 #23231B 上合成为 #38382A，按这个合成值算）。
-        for surface in ("#23231B", "#2B2B21", "#242419"):
-            self.assertGreaterEqual(self._contrast("#C3BCA4", surface), 4.5, surface)
-            self.assertGreaterEqual(self._contrast("#EDE6D2", surface), 4.5, surface)
-        for chip in ("#38382A", "#3A2620", "#3A3320"):
-            self.assertGreaterEqual(self._contrast("#C3BCA4", chip), 4.5, chip)
+        # 14% 默认强调色混入抬高的卡片底色后，检查选中项的文字对比度。
+        for surface in ("#111318", "#191D25", "#202632", "#2B3344", "#3A2620", "#3A3320"):
+            for foreground in ("#BBC4D3", "#F0F3F9"):
+                self.assertGreaterEqual(self._contrast(foreground, surface), 4.5, surface)
 
     def test_dark_glow_alpha_stays_below_the_ceiling(self) -> None:
         css = self._current_stylesheet()
@@ -1352,11 +1343,11 @@ class DashboardThemeTest(unittest.TestCase):
         subscriptions = PAGE_SOURCE.index('id="cx-subscriptions"', manual)
         self.assertLess(start, manual)
         self.assertLess(manual, subscriptions)
-        self.assertIn("auto.hidden = connection.auto_cookie_supported !== true", PAGE_SOURCE)
+        self.assertIn("auto.hidden = connection.official_login_supported !== true", PAGE_SOURCE)
         self.assertIn("subscriptions.hidden = !hasCookie", PAGE_SOURCE)
         self.assertNotIn("cx-step-login-state", PAGE_SOURCE)
         self.assertNotIn("cx-auto-attempts", PAGE_SOURCE)
-        self.assertIn('href="https://i.chaoxing.com/"', PAGE_SOURCE)
+        self.assertNotIn('class="btn cx-link"', PAGE_SOURCE)
         self.assertIn("chaoxing_group_whitelist: selected", PAGE_SCRIPT)
         self.assertIn("selected = selected.filter((id) => id !== check.value)", PAGE_SCRIPT)
 
@@ -3692,92 +3683,29 @@ class TaskApiTest(unittest.TestCase):
         self.assertNotIn("new-fixture", json.dumps(result))
         self.assertEqual(self._get("/api/chaoxing/cookie/status", "secret")["result"], "有效")
 
-    def test_chaoxing_auto_cookie_reports_unsupported_platform(self) -> None:
-        """Linux 等不支持的平台：状态里明说不能自动读，接口把原因原样透给前端。"""
-        with mock.patch("noticehub.web.webapp.browser_cookie.browser_cookie_supported", return_value=False), \
-                mock.patch("noticehub.web.webapp.browser_cookie.platform_kind", return_value="linux"):
-            status = self._get("/api/chaoxing/status", "secret")
-        self.assertFalse(status["auto_cookie_supported"])
-        self.assertEqual(status["auto_cookie_reason"], "unsupported_platform")
-        with mock.patch("noticehub.web.webapp.browser_cookie.read_chaoxing_cookie", return_value={
-            "ok": False, "cookie": "", "source": "", "category": "unsupported_platform",
-            "error": "这台电脑（linux）暂时不能自动读取浏览器登录凭证。",
-            "detail": "", "next_step": "请用「粘贴登录凭证」手动接入，或在 Windows / macOS 上重试。",
-            "attempts": [],
-        }):
-            result = self._post("/api/chaoxing/auto_cookie", {})
-        self.assertEqual(result["category"], "unsupported_platform")
-        self.assertNotIn("安装", result["next_step"])
+    def test_chaoxing_official_login_status_reports_capability(self) -> None:
+        for supported in (True, False):
+            with mock.patch("noticehub.web.webapp.chaoxing_login.supported", return_value=supported):
+                status = self._get("/api/chaoxing/status", "secret")
+                self.assertEqual(status["official_login_supported"], supported)
+                self.assertEqual(status["validation"], "未配置")
 
-    def test_chaoxing_auto_cookie_supported_on_macos(self) -> None:
-        """macOS 与 Windows 一样支持自动读取：状态必须报可用，并把平台告诉前端。"""
-        with mock.patch("noticehub.web.webapp.browser_cookie.browser_cookie_supported", return_value=True), \
-                mock.patch("noticehub.web.webapp.browser_cookie.platform_kind", return_value="macos"):
-            status = self._get("/api/chaoxing/status", "secret")
-        self.assertTrue(status["auto_cookie_supported"])
-        self.assertEqual(status["auto_cookie_reason"], "")
-        self.assertEqual(status["auto_cookie_platform"], "macos")
-
-    def test_chaoxing_auto_cookie_passes_keychain_denial_through(self) -> None:
-        """钥匙串授权被拒不能被归成笼统失败：前端要照着 category 提示点「允许」。"""
-        with mock.patch("noticehub.web.webapp.browser_cookie.read_chaoxing_cookie", return_value={
-            "ok": False, "cookie": "", "source": "chrome", "category": "keychain_denied",
-            "error": "读取钥匙串里的 Chrome 密钥被拒绝", "detail": "授权未通过",
-            "next_step": "输入开机密码并点「允许」后重试。", "attempts": [],
-        }):
-            result = self._post("/api/chaoxing/auto_cookie", {})
-        self.assertFalse(result["ok"])
-        self.assertEqual(result["category"], "keychain_denied")
-        self.assertEqual(result["source"], "chrome")
-
-    def test_chaoxing_auto_cookie_success_enables_and_saves_cookie(self) -> None:
-        read_result = {"ok": True, "cookie": "sid=test", "source": "edge",
-                       "attempts": [{"ok": True, "source": "edge", "cookie": "sid=test"}]}
-        self.settings.chaoxing_status = {"expired": True, "last_error": "expired"}
-        with mock.patch(
-            "noticehub.web.webapp.browser_cookie.read_chaoxing_cookie",
-            return_value=read_result,
-        ), mock.patch("noticehub.web.webapp.ChaoxingClient.my_courses", return_value=[]):
+    def test_chaoxing_official_login_cancel_then_retry(self) -> None:
+        with mock.patch("noticehub.web.webapp.chaoxing_login.connect",
+                        side_effect=[ValueError("已关闭登录窗口，可重新连接。"), "sid=test"]), \
+                mock.patch("noticehub.web.webapp.ChaoxingClient.validate_login"), \
+                mock.patch("noticehub.web.webapp.ChaoxingClient.my_courses",
+                           return_value=[{"course_id": "c1", "course_name": "课程"}]):
+            cancelled = self._post("/api/chaoxing/auto_cookie", {})
+            self.assertFalse(cancelled["ok"])
+            self.assertIn("重新连接", cancelled["error"])
+            self.assertFalse((self.settings.data_dir / "chaoxing.cookie").exists())
             result = self._post("/api/chaoxing/auto_cookie", {})
         self.assertTrue(result["ok"])
+        self.assertEqual(result["course_items"][0]["course_id"], "c1")
         self.assertTrue(self.settings.chaoxing_enabled)
-        self.assertEqual((self.settings.data_dir / "chaoxing.cookie").read_text(encoding="utf-8"), "sid=test")
-        self.assertFalse(self._get("/api/chaoxing/status", "secret")["expired"])
-        self.assertEqual(result["attempts"], [{"ok": True, "source": "edge", "cookie": ""}])
         self.assertNotIn("sid=test", json.dumps(result))
-
-    def test_chaoxing_auto_cookie_failure_preserves_actionable_diagnostics(self) -> None:
-        attempts = [
-            {
-                "ok": False,
-                "cookie": "",
-                "source": "edge",
-                "category": "browser_locked",
-                "error": "Edge Cookie 库被占用",
-                "detail": "配置: Default",
-                "next_step": "请完全退出 Edge（含托盘图标和后台进程），再回来点重试。",
-            },
-            {
-                "ok": False,
-                "cookie": "",
-                "source": "chrome",
-                "category": "no_chaoxing_cookie",
-                "error": "Chrome 中没有学习通登录态",
-                "detail": "配置: Default",
-                "next_step": "请先登录 chaoxing.com。",
-            },
-        ]
-        read_result = {**attempts[0], "attempts": attempts}
-        with mock.patch(
-            "noticehub.web.webapp.browser_cookie.read_chaoxing_cookie",
-            return_value=read_result,
-        ) as read_cookie:
-            result = self._post("/api/chaoxing/auto_cookie", {})
-        read_cookie.assert_called_once_with()
-        self.assertFalse(result["ok"])
-        self.assertEqual(result["category"], "browser_locked")
-        self.assertEqual(result["next_step"], attempts[0]["next_step"])
-        self.assertEqual(result["attempts"], attempts)
+        self.assertEqual(self._get("/api/chaoxing/cookie/status", "secret")["result"], "有效")
 
     def test_chaoxing_auto_cookie_requires_token(self) -> None:
         status, _, _ = self._raw_request(

@@ -1109,7 +1109,7 @@ class LauncherWatchdogTests(unittest.TestCase):
     def test_menu_contains_chaoxing_cookie_action_and_disables_while_busy(self):
         host = self.make_host(FakeProcess([None]))
         menu = host.build_menu(FakePystray)
-        item = next(item for item in menu.items if item.text == "读取学习通 Cookie")
+        item = next(item for item in menu.items if item.text == "连接学习通")
         self.assertTrue(item.enabled(item))
         host._cookie_read_busy = True
         self.assertFalse(item.enabled(item))
@@ -1130,7 +1130,7 @@ class LauncherWatchdogTests(unittest.TestCase):
         self.assertEqual(request.full_url, "http://127.0.0.1:18766/api/chaoxing/auto_cookie")
         self.assertEqual(request.get_header("X-token"), "secret-token")
         self.assertEqual(request.data, b"{}")
-        self.assertEqual(notifications, ["已读取学习通 Cookie，并自动启用学习通"])
+        self.assertEqual(notifications, ["学习通已连接，课程可供选择"])
         self.assertFalse(host._cookie_read_busy)
 
     def test_menu_contains_clipboard_cookie_action_and_imports_text(self):
