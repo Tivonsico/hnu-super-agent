@@ -59,12 +59,13 @@ async function ignore() {
     packages: { "pkg-1": ["m-1"] },
     records: { "m-1": textRecord("m-1", "哈哈哈今天天气真好，晚上一起吃饭吗") },
   })
-  const { o, dispose } = await makeOrchestrator(store)
+  const { o, files, dispose } = await makeOrchestrator(store)
   try {
     await o.notify({ id: "pkg-1" })
     await o.waitForPackageWork()
     const tickets = await o.listTickets()
-    check("未建工单", tickets.length === 0, `共 ${tickets.length} 张`)
+    const completed = await files.getRecord("package-done", "pkg-1")
+    check("明确忽略并结束接管", Boolean(completed) && tickets.length === 0, `共 ${tickets.length} 张工单`)
   } finally { await dispose() }
 }
 

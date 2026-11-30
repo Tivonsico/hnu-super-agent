@@ -41,7 +41,7 @@ function bindNotices(ticket: Ticket, items: NoticeItem[]): NoticeItem[] {
 }
 
 // 按 origin 投递处理回执。执行宿主为自己的 router/worker 注册，外部来源各自注册。
-export type ReceiptReceiver = (outcome: NotificationOutcome) => Promise<OriginReceiptAck>
+export type ReceiptReceiver = (outcome: NotificationOutcome, receivedAt: string) => Promise<OriginReceiptAck>
 // 能在业务记录中原子保存答复的来源，用同一条记录完成判重和回执。
 type Receiver = ReceiptReceiver | {
   saveAnswer: (outcome: NotificationOutcome, receivedAt: string) => Promise<OriginReceiptAck>
@@ -179,7 +179,7 @@ export class Notifications {
       if (saved.state === "conflict") return { code: "CONFLICT" }
       if (!(await this.files.getRecord("notice-delivered", id))) {
         if (!receiver) throw new Error("notification receiver unavailable")
-        await receiver(outcome)
+        await receiver(outcome, receivedAt)
         await this.files.putRecord("notice-delivered", id, { delivered: true })
       }
     }

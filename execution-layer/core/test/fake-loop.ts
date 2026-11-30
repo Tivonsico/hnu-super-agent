@@ -31,9 +31,10 @@ export class FakeLoop implements AgentLoop {
       async send(requestId, text, mode) { loop.deliveries.push({ sessionId: spec.sessionId, requestId, text, mode }); pending = { requestId, text } },
       cancel() { loop.cancelled.push(spec.sessionId) },
       async idle(): Promise<RunEnd> {
-        const turns = loop.script[spec.sessionId] ?? loop.script[spec.role] ?? []
-        const n = loop.seen[spec.sessionId] ?? 0
-        loop.seen[spec.sessionId] = n + 1
+        const scriptKey = spec.role === "note" ? "note" : spec.sessionId
+        const turns = loop.script[scriptKey] ?? loop.script[spec.role] ?? []
+        const n = loop.seen[scriptKey] ?? 0
+        loop.seen[scriptKey] = n + 1
         const turn = turns[n]
         const binding = pending ? JSON.parse(pending.text) : undefined
         const out = turn ? await turn({ binding, tool, spec }) : undefined

@@ -13,7 +13,11 @@ import type { MessageStore, Tool } from "../src/ports.ts"
 
 const store: MessageStore = {
   readPackage: async () => ({ code: "OK", records: [], missing_refs: [] }),
-  readRawInBatch: async () => ({ code: "OK", records: [], missing_refs: [] }),
+  readRawInBatch: async ids => ({ code: "OK", missing_refs: [], records: ids.map(id => ({
+    ref: { id }, type: "file", download_state: "NOT_DOWNLOADED", source: "qq",
+    account_id: "a", conversation_id: "g", message_id: id, sender_id: "s",
+    sent_at: "2026-11-17T20:30:00+08:00", reply_to_message_id: null, content: "附件.csv",
+  })) }),
   download: async id => `/dl/${id}`,
 }
 const setup = async (context?: TestContext) => {
@@ -34,7 +38,7 @@ const byName = (tools: Tool[], name: string): Tool => tools.find(t => t.name ===
 const make = (s: S) => s.tickets.create({ package_id: "pkg-017", ticket_id: "B", title: "标题", description: "简述。", requirement: "要求。" }, "r-017")
 
 test("Router 工具集与 06 contract.agentTools 一致（HNU 自有工具）", async () => {
-  assert.deepEqual(router(await setup()).map(t => t.name), ["readPackage", "readRawInBatch", "readCandidateTickets", "createTicket", "recordNotification"])
+  assert.deepEqual(router(await setup()).map(t => t.name), ["readPackage", "readRawInBatch", "readCandidateTickets", "createTicket", "attachToTicket", "ignorePackage", "recordNotification"])
 })
 
 test("Router 可从相近候选回查上一条消息包并核对发送人、时间与原文", async t => {
@@ -45,16 +49,16 @@ test("Router 可从相近候选回查上一条消息包并核对发送人、时�
 })
 
 test("Worker 工具集与 06 contract.agentTools 一致（HNU 自有工具）", async () => {
-  assert.deepEqual(worker(await setup()).map(t => t.name), ["readPackage", "readRawInBatch", "readNoteWithEvidence", "askDownloadFile", "appendTicketNote", "mergeTickets", "recordNotification"])
+  assert.deepEqual(worker(await setup()).map(t => t.name), ["readPackage", "readRawInBatch", "readNoteWithEvidence", "askDownloadFile", "appendTicketNote", "publishResult", "mergeTickets", "recordNotification"])
 })
 
 test("createTicket：先查候选再建单，带 Router Session 引用；未查候选或号不符回 INVALID_INPUT", async () => {
   const s = await setup()
   const tools = router(s)
   const args = { package_id: "pkg-017", ticket_id: "B", title: "标题", description: "简述。", requirement: "要求。" }
-  assert.deepEqual(await byName(tools, "createTicket").execute(args), { code: "INVALID_INPUT" })
+  assert.deepEqual(await byName(tools, "createTicket").execute(args), { code: "INVALID_INPUT", detail: "先调用 readCandidateTickets，再用本轮绑定新建工单。" })
   await byName(tools, "readCandidateTickets").execute({})
-  assert.deepEqual(await byName(tools, "createTicket").execute({ ...args, ticket_id: "X" }), { code: "INVALID_INPUT" })
+  assert.deepEqual(await byName(tools, "createTicket").execute({ ...args, ticket_id: "X" }), { code: "INVALID_INPUT", detail: "package_id 和 ticket_id 须原样使用本轮的 package_id 和 new_ticket_id。" })
   assert.deepEqual(await byName(tools, "createTicket").execute(args), { code: "OK", ticket_id: "B" })
   assert.ok((await s.tickets.ticket("B"))!.nodes[0].refs.some(r => r.kind === "session" && r.id === "r-017"))
 })
@@ -79,23 +83,70 @@ test("appendTicketNote：成果须在 workspace/artifacts", async t => {
   await mkdir(join(s.workspace, "artifacts"), { recursive: true })
   await writeFile(join(s.workspace, "artifacts", "v1.svg"), "<svg/>")
   assert.deepEqual(await append.execute(result), { code: "OK" })
+  const tools = worker(s)
+  const deliver = byName(tools, "publishResult")
+  const resultArgs = { node_id: "B/4", content: "可查看 v1.svg", receipt: "在工单中查看新版图片。", artifacts: ["v1.svg"] }
+  assert.deepEqual(await deliver.execute(resultArgs), { code: "OK", node_id: "B/4", delivery: "在工单中查看新版图片。" })
+  assert.deepEqual(await deliver.execute(resultArgs), { code: "REPLAYED", node_id: "B/4", delivery: "在工单中查看新版图片。" })
+  assert.deepEqual(await byName(tools, "recordNotification").execute({
+    notification_id: "duplicate", code: "RESULT_READY", content: "额外通知", node_id: "B/4",
+  }), { code: "REPLAYED" })
+  assert.equal((await s.tickets.ticket("B"))?.nodes.at(-1)?.text, "可查看 v1.svg")
+  assert.deepEqual((await s.notices.list("pending")).map(n => n.content), ["在工单中查看新版图片。"])
+  assert.deepEqual(await deliver.execute({ node_id: "B/5", content: "报名人数为 3 人。", receipt: "3 人" }), { code: "OK", node_id: "B/5", delivery: "3 人" })
+  assert.deepEqual((await s.notices.list("pending")).map(n => n.content), ["3 人"])
+  assert.deepEqual(await deliver.execute({ node_id: "B/6", value: 0, receipt: "旧回执" }),
+    { code: "OK", node_id: "B/6", delivery: "0" })
+  assert.deepEqual((await s.notices.list("pending")).map(n => n.content), ["0"])
+  await append.execute({ ticket_id: "B", node: { node_id: "B/need", kind: "blocked", text: "缺少原始数据", refs: [] } })
+  assert.equal((await deliver.execute({ node_id: "B/7", content: "待填" }) as { code: string }).code, "CONFLICT")
+  await append.execute({ ticket_id: "B", node: { node_id: "B/unblocked", kind: "unblocked",
+    text: "已取得数据", refs: [{ kind: "node", id: "B/need" }] } })
+  assert.equal((await deliver.execute({ node_id: "B/7", value: 2 }) as { code: string }).code, "OK")
+  assert.deepEqual(await deliver.execute({ node_id: "B/8", content: "这一段是工单里可直接取用的稿件。" }),
+    { code: "OK", node_id: "B/8", delivery: "在工单中查看《标题》。" })
+  assert.deepEqual((await s.notices.list("pending")).map(n => n.content), ["在工单中查看《标题》。"])
+})
+
+test("Worker 重放补充时沿用宿主输入，保留待确认成果", async t => {
+  const s = await setup(t)
+  await make(s)
+  const refs = [{ kind: "operation", id: "supplement-1" }] as const
+  await s.files.append("B", { kind: "input", node_id: "B/operation-supplement-1", refs: [...refs],
+    text: "用户给出的补充", created_at: "2026-11-17T20:31:00+08:00" })
+  const tools = worker(s)
+  await byName(tools, "publishResult").execute({ node_id: "B/result", content: "新版成果" })
+  const append = byName(tools, "appendTicketNote")
+  for (const node_id of ["B/operation-supplement-1", "B/input2"]) {
+    assert.deepEqual(await append.execute({ ticket_id: "B", node: {
+      node_id, kind: "input", text: "补充摘要", refs,
+    } }), { code: "REPLAYED" })
+  }
+  const ticket = await s.tickets.ticket("B")
+  assert.equal(ticket?.review.result_node_id, "B/result")
+  assert.equal(ticket?.nodes.filter(n => n.kind === "input").length, 1)
 })
 
 const note = {
   note_id: "n-017", ticket_id: "B", session_id: "worker-B", created_at: "2026-11-17T20:34:01+08:00",
   content: "要求来自工单首节点。", evidence_refs: [{ kind: "node", id: "B/1" }, { kind: "package", id: "pkg-017" }],
 }
-const noteRequest = { ticket_id: "B", node: { node_id: "B/4", kind: "note", text: "已保存。", refs: [{ kind: "note", id: note.note_id }] } }
+const noteRequest = { ticket_id: "B", node: { node_id: "B/4", kind: "note", text: "已保存。", refs: [{ kind: "note", id: note.note_id }] } } as const
 
-test("appendTicketNote：按工单引用读正式 Note，重投保留唯一节点和首次时间", async t => {
+test("存储：按工单引用读正式 Note，重投保留唯一节点和首次时间", async t => {
   const s = await setup(t)
   await make(s)
-  const append = byName(worker(s), "appendTicketNote")
+  const publish = () => s.files.appendTicketNode({ ...noteRequest, workspace: s.workspace,
+    node: { ...noteRequest.node, refs: [...noteRequest.node.refs], created_at: note.created_at } })
   const draft = join(s.workspace, "notes", note.note_id + ".json")
-  assert.equal((await append.execute(noteRequest) as { code: string }).code, "REF_NOT_FOUND")
+  assert.equal((await publish() as { code: string }).code, "REF_NOT_FOUND")
   await mkdir(join(s.workspace, "notes"), { recursive: true })
   await writeFile(draft, JSON.stringify(note))
-  assert.deepEqual(await append.execute(noteRequest), { code: "OK" })
+  const result = { ticket_id: "B", node: { node_id: "B/5", kind: "result", text: "见笔记。", refs: [...noteRequest.node.refs] } }
+  const append = byName(worker(s, s.workspace), "appendTicketNote")
+  assert.equal((await append.execute(result) as { code: string }).code, "REF_NOT_FOUND")
+  assert.deepEqual(await publish(), { code: "OK" })
+  assert.deepEqual(await append.execute(result), { code: "OK" })
 
   const ticket = await s.tickets.ticket("B")
   const saved = ticket?.nodes.find(n => n.kind === "note" && n.node_id === noteRequest.node.node_id)
@@ -106,11 +157,11 @@ test("appendTicketNote：按工单引用读正式 Note，重投保留唯一节�
   assert.deepEqual(JSON.parse(await readFile(published, "utf8")), note)
   assert.deepEqual(await s.files.readCommittedNote({ note_id: ref.id }), { code: "OK", note })
 
-  assert.deepEqual(await append.execute(noteRequest), { code: "REPLAYED" })
+  assert.deepEqual(await publish(), { code: "REPLAYED" })
   await writeFile(draft, JSON.stringify({ ...note, content: "已改写。" }))
-  assert.equal((await append.execute(noteRequest) as { code: string }).code, "CONFLICT")
+  assert.equal((await publish() as { code: string }).code, "CONFLICT")
   await rm(draft)
-  assert.deepEqual(await append.execute(noteRequest), { code: "REPLAYED" })
+  assert.deepEqual(await publish(), { code: "REPLAYED" })
 
   const reopened = new Files(s.files.superdot)
   assert.deepEqual(await reopened.readCommittedNote({ note_id: ref.id }), { code: "OK", note })
@@ -118,17 +169,18 @@ test("appendTicketNote：按工单引用读正式 Note，重投保留唯一节�
   assert.deepEqual(lines.filter(row => row.node_id === saved.node_id), [saved])
 })
 
-test("appendTicketNote：发布文件后中断，补交节点前读不到正式 Note", async t => {
+test("存储：发布文件后中断，补交节点前读不到正式 Note", async t => {
   const s = await setup(t)
   await make(s)
-  const append = byName(worker(s), "appendTicketNote")
+  const publish = () => s.files.appendTicketNode({ ...noteRequest, workspace: s.workspace,
+    node: { ...noteRequest.node, refs: [...noteRequest.node.refs], created_at: note.created_at } })
   const draft = join(s.workspace, "notes", note.note_id + ".json")
   await mkdir(join(s.workspace, "notes"), { recursive: true })
   await writeFile(draft, JSON.stringify(note))
   await mkdir(join(s.files.superdot, "memory", "notes"), { recursive: true })
   await copyFile(draft, s.files.notePath(note.note_id))
   assert.deepEqual(await s.files.readCommittedNote({ note_id: note.note_id }), { code: "REF_NOT_FOUND" })
-  assert.deepEqual(await append.execute(noteRequest), { code: "OK" })
+  assert.deepEqual(await publish(), { code: "OK" })
   assert.deepEqual(await s.files.readCommittedNote({ note_id: note.note_id }), { code: "OK", note })
 })
 

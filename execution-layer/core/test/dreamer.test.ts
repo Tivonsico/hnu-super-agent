@@ -1,3 +1,4 @@
+import { loadTurnGuidance } from "../src/prompts.ts"
 import { test, type TestContext } from "node:test"
 import assert from "node:assert/strict"
 import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises"
@@ -79,8 +80,8 @@ test("Dreamer 审阅固定清单的原话，将长期课堂汇报偏好提交到
   const { host, loop, notes } = await setup(t, async ({ binding, tool, spec }) => {
     assert.deepEqual(binding, { ...batch, note_ids: ["n1", "n2"], entries: [], top_level_bytes: 13 })
     assert.match(spec.prompt, /本人原话/)
-    assert.match(spec.prompt, /这次限三行/)
-    assert.match(spec.prompt, /旧版本原话放入 `history`/)
+    assert.match(spec.prompt, /工单确认只接受本次结果/)
+    assert.match(await loadTurnGuidance("dreamer-review"), /旧版本原话放入 `history`/)
     assert.deepEqual(await tool("readReviewNote", { note_id: "outside" }), { code: "REF_NOT_FOUND" })
     assert.deepEqual(await tool("readReviewNote", { note_id: "n1" }),
       { code: "OK", note: notes[0], records: [temporary], operations: [], missing_refs: [] })
@@ -116,8 +117,8 @@ test("Dreamer 将同批明确限定场景的原话整理为独立例外", async 
     { ...rule, ...confirmedEdit(closing), text: "末页用待确认事项" },
   ]
   const { host, loop, notes } = await setup(t, async ({ spec, tool }) => {
-    assert.match(spec.prompt, /一般规则可以在同一批创建/)
-    assert.match(spec.prompt, /同一场景的后续要求沿用例外的原 `entry_id`/)
+    assert.match(await loadTurnGuidance("dreamer-review"), /一般规则可以在同一批创建/)
+    assert.match(await loadTurnGuidance("dreamer-review"), /例外原范围的更新沿用原 ID/)
     assert.deepEqual(await tool("readReviewNote", { note_id: "n1" }), {
       code: "OK", note: notes[0], records: [closing, defense], operations: [], missing_refs: [],
     })
@@ -199,7 +200,7 @@ test("旧原话出现在另一份 Note 时，只整理其中独立于已删除�
   const turn: Turn = async ({ binding, tool, spec }) => {
     assert.deepEqual(binding.entries, [{ scope: "global", entry_id: published.entry_id, text: published.text,
       active: false, corrected_by_user: true, source_refs: [{ kind: "message", id: old.ref.id }] }])
-    assert.match(spec.prompt, /已删除的全局偏好.*换措辞.*新 ID/)
+    assert.match(await loadTurnGuidance("dreamer-review"), /已删除的全局偏好.*换措辞.*换新 ID/)
     await tool("readReviewNote", { note_id: "n1" })
     await tool("readReviewNote", { note_id: "n2" })
     return { text: JSON.stringify({ edits }) }
@@ -377,5 +378,6 @@ test("DSH Dreamer 仅向模型提供当前批次的读笔记工具", async t => 
   assert.equal(model.requests.length, 2)
   assert.deepEqual(model.requests[0].tools?.map(tool => tool.name), ["readReviewNote"])
   assert.match(JSON.stringify(model.requests[0].messages), /审阅本人原话/)
+  assert.match(JSON.stringify(model.requests[0].messages), /旧版本原话放入/)
   assert.match(JSON.stringify(model.requests[1].messages), /今后课堂汇报用短句/)
 })

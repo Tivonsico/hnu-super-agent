@@ -20,9 +20,13 @@ export function installNativeInput(ctx: Context, files: Files) {
       if (part.type === "image") parts.push("附图")
     }
     if (!parts.length) return
-    const nodeId = ticketId + "/dsh-" + key(sessionId, source.rpcId)
-    await files.append(ticketId, { node_id: nodeId, kind: "input", text: parts.join("\n"), created_at: new Date().toISOString(),
-      refs: [{ kind: "session", id: sessionId, role: "worker" }] })
+    const operationId = "dsh-" + key(sessionId, source.rpcId)
+    const text = parts.join("\n")
+    const at = new Date().toISOString()
+    const saved = await files.saveOperation({ operation: "supplement", operation_id: operationId, ticket_id: ticketId, text }, at)
+    if (saved.state === "conflict") return
+    await files.append(ticketId, { node_id: ticketId + "/" + operationId, kind: "input", text, created_at: (await files.operationEvidence(operationId))?.first_received_at ?? at,
+      refs: [{ kind: "operation", id: operationId }, { kind: "session", id: sessionId, role: "worker" }] })
   }
 
   function submit(sessionId: string, message: UserMessage) {

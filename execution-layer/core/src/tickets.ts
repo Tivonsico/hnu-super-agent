@@ -4,7 +4,7 @@ import type { AppendTicketNoteArgs, CommitAck, CreateTicketArgs, MergeTicketsArg
 import type { Candidate, Node, StoreError, Ticket, TicketHeader } from "./types.ts"
 import { ID } from "./files.ts"
 
-type WriteErr = StoreError<"INVALID_INPUT" | "REF_NOT_FOUND" | "CONFLICT" | "STORE_UNAVAILABLE">
+type WriteErr = StoreError<"INVALID_INPUT" | "REF_NOT_FOUND" | "CONFLICT" | "STORE_UNAVAILABLE"> & { blocked_node_ids?: string[] }
 const nonEmpty = (s: unknown): s is string => typeof s === "string" && /\S/.test(s)
 
 export class Tickets {
@@ -49,9 +49,9 @@ export class Tickets {
     return (await this.saveFirstInput(ticketId, packageId, first.node_id)).input
   }
 
-  // 追加 Worker 写的节点。result 发布工作区成果，note 发布 Note 草稿，再追加节点。
-  async append(args: AppendTicketNoteArgs, workspace: string): Promise<CommitAck | WriteErr> {
-    return this.files.appendTicketNode({ ticket_id: args.ticket_id, node: { ...args.node, created_at: this.clock() }, workspace })
+  // 在追加节点之前发布其引用的工作区成果。
+  async append(args: AppendTicketNoteArgs, workspace: string, requireUnblocked = false, requireVisible = false): Promise<CommitAck | WriteErr> {
+    return this.files.appendTicketNode({ ticket_id: args.ticket_id, node: { ...args.node, created_at: this.clock() }, workspace, requireUnblocked, requireVisible })
   }
 
   // 目标 Worker 合并：源单停写后，目标写 merge_in，源单写 merge_out。节点 ID 由原操作稳定计算。

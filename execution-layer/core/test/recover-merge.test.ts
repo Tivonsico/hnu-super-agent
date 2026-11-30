@@ -9,6 +9,7 @@ import { Http } from "../src/http.ts"
 import { newTicketId, routerSessionId, workerSessionId } from "../src/ids.ts"
 import { MessageTools } from "../src/message-tools.ts"
 import { Orchestrator } from "../src/orchestrator.ts"
+import { Tickets } from "../src/tickets.ts"
 import { FakeLoop, type Turn } from "./fake-loop.ts"
 
 const fixture = async () => join(await mkdtemp(join(tmpdir(), "hnu-merge-")), "superdot")
@@ -90,7 +91,7 @@ test("并发建同一工单只能保存一份需求，异内容返回冲突", as
   assert.equal((await host.o.getTicket(tid))?.nodes[0].text, "保留原文。")
 })
 
-test("补充包号含分隔符时，Worker 可登记输入并沿节点读回原包", async () => {
+test("补充包号含分隔符时，Worker 登记一次，可沿节点回查原包", async () => {
   const dot = await fixture()
   const pkg = "original", extra = "class:1/反馈", tid = newTicketId(pkg)
   const replies: unknown[] = []
@@ -110,11 +111,43 @@ test("补充包号含分隔符时，Worker 可登记输入并沿节点读回原�
     await host.http.notify({ package_ref: { id } })
     await host.o.waitForPackageWork()
   }
-  assert.deepEqual(replies, [{ code: "OK" }])
+  assert.deepEqual(replies, [{ code: "REPLAYED" }])
+  assert.equal((await host.http.notify({ package_ref: { id: extra } })).status, 200)
+  await host.o.waitForPackageWork()
   const ticket = await host.o.getTicket(tid)
-  const supplement = ticket?.nodes.find(n => n.kind === "input")
+  const supplements = ticket?.nodes.filter(n => n.kind === "input")
+  assert.equal(supplements?.length, 1)
+  const supplement = supplements?.[0]
   assert.deepEqual(supplement?.refs, [{ kind: "package", id: extra }])
   assert.deepEqual(ticket?.package_refs, [{ id: pkg }, { id: extra }])
+})
+
+test("归入后 Worker 未收到投递，重启沿用 Router 决定且不重复登记", async () => {
+  const dot = await fixture()
+  const pkg = "initial", extra = "follow-up", tid = newTicketId(pkg)
+  const first = start(dot, {
+    [routerSessionId(pkg)]: [async ({ binding, tool }) => {
+      await tool("readCandidateTickets", {})
+      await tool("createTicket", { package_id: pkg, ticket_id: binding.new_ticket_id, title: "讲义", description: "汇总", requirement: "保留原文。" })
+    }],
+    [routerSessionId(extra)]: [async ({ tool }) => {
+      await tool("readCandidateTickets", {})
+      assert.deepEqual(await tool("attachToTicket", { ticket_id: tid }), { code: "OK" })
+    }],
+    [workerSessionId(tid)]: [async () => {}, async () => { throw new Error("Worker 投递中断") }],
+  })
+  await first.o.notify({ id: pkg })
+  await first.o.waitForPackageWork()
+  await first.o.notify({ id: extra })
+  await first.o.waitForPackageWork()
+  await first.o.stopPackages()
+  assert.equal((await first.o.getTicket(tid))?.nodes.filter(n => n.kind === "input").length, 1)
+  const restarted = start(dot, {})
+  await restarted.o.resumePackages()
+  await restarted.o.waitForPackageWork()
+  assert.deepEqual(restarted.loop.deliveries.map(delivery => delivery.sessionId), [workerSessionId(tid)])
+  assert.equal((await restarted.o.getTicket(tid))?.nodes.filter(n => n.kind === "input").length, 1)
+  assert.ok(await new Files(dot).getRecord("package-done", extra))
 })
 
 test("并单写完目标后中断，工作台原操作重投补齐源单，Worker 重投返回 REPLAYED", async t => {
@@ -159,4 +192,21 @@ test("并单写完目标后中断，工作台原操作重投补齐源单，Worke
   assert.equal(original?.description.visible, 0)
   assert.deepEqual(original.nodes.filter(n => n.kind === "merge_out").map(n => n.created_at), ["2026-11-20T09:00:00Z"])
   assert.deepEqual((await restarted.o.getTicket(target))?.nodes.filter(n => n.kind === "merge_in"), into)
+})
+
+test("同一源单并发归并时只写入一个目标，另一请求返回冲突", async () => {
+  const files = new Files(await fixture())
+  const tickets = new Tickets(files, () => "2026-11-20T09:00:00Z")
+  for (const id of ["Source", "First", "Second"]) {
+    await tickets.create({ ticket_id: id, package_id: id, title: id, description: "讲义", requirement: "保留原文。" }, "router-" + id)
+  }
+  const replies = await Promise.all(["First", "Second"].map(target =>
+    tickets.merge({ source_ticket_id: "Source", target_ticket_id: target, operation_id: "merge-" + target })))
+  assert.deepEqual(replies.map(reply => reply.code).sort(), ["CONFLICT", "OK"])
+  const saved = replies.find(reply => reply.code === "OK")
+  assert.ok(saved && "ticket_id" in saved)
+  for (const id of ["First", "Second"]) {
+    assert.equal((await tickets.ticket(id))?.nodes.filter(n => n.kind === "merge_in").length, Number(id === saved.ticket_id))
+  }
+  assert.equal((await tickets.ticket("Source"))?.nodes.filter(n => n.kind === "merge_out").length, 1)
 })

@@ -48,7 +48,7 @@ function openHost(s: Awaited<ReturnType<typeof fixture>>, files = new Files(s.do
   const readRawInBatch = records ? async (ids: string[]) => ({ code: "OK" as const,
     records: records.filter(r => ids.includes(r.ref.id)), missing_refs: ids.filter(id => !records.some(r => r.ref.id === id)).map(id => ({ id })) }) : offline
   const host = new Orchestrator({ superdot: s.dot, files, clock: s.clock,
-    loop, store: new MessageTools({ readPackage: offline, readRawInBatch, download: offline }),
+    loop, store: new MessageTools({ readPackage: async () => ({ code: "REF_NOT_FOUND" }), readRawInBatch, download: offline }),
     prompts: { router: "", worker: "" } })
   const http = new Http(host)
   async function pending(): Promise<NoticeItem[]> {
@@ -555,25 +555,26 @@ test("稍后从首次答复起满 24 小时才重新邀请，重启、重投及�
   assert.deepEqual(confirmed.note_ids, ["n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8", "n9", "n10", "extra"])
 })
 
-test("Worker 正式提交第十份 Note 时，运行中的宿主即时发出邀请", async t => {
+test("确认后发布第十份 Note 时，运行中的宿主即时发出整理邀请", async t => {
   const s = await fixture(t)
   await s.create("A")
   for (let i = 1; i <= 9; i++) await s.note("A", "n" + i)
-  const loop = new FakeLoop({ worker: [async ({ binding, tool }) => {
-    const { workspace, ticket_id, session_id, note_id } = binding
-    await mkdir(join(workspace, "notes"), { recursive: true })
-    await writeFile(join(workspace, "notes", note_id + ".json"), JSON.stringify({ ticket_id,
-      session_id, note_id, created_at: start, content: "补充材料", evidence_refs: [{ kind: "node", id: "A/1" }] }))
-    assert.deepEqual(await tool("appendTicketNote", { ticket_id, node: { node_id: "A/last", kind: "note",
-      text: "已保存", refs: [{ kind: "note", id: note_id }] } }), { code: "OK" })
+  await s.files.append("A", { node_id: "A/result", kind: "result", text: "课程材料已整理。", refs: [], created_at: start })
+  const loop = new FakeLoop({ note: [async ({ binding, tool }) => {
+    assert.equal(binding.result_node_id, "A/result")
+    assert.deepEqual(await tool("publishConfirmedNote", { content: "课程材料已整理并获确认。" }), { code: "OK" })
   }] })
   const { host, pending } = openHost(s, s.files, loop)
   await host.memory.start()
-  t.after(() => host.memory.stop())
-  assert.deepEqual(await pending(), [])
-  const receipt = await host.action({ operation: "supplement", operation_id: "more", ticket_id: "A", text: "补一份材料" })
-  assert.equal(receipt.code, "ACCEPTED")
-  assert.equal((await pending()).length, 1)
+  t.after(async () => {
+    await host.stopConfirmedNotes()
+    await host.memory.stop()
+  })
+  const invitations = async () => (await pending()).filter(notice => notice.code === "MEMORY_REVIEW")
+  assert.deepEqual(await invitations(), [])
+  assert.equal((await host.confirm({ operation: "confirm", operation_id: "done", ticket_id: "A", node_id: "A/result" })).code, "OK")
+  await host.waitForConfirmedNotes()
+  assert.equal((await invitations()).length, 1)
 })
 
 test("延期已保存但工作台回执中断，启动时收起旧待办；到期后恢复的数据不足十份须继续等待", async t => {

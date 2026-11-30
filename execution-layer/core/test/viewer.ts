@@ -4,10 +4,10 @@
 // 各角色（看门狗/用户/宿主/Router/Worker/消息层）的逐步行动、工具调用、工单终态与通知流转。
 // 同时支持 --export <file.html> 导出单文件自包含可视化报告。
 import { createServer } from "node:http"
-import { writeFileSync } from "node:fs"
+import { readFileSync, writeFileSync } from "node:fs"
 import { exec } from "node:child_process"
 import { filterCases, loadDataset, runCase, runSuite } from "./runner.ts"
-import type { BenchFocus, BenchModule, CaseResult, FilterOptions, RunMode } from "./types.ts"
+import type { BenchFocus, BenchModule, CaseResult, FilterOptions, RunMode, SuiteReport } from "./types.ts"
 
 const HELP = `HNU 执行层可视化 Benchmark 工作台（用户版）
 
@@ -23,11 +23,12 @@ const HELP = `HNU 执行层可视化 Benchmark 工作台（用户版）
   --family <list>      与 --export 联用：按差分场景族筛选（如 R2,B1）
   --id <list>          与 --export 联用：按用例 ID 筛选
   --live               与 --export 联用：以真实 DeepSeek 模型模式导出
+  --report <file.json> 与 --export 联用：回放已有的 bench --json 结果
   -h, --help           显示本帮助
 `
 
 function parseArgs(argv: string[]) {
-  let port = 4173, open = false, exportFile: string | undefined, mode: RunMode = "offline"
+  let port = 4173, open = false, exportFile: string | undefined, reportFile: string | undefined, mode: RunMode = "offline"
   const filter: FilterOptions = {}
   const csv = (v: string | undefined) => v ? v.split(",").map(s => s.trim()).filter(Boolean) : undefined
   for (let i = 0; i < argv.length; i++) {
@@ -36,18 +37,19 @@ function parseArgs(argv: string[]) {
     else if (a === "--port") port = Number(argv[++i])
     else if (a === "--open") open = true
     else if (a === "--export") exportFile = argv[++i]
+    else if (a === "--report") reportFile = argv[++i]
     else if (a === "--live") { mode = "live"; filter.liveOnly = true }
     else if (a === "--module") filter.modules = csv(argv[++i]) as BenchModule[]
     else if (a === "--focus") filter.focuses = csv(argv[++i]) as BenchFocus[]
     else if (a === "--family") filter.families = csv(argv[++i])
     else if (a === "--id") filter.ids = csv(argv[++i])
   }
-  return { port, open, exportFile, mode, filter }
+  return { port, open, exportFile, reportFile, mode, filter }
 }
 
 const safeJson = (v: unknown): string => JSON.stringify(v).replace(/</g, "\\u003c")
 
-export function renderHtml(initialData: { dataset: ReturnType<typeof loadDataset>; results?: CaseResult[]; staticMode?: boolean }): string {
+export function renderHtml(initialData: { dataset: ReturnType<typeof loadDataset>; results?: CaseResult[]; staticMode?: boolean; report?: Pick<SuiteReport, "mode" | "model" | "generated_at"> }): string {
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -105,6 +107,7 @@ export function renderHtml(initialData: { dataset: ReturnType<typeof loadDataset
   .a-watchdog { background: var(--c-watchdog); } .a-user { background: var(--c-user); }
   .a-host { background: var(--c-host); } .a-router { background: var(--c-router); }
   .a-worker { background: var(--c-worker); } .a-store { background: var(--c-store); }
+  .a-note, .a-dreamer { background: var(--c-system); }
   .a-system { background: var(--c-system); }
   .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
   .role-filters { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
@@ -124,6 +127,7 @@ export function renderHtml(initialData: { dataset: ReturnType<typeof loadDataset
   @media (max-width: 980px) { .layout { grid-template-columns: 1fr; height: auto; } .grid-2 { grid-template-columns: 1fr; } }
   .ticket-card { border: 1px solid var(--border); border-radius: 10px; padding: 12px; margin-bottom: 10px; background: #fcfdff; }
   .node-chain { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; padding-left: 10px; border-left: 2px solid #cbd5e1; }
+  .node-text { margin-top: 4px; white-space: pre-wrap; overflow-wrap: anywhere; color: #334155; }
   .node-item { font-size: 12.5px; background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 6px 10px; }
   .kind-tag { font-family: ui-monospace, monospace; font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 4px; background: #e2e8f0; color: #1e293b; margin-right: 6px; }
   .k-requirement { background: #dbeafe; color: #1d4ed8; } .k-result { background: #dcfce7; color: #15803d; }
@@ -140,6 +144,7 @@ export function renderHtml(initialData: { dataset: ReturnType<typeof loadDataset
 <body>
 <header>
   <h1>HNU 执行层 Benchmark 可视化台 <span class="tag" id="verTag"></span></h1>
+  <p id="reportSource" style="margin:0;color:var(--muted)" hidden></p>
   <div class="toolbar">
     <select id="modSel"><option value="">全部模块</option></select>
     <select id="famSel"><option value="">全部差分场景族</option></select>
@@ -166,7 +171,7 @@ export function renderHtml(initialData: { dataset: ReturnType<typeof loadDataset
 
 <script>
 const INIT = ${safeJson(initialData)};
-const ACTOR_LABEL = { watchdog: "看门狗", user: "用户/前端", host: "执行宿主", router: "Router", worker: "Worker", store: "消息层", system: "系统" };
+const ACTOR_LABEL = { watchdog: "看门狗", user: "用户/前端", host: "执行宿主", router: "Router", worker: "Worker", note: "Note", dreamer: "Dreamer", store: "消息层", system: "系统" };
 const MOD_LABEL = Object.fromEntries(INIT.dataset.modules.map(m => [m.id, m.label]));
 const FOC_LABEL = Object.fromEntries(INIT.dataset.focuses.map(f => [f.id, f.label]));
 
@@ -177,11 +182,18 @@ const state = {
   activeStep: 0,
   expanded: new Set(),
   playTimer: null,
-  rolesOn: new Set(["watchdog","user","host","router","worker","store","system"]),
+  rolesOn: new Set(["watchdog","user","host","router","worker","note","dreamer","store","system"]),
 };
 
+const reportMode = INIT.report?.mode ?? INIT.results?.[0]?.mode;
+if (INIT.staticMode) {
+  const label = document.getElementById("reportSource");
+  const time = INIT.report?.generated_at ? " · " + new Date(INIT.report.generated_at).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false }) : "";
+  label.textContent = (reportMode === "live" ? "真实模型输出" + (INIT.report?.model ? " · " + INIT.report.model : "") : "离线测试 · 成果与 Note 使用预设测试数据") + time;
+  label.hidden = false;
+}
 const liveTotal = INIT.dataset.cases.filter(c => c.liveReady).length;
-document.getElementById("verTag").textContent = "v" + INIT.dataset.version + " · " + INIT.dataset.cases.length + " 条 / LIVE " + Math.round(liveTotal * 100 / INIT.dataset.cases.length) + "%" + (INIT.staticMode ? " · 离线报告" : "");
+document.getElementById("verTag").textContent = "v" + INIT.dataset.version + " · " + INIT.dataset.cases.length + " 条 / LIVE " + Math.round(liveTotal * 100 / INIT.dataset.cases.length) + "%" + (INIT.staticMode ? (reportMode === "live" ? " · 真模型报告" : " · 离线报告") : "");
 document.getElementById("optOff").textContent = "离线确定性模式（全 " + INIT.dataset.cases.length + " 条）";
 document.getElementById("optLive").textContent = "真实 DeepSeek 模式（" + liveTotal + " 条 LIVE）";
 const modSel = document.getElementById("modSel");
@@ -193,7 +205,7 @@ for (const f of INIT.dataset.focuses) focSel.innerHTML += '<option value="'+f.id
 const searchBox = document.getElementById("searchBox");
 const modeSel = document.getElementById("modeSel");
 const runAllBtn = document.getElementById("runAllBtn");
-if (INIT.staticMode) { modeSel.disabled = true; runAllBtn.style.display = "none"; }
+if (INIT.staticMode) { modeSel.value = reportMode || "offline"; modeSel.disabled = true; runAllBtn.style.display = "none"; }
 
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;" }[c]));
 
@@ -266,6 +278,16 @@ function renderMain() {
     return;
   }
 
+  if (r.snapshot?.note_outcomes?.length || r.snapshot?.notes?.length) {
+    const notes = r.snapshot.notes ?? [];
+    const outcomes = r.snapshot.note_outcomes ?? [];
+    html += '<section class="card"><h2>确认后的 Note <span class="tag">' + (r.mode === "live" ? '真模型输出' : '离线测试数据') + '</span></h2>'
+      + outcomes.map(item => '<div class="node-text">' + esc(item.confirm_node_id)
+        + ' · ' + ({saved: "已保存 Note", empty: "已完成筛选，无需留存", pending: "筛选或保存尚未完成"}[item.state]) + '</div>').join("")
+      + notes.map(note => '<div class="node-text">' + esc(note.content) + '</div><details><summary>证据引用</summary><pre>'
+        + esc(JSON.stringify(note.evidence_refs, null, 2)) + '</pre></details>').join("") + '</section>';
+  }
+
   const visibleTrace = r.trace.filter(ev => state.rolesOn.has(ev.actor));
   if (state.activeStep >= visibleTrace.length) state.activeStep = Math.max(0, visibleTrace.length - 1);
 
@@ -313,7 +335,7 @@ function renderMain() {
         + '<span class="status-dot ' + (tk.description?.visible === 1 ? 'st-pass' : 'st-idle') + '">' + (tk.description?.visible === 1 ? '可见 visible=1' : '隐藏 visible=0') + '</span></div>'
         + '<div style="font-size:12px;color:#64748b;margin-top:2px">关联包: ' + (tk.package_refs || []).map(p => p.id).join(", ") + ' | Note: ' + ((tk.note_refs || []).map(n => n.id).join(", ") || "无") + '</div>'
         + '<div class="node-chain">' + (tk.nodes || []).map(nd =>
-            '<div class="node-item"><span class="kind-tag k-' + esc(nd.kind) + '">' + esc(nd.kind) + '</span><code>' + esc(nd.node_id) + '</code> ' + esc(nd.text) + '</div>'
+            '<div class="node-item"><span class="kind-tag k-' + esc(nd.kind) + '">' + esc(nd.kind) + '</span><code>' + esc(nd.node_id) + '</code><div class="node-text">' + esc(nd.text) + '</div></div>'
           ).join("") + '</div></div>'
       ).join("") : '<div style="color:#64748b;font-size:13px">本用例未保留落盘工单</div>')
     + (notices.length ? '<h3 style="font-size:13px;margin:12px 0 6px">通知列表</h3>' + notices.map(n =>
@@ -409,16 +431,17 @@ const args = parseArgs(process.argv.slice(2))
 const dataset = loadDataset()
 
 if (args.exportFile) {
-  const report = await runSuite(args.filter, {
+  const report = args.reportFile ? JSON.parse(readFileSync(args.reportFile, "utf8")) as SuiteReport : await runSuite(args.filter, {
     mode: args.mode,
     onProgress(r, i, n) {
       console.log(`[${String(i).padStart(2, "0")}/${String(n).padStart(2, "0")}] ${r.passed ? "PASS" : "FAIL"} ${r.case.id} (${r.durationMs}ms) ${r.case.title}`)
     },
   })
-  const cases = filterCases(dataset.cases, args.filter)
-  const html = renderHtml({ dataset: { ...dataset, cases }, results: report.results, staticMode: true })
+  const cases = report.results.map(result => result.case)
+  const html = renderHtml({ dataset: { ...dataset, cases }, results: report.results, staticMode: true,
+    report: { mode: report.mode, model: report.model, generated_at: report.generated_at } })
   writeFileSync(args.exportFile, html, "utf8")
-  console.log(`\n已导出离线可视化报告: ${args.exportFile}（通过 ${report.passed}/${report.total}，耗时 ${report.durationMs}ms）`)
+  console.log(`\n已导出可视化报告: ${args.exportFile}（通过 ${report.passed}/${report.total}，耗时 ${report.durationMs}ms）`)
   process.exit(report.failed > 0 ? 1 : 0)
 }
 

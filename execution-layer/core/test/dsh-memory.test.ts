@@ -1,17 +1,20 @@
 import { test, type TestContext } from "node:test"
 import assert from "node:assert/strict"
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Context } from "@deepseek-ai/cordis"
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from "@deepseek-ai/dsh-agent-loop-testkit"
-import { LlmAdapter, ToolCallId, type GenerateOptions, type LlmResolvedModelInfo, type StreamChunk } from "@deepseek-ai/dsh-llm"
+import { createUserMessage, LlmAdapter, ToolCallId, type GenerateOptions, type LlmResolvedModelInfo, type StreamChunk } from "@deepseek-ai/dsh-llm"
 import * as Jsonl from "@deepseek-ai/dsh-session-persistence-jsonl"
 import * as ToolFs from "@deepseek-ai/dsh-tool-fs"
 import { DshAgentLoop } from "../src/dsh/loop.ts"
 import { Files } from "../src/files.ts"
 import { MemoryEntries } from "../src/memory-entries.ts"
 import { loadRolePrompt } from "../src/prompts.ts"
+import { MessageTools } from "../src/message-tools.ts"
+import { Orchestrator } from "../src/orchestrator.ts"
+import { Tickets } from "../src/tickets.ts"
 
 class InHistoryAdapter extends LlmAdapter {
   requests: GenerateOptions[] = []
@@ -42,7 +45,7 @@ async function openLoop(t: TestContext, adapter: LlmAdapter) {
   await mountAgentLoopTestHarness(ctx)
   ctx.llm.registerAdapter(["offline"], adapter)
   const loop = new DshAgentLoop(ctx, { provider: "offline", model: "fixture" })
-  return { dot, loop, files: new Files(dot) }
+  return { dot, loop, ctx, files: new Files(dot) }
 }
 
 test("DSH 新建会话加载整理后的完整记忆，清空后恢复会话也不读旧文件", async t => {
@@ -98,7 +101,7 @@ test("DSH 新建会话加载整理后的完整记忆，清空后恢复会话也�
     const agent = await loop.resume(await spec(role))
     await agent.send(`${role}-second`, "继续", "queue")
     assert.equal((await agent.idle()).text, "完成")
-    assert.ok(systemIncludes(role === "router" ? "readCandidateTickets" : "appendTicketNote"))
+    assert.ok(systemIncludes(role === "router" ? "湖南大学 Super Agent 的 Router" : "当前工单的 Worker"))
     assert.ok(!systemIncludes("## 用户记忆（MEMORY.md）"), `${role} 的模型请求仍含记忆段`)
     assert.ok(!systemIncludes(preference), `${role} 的模型请求仍含已清空的偏好`)
     assert.ok(!systemIncludes(legacy), `${role} 的模型请求回退到旧路径`)
@@ -211,4 +214,207 @@ test("新 Worker 读取能力现行规则，撤回例外后回到最新的一般
   assert.match(restored, /memory-entry:closing[\s\S]*末页用下一步/)
   assert.match(restored, /memory-entry:defense-closing[\s\S]*毕业答辩[\s\S]*ability:slides:closing[\s\S]*末页用致谢/)
   assert.equal(adapter.requests.length, 8)
+})
+
+test("DSH 续用会话时只看到当前输入说明", async t => {
+  const adapter = new InHistoryAdapter()
+  const { dot, loop, files } = await openLoop(t, adapter)
+  const prompt = await loadRolePrompt(files, "worker")
+  for (const [index, guidance] of ["首包说明", "附件交付说明", undefined].entries()) {
+    const spec = {
+      sessionId: "worker-guidance", role: "worker" as const, cwd: dot, prompt, guidance,
+      tools: [{ name: "fixture", description: "Fixture", parameters: {}, execute: async () => ({}) }],
+    }
+    const agent = index === 0 ? await loop.create(spec) : await loop.resume(spec)
+    try {
+      await agent.send("input-" + index, "继续", "queue")
+      assert.equal((await agent.idle()).ok, true)
+    } finally { await agent.dispose() }
+    const system = adapter.requests.at(-1)?.messages.filter(message => message.role === "system")
+      .flatMap(message => message.content).map(part => part.type === "text" ? part.text : "").join("\n") ?? ""
+    assert.match(system, /当前工单的 Worker/)
+    assert.equal(system.includes("首包说明"), index === 0)
+    assert.equal(system.includes("附件交付说明"), index === 1)
+  }
+})
+
+test("活跃 Worker 接受原生消息时从第一步起清除上一轮说明", async t => {
+  const adapter = new InHistoryAdapter()
+  const { ctx, dot, loop, files } = await openLoop(t, adapter)
+  const id = "worker-native-fixture"
+  const prompt = await loadRolePrompt(files, "worker")
+  const marker = "仅适用于上一条下载回执的说明"
+  const handle = await loop.create({
+    sessionId: id, role: "worker", cwd: dot, prompt, guidance: marker, tools: [],
+  })
+  const agent = ctx.agents.get(id)
+  assert.ok(agent)
+  await handle.send("hnu-input", "附件已下载", "queue")
+  assert.equal((await handle.idle()).ok, true)
+  const visibleSystem = () => adapter.requests.at(-1)?.messages.filter(message => message.role === "system")
+    .flatMap(message => message.content).map(part => part.type === "text" ? part.text : "").join("\n") ?? ""
+  assert.match(visibleSystem(), new RegExp(marker))
+  agent.followup(createUserMessage({ content: [{ type: "text", text: "继续按我的新要求做" }], source: { kind: "user" } }))
+  assert.equal((await handle.idle()).ok, true)
+  assert.doesNotMatch(visibleSystem(), new RegExp(marker))
+  assert.match(visibleSystem(), /直接发来的内容/)
+  await handle.dispose()
+})
+
+test("DSH 直接采用已交付回执并结束当前回合", async t => {
+  class DeliveryAdapter extends InHistoryAdapter {
+    async *stream(request: GenerateOptions): AsyncIterable<StreamChunk> {
+      if (this.requests.length !== 0) { yield* super.stream(request); return }
+      this.requests.push(request)
+      const id = ToolCallId("record-fixture")
+      const name = "publishResult"
+      yield { type: "block-start", index: 0, blockType: "tool-call" }
+      yield { type: "tool-call-delta", index: 0, id, name, argumentsDelta: "{}" }
+      yield { type: "block-end", index: 0, block: { type: "tool-call", id, name, arguments: "{}" } }
+      yield { type: "finish", reason: { kind: "tool-calls" } }
+    }
+  }
+  const adapter = new DeliveryAdapter()
+  const { dot, loop } = await openLoop(t, adapter)
+  const agent = await loop.create({ sessionId: "worker-finish", role: "worker", cwd: dot, prompt: "处理工单",
+    tools: [{ name: "publishResult", description: "发布成果", parameters: {}, execute: async () => ({ code: "OK", delivery: "已在工单交付新版活动通知。" }) }],
+  })
+  try {
+    await agent.send("result", "提交成果", "queue")
+    assert.deepEqual(await agent.idle(), { ok: true, text: "已在工单交付新版活动通知。" })
+    assert.equal(adapter.requests.length, 1)
+    await agent.send("new-input", "新的材料", "queue")
+    assert.deepEqual(await agent.idle(), { ok: true, text: "完成" })
+    assert.equal(adapter.requests.length, 2)
+  } finally { await agent.dispose() }
+})
+
+test("DSH 在通知保存后加载收尾说明，新输入时清除", async t => {
+  class DeliveryAdapter extends InHistoryAdapter {
+    async *stream(request: GenerateOptions): AsyncIterable<StreamChunk> {
+      if (this.requests.length !== 0) { yield* super.stream(request); return }
+      this.requests.push(request)
+      const id = ToolCallId("record-fixture")
+      const name = "recordNotification"
+      yield { type: "block-start", index: 0, blockType: "tool-call" }
+      yield { type: "tool-call-delta", index: 0, id, name, argumentsDelta: "{}" }
+      yield { type: "block-end", index: 0, block: { type: "tool-call", id, name, arguments: "{}" } }
+      yield { type: "finish", reason: { kind: "tool-calls" } }
+    }
+  }
+  const adapter = new DeliveryAdapter()
+  const { dot, loop } = await openLoop(t, adapter)
+  const agent = await loop.create({ sessionId: "worker-finish", role: "worker", cwd: dot, prompt: "处理工单",
+    tools: [{ name: "recordNotification", description: "保存通知", parameters: {}, execute: async () => ({ code: "OK" }) }],
+  })
+  try {
+    await agent.send("result", "提交成果", "queue")
+    assert.ok((await agent.idle()).ok)
+    await agent.send("new-input", "新的材料", "queue")
+    assert.ok((await agent.idle()).ok)
+  } finally { await agent.dispose() }
+  const hasClosing = (request: GenerateOptions, role: "system" | "tool" | "user") => request.messages.some(message => message.role === role
+    && message.content.some(part => part.type === "text" && part.text.includes("本轮通知已经发给用户")))
+  assert.deepEqual(adapter.requests.map(request => hasClosing(request, "system")), [false, true, false])
+  assert.equal(hasClosing(adapter.requests[1], "tool"), true)
+  assert.equal(hasClosing(adapter.requests[1], "user"), true)
+})
+
+
+test("DSH 已收件但未提交的合并可按原操作重投", async t => {
+  const request = { operation: "merge", operation_id: "u-merge", source_ticket_id: "A", target_ticket_id: "B" } as const
+  class MergeAdapter extends InHistoryAdapter {
+    async *stream(input: GenerateOptions): AsyncIterable<StreamChunk> {
+      if (this.requests.length !== 1) { yield* super.stream(input); return }
+      this.requests.push(input)
+      assert.match(JSON.stringify(input.messages), /用 mergeTickets 登记用户已决定的合并/)
+      const id = ToolCallId("submit-merge"), name = "mergeTickets"
+      const { operation_id, source_ticket_id, target_ticket_id } = request
+      const args = JSON.stringify({ operation_id, source_ticket_id, target_ticket_id })
+      yield { type: "block-start", index: 0, blockType: "tool-call" }
+      yield { type: "tool-call-delta", index: 0, id, name, argumentsDelta: args }
+      yield { type: "block-end", index: 0, block: { type: "tool-call", id, name, arguments: args } }
+      yield { type: "finish", reason: { kind: "tool-calls" } }
+    }
+  }
+  const adapter = new MergeAdapter()
+  const { dot, files, loop } = await openLoop(t, adapter)
+  const store = new MessageTools({
+    readPackage: async () => ({ code: "OK", records: [], missing_refs: [] }),
+    readRawInBatch: async () => ({ code: "OK", records: [], missing_refs: [] }),
+    download: async () => "",
+  })
+  const tickets = new Tickets(files, () => "2026-11-30T10:00:00+08:00")
+  for (const id of ["A", "B"]) await tickets.create({ ticket_id: id, package_id: "pkg-" + id,
+    title: id, description: "活动材料", requirement: "准备活动材料。" }, "router-" + id)
+  const host = () => new Orchestrator({ superdot: dot, files, loop, store })
+  assert.deepEqual(await host().action(request), { code: "STORE_UNAVAILABLE" })
+  assert.equal((await tickets.ticket("A"))?.description.visible, 1)
+  const reopened = host()
+  assert.equal((await reopened.action(request)).code, "ACCEPTED")
+  assert.equal((await tickets.ticket("A"))?.description.visible, 0)
+  assert.equal((await tickets.ticket("B"))?.nodes.filter(node => node.kind === "merge_in").length, 1)
+  assert.equal((await reopened.action(request)).code, "REPLAYED")
+  assert.equal(adapter.requests.length, 3)
+})
+
+test("确认在已打开的 Worker 里从 steer 切换 Note，随后恢复正常工具", async t => {
+  class NoteAdapter extends InHistoryAdapter {
+    async *stream(request: GenerateOptions): AsyncIterable<StreamChunk> {
+      if (!request.tools?.some(tool => tool.name === "publishConfirmedNote")) {
+        yield* super.stream(request)
+        return
+      }
+      this.requests.push(request)
+      const id = ToolCallId("confirm-note")
+      const name = "publishConfirmedNote"
+      const args = '{"content":""}'
+      yield { type: "block-start", index: 0, blockType: "tool-call" }
+      yield { type: "tool-call-delta", index: 0, id, name, argumentsDelta: args }
+      yield { type: "block-end", index: 0, block: { type: "tool-call", id, name, arguments: args } }
+      yield { type: "finish", reason: { kind: "tool-calls" } }
+    }
+  }
+  const adapter = new NoteAdapter()
+  const { dot, files, loop, ctx } = await openLoop(t, adapter)
+  const ticketId = "Confirm"
+  const sessionId = "worker-" + ticketId
+  const resultId = ticketId + "/2"
+  const now = "2026-11-30T12:00:00+08:00"
+  await files.create({ ticket_id: ticketId, title: "校园通知", description: { text: "发布通知" }, created_at: now },
+    { node_id: ticketId + "/1", kind: "requirement", text: "写一份通知。", refs: [], created_at: now })
+  await files.append(ticketId, { node_id: ticketId + "/session", kind: "session", text: "准备处理。", created_at: now,
+    refs: [{ kind: "session", role: "worker", id: sessionId }] })
+  const host = new Orchestrator({ files, loop, superdot: dot, store: new MessageTools({
+    readPackage: async () => ({ code: "OK", records: [], missing_refs: [] }),
+    readRawInBatch: async () => ({ code: "OK", records: [], missing_refs: [] }),
+    download: async () => ({ code: "REF_NOT_FOUND" }),
+  }), clock: () => now })
+  t.after(() => host.stopConfirmedNotes())
+  const spec = await host.nativeWorkerSpec(sessionId)
+  assert.ok(spec)
+  await mkdir(spec.cwd, { recursive: true })
+  const handle = await loop.create(spec)
+  try {
+    await handle.send("initial", "写通知", "queue")
+    const run = await handle.idle()
+    assert.equal(run.ok, true, JSON.stringify(run))
+    await files.append(ticketId, { node_id: resultId, kind: "result", text: "第一版通知。", created_at: now, refs: [] })
+    assert.equal((await host.confirm({ operation: "confirm", operation_id: "confirmed", ticket_id: ticketId, node_id: resultId })).code, "OK")
+    await host.waitForConfirmedNotes()
+    const note = adapter.requests[1]
+    assert.equal(note.sessionId, sessionId)
+    assert.deepEqual(note.tools?.map(tool => tool.name), ["publishConfirmedNote"])
+    const steer = ctx.agents.list()[0].session.snapshotEvents().find(event => event.type === "user/message"
+      && String(event.data.id).startsWith("hnu-exec:note-"))
+    assert.ok(steer?.type === "user/message" && steer.data.content[0]?.type === "text")
+    assert.equal(JSON.parse(steer.data.content[0].text).confirm_node_id, ticketId + "/operation-confirmed")
+    assert.equal((await host.action({ operation: "supplement", operation_id: "after-confirm", ticket_id: ticketId, text: "更新报名时间。" })).code, "ACCEPTED")
+    assert.equal(adapter.requests.length, 3)
+    assert.ok(adapter.requests[2].tools?.some(tool => tool.name === "publishResult"))
+    assert.ok(!adapter.requests[2].tools?.some(tool => tool.name === "publishConfirmedNote"))
+    const confirm = (await files.ticket(ticketId))?.nodes.find(node => node.kind === "confirm")
+    assert.ok(confirm)
+    assert.deepEqual(await host.confirmedNoteStatus(ticketId, confirm), { state: "empty" })
+  } finally { await handle.dispose() }
 })

@@ -20,8 +20,8 @@ const noteCommits = "memory/notes"
 export type Saved = { state: "fresh" | "replay"; saved: unknown } | { state: "conflict" }
 type UserMemory = { markdown: string; path: string }
 export type SavedMemoryMarkdown = { code: "OK" | "REPLAYED"; markdown: string } | StoreError<"CONFLICT">
-type AppendTicketNodeArgs = { ticket_id: string; node: Node; workspace?: string }
-type WriteError = StoreError<"INVALID_INPUT" | "REF_NOT_FOUND" | "CONFLICT" | "STORE_UNAVAILABLE">
+type AppendTicketNodeArgs = { ticket_id: string; node: Node; workspace?: string; requireUnblocked?: boolean; requireVisible?: boolean }
+type WriteError = StoreError<"INVALID_INPUT" | "REF_NOT_FOUND" | "CONFLICT" | "STORE_UNAVAILABLE"> & { blocked_node_ids?: string[] }
 
 async function publish(path: string, data: Buffer | string): Promise<void> {
   await fs.mkdir(dirname(path), { recursive: true })
@@ -215,13 +215,23 @@ export class Files {
     finally { if (this.writes.get(key) === settled) this.writes.delete(key) }
   }
 
-  private async appendNode({ ticket_id: ticketId, node, workspace }: AppendTicketNodeArgs): Promise<CommitAck | WriteError> {
+  private async appendNode({ ticket_id: ticketId, node, workspace, requireUnblocked, requireVisible }: AppendTicketNodeArgs): Promise<CommitAck | WriteError> {
     const path = this.ticketPath(ticketId)
     const data = await read(path)
     if (!data) return { code: "REF_NOT_FOUND" }
     const old = data.toString("utf8").split("\n").filter(Boolean).slice(1).map(l => JSON.parse(l) as Node)
     const hit = old.find(n => n.node_id === node.node_id)
+    if (requireVisible && !ticketVisibility(old)) return { code: "CONFLICT" }
+    if (workspace && node.kind === "input" && (!hit || hit.kind === "input" || hit.kind === "feedback") &&
+        node.refs.some(ref => ref.kind === "operation" && old.some(saved =>
+          (saved.kind === "input" || saved.kind === "feedback") &&
+          saved.refs.some(item => item.kind === "operation" && item.id === ref.id))))
+      return { code: "REPLAYED" }
     if (hit && !same(hit, node)) return { code: "CONFLICT" }
+    if (!hit && requireUnblocked) {
+      const { blocked_node_ids } = reviewNodes(old)
+      if (blocked_node_ids.length) return { code: "CONFLICT", blocked_node_ids }
+    }
     if (!hit && (node.kind === "confirm" || node.kind === "feedback")) {
       const current = reviewNodes(old).result_node_id
       if (!current || !node.refs.some(ref => ref.kind === "node" && ref.id === current)) throw new Conflict()
@@ -245,10 +255,9 @@ export class Files {
         }
         if (node.kind === "note") await this.publishFile(staged, target, valid)
         else {
-          const draft = staged ? await read(staged) : undefined
-          const bytes = draft ?? await read(target)
-          if (!bytes) return { code: "REF_NOT_FOUND" }
-          if (!valid(bytes)) return { code: draft ? "INVALID_INPUT" : "STORE_UNAVAILABLE" }
+          const committed = await this.readCommittedNote({ note_id: ref.id })
+          if (committed.code !== "OK") return { code: committed.code }
+          if (committed.note.ticket_id !== ticketId) return { code: "INVALID_INPUT" }
         }
       }
       if (node.kind === "result" && ref.kind === "artifact") {
@@ -284,11 +293,33 @@ export class Files {
     if (!ID.test(source) || !ID.test(target) || source === target || !op?.trim() ||
         !matches(merge_in, target, "merge_in", source) || !matches(merge_out, source, "merge_out", target))
       return { code: "INVALID_INPUT" } as const
+    const [first, second] = [source, target].sort()
     try {
-      if (!(await this.ticket(source)) || !(await this.ticket(target))) return { code: "REF_NOT_FOUND" } as const
-      const into = await this.append(target, merge_in)
-      const out = await this.append(source, merge_out)
-      return { code: into || out ? "OK" as const : "REPLAYED" as const, ticket_id: target }
+      return await this.serializeWrite(first, () => this.serializeWrite(second, async () => {
+        const from = await this.ticket(source)
+        const to = await this.ticket(target)
+        if (!from || !to) return { code: "REF_NOT_FOUND" } as const
+        const into = to.nodes.find(node => node.node_id === merge_in.node_id)
+        const out = from.nodes.find(node => node.node_id === merge_out.node_id)
+        if (into && !same(into, merge_in) || out && !same(out, merge_out)) return { code: "CONFLICT" } as const
+        if (into && out) return { code: "REPLAYED", ticket_id: target } as const
+
+        const pending = async (ticket: Ticket) => {
+          const plan = await this.getRecord<{ operation_id: string; node_id: string }>("pending-merge", ticket.ticket_id)
+          if (plan && !ticket.nodes.some(node => node.kind === "merge_out" && node.node_id === plan.node_id)) return plan
+        }
+        const claim = await pending(from)
+        if ((claim && claim.operation_id !== op) || (!claim && !into &&
+            (!from.description.visible || !to.description.visible || await pending(to))))
+          return { code: "CONFLICT" } as const
+        if (!claim) await this.putRecord("pending-merge", source, { operation_id: op, node_id: merge_out.node_id })
+
+        const saved = await this.appendNode({ ticket_id: target, node: merge_in })
+        if (saved.code !== "OK" && saved.code !== "REPLAYED") return saved
+        const closed = await this.appendNode({ ticket_id: source, node: merge_out })
+        if (closed.code !== "OK" && closed.code !== "REPLAYED") return closed
+        return { code: "OK", ticket_id: target } as const
+      }))
     } catch (error) {
       return { code: error instanceof Conflict ? "CONFLICT" as const : "STORE_UNAVAILABLE" as const }
     }
@@ -383,10 +414,16 @@ export class Files {
     return out
   }
 
-  async recordIds(kind: string): Promise<string[]> {
+  async recordIds(kind: string, inWriteOrder = false): Promise<string[]> {
     const dir = join(this.superdot, "host", kind)
     const names = await fs.readdir(dir).catch(e => { if (e.code === "ENOENT") return []; throw e })
-    return names.filter(name => name.endsWith(".json")).sort().map(name => decodeURIComponent(name.slice(0, -5)))
+    const records = names.filter(name => name.endsWith(".json")).sort()
+    if (inWriteOrder) {
+      const entries = await Promise.all(records.map(async name => ({ name, time: (await fs.stat(join(dir, name), { bigint: true })).birthtimeNs })))
+      entries.sort((a, b) => a.time < b.time ? -1 : a.time > b.time ? 1 : 0)
+      return entries.map(({ name }) => decodeURIComponent(name.slice(0, -5)))
+    }
+    return records.map(name => decodeURIComponent(name.slice(0, -5)))
   }
 
   // 幂等写入：首次写盘返回 fresh；已存同内容返回 replay；不同内容记 conflict。
@@ -425,13 +462,15 @@ export class Files {
 export type OperationEvidence = { operation: Record<string, unknown>; first_received_at: string | null }
 
 // 从固定头和节点生成工单视图：可见性按节点顺序计算，包与笔记索引按首次引用去重。
+function ticketVisibility(nodes: Node[]): 0 | 1 {
+  const change = nodes.findLast(node => ["stop", "merge_out", "resume"].includes(node.kind))
+  return !change || change.kind === "resume" ? 1 : 0
+}
+
 export function view([header, ...nodes]: [TicketHeader, ...Node[]]): Ticket {
-  let visible: 0 | 1 = 1
   const packages: string[] = []
   const notes: string[] = []
   for (const node of nodes) {
-    if (node.kind === "stop" || node.kind === "merge_out") visible = 0
-    if (node.kind === "resume") visible = 1
     for (const ref of node.refs) {
       if (ref.kind === "package" && !packages.includes(ref.id)) packages.push(ref.id)
       if (ref.kind === "note" && !notes.includes(ref.id)) notes.push(ref.id)
@@ -442,7 +481,7 @@ export function view([header, ...nodes]: [TicketHeader, ...Node[]]): Ticket {
     review: { result_node_id, blocked_node_ids },
     ticket_id: header.ticket_id,
     title: header.title,
-    description: { text: header.description.text, visible },
+    description: { text: header.description.text, visible: ticketVisibility(nodes) },
     created_at: header.created_at,
     package_refs: packages.map(id => ({ id })),
     note_refs: notes.map(id => ({ id })),

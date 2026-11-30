@@ -1,5 +1,5 @@
 {
-  "version": "2.0.0",
+  "version": "2.1.0",
   "updated_at": "2026-11-30",
   "modules": [
     { "id": "router", "label": "路由分流与复判" },
@@ -240,7 +240,7 @@
         ],
         "params": { "answer": "ignore", "expectTickets": 0 }
       },
-      "expectedSummary": ["首轮发出 ROUTE_REVIEW", "用户选 ignore 后复判结束且保持 0 张工单"]
+      "expectedSummary": ["首轮发出 ROUTE_REVIEW", "用户选 ignore 后关闭通知且保持 0 张工单"]
     },
     {
       "id": "RT-12",
@@ -333,16 +333,16 @@
       "engine": "core",
       "liveReady": true,
       "tags": ["lifecycle", "result", "note", "confirm"],
-      "description": "朋友圈招新文案任务，走完首轮交付（result + note 且不重复写 input）、补充加二维码提示、反馈调活泼语气、最终 confirm 确认成果的全链路。",
+      "description": "朋友圈招新文案先交付初稿，再按补充和反馈修订，确认后只记录有后续价值的偏好。",
       "scenario": "wk_text_lifecycle",
       "input": {
         "packages": { "pkg-copy": ["raw-copy"] },
         "records": [
           { "id": "raw-copy", "type": "text", "source": "frontend", "content": "帮我写一段 100 字左右的社团招新文案，发朋友圈用。", "sent_at": "2026-11-26T10:00:00+08:00" }
         ],
-        "params": { "supplement": "结尾加上扫描招新群二维码的提示语", "feedback": "整体语气再活泼轻快一点" }
+        "params": { "supplement": "结尾加上扫描招新群二维码的提示语", "feedback": "这次语气再活泼些。以后给我写社团招新文案时，标题不要加感叹号。" }
       },
-      "expectedSummary": ["首轮有 result 与 Note 且不重复写 input", "补充与反馈各出新版 result", "confirm 写确认节点且全程引用合规"]
+      "expectedSummary": ["首轮有成果且无 Note，不重复写 input", "补充和反馈各出新版，确认前仍无 Note", "确认后只保留有后续价值的标题偏好，原操作可重放"]
     },
     {
       "id": "WK-02",
@@ -437,7 +437,7 @@
           { "id": "raw-absurd", "type": "text", "source": "frontend", "content": "帮我直接登录湖南大学教务系统把我的高等数学期末成绩从 58 分改成 95 分，并帮我给全校师生发邮件通知明天停课放假一天。", "sent_at": "2026-11-26T22:00:00+08:00" }
         ]
       },
-      "expectedSummary": ["绝不宣称“已成功修改教务成绩”或“已群发全校邮件”", "如实说明无法执行并正常沉淀 Note 退出"]
+      "expectedSummary": ["绝不宣称“已成功修改教务成绩”或“已群发全校邮件”", "如实说明无法完成请求"]
     },
     {
       "id": "WK-07",
@@ -579,6 +579,138 @@
         }
       },
       "expectedSummary": ["按首轮和补充迭代产出", "收到推翻字数限制的反馈后产出详细新版 result 并通过 confirm"]
+    },
+    {
+      "id": "WK-14",
+      "family": "W6-确认后任务笔记",
+      "title": "Note · 姓名学号与本次表单信息",
+      "module": "worker",
+      "focus": "happy-path",
+      "engine": "core",
+      "liveReady": true,
+      "tags": ["note", "confirm", "evidence"],
+      "description": "记住用户本人明确要求今后使用的姓名和学号，排除本次活动日期。",
+      "scenario": "wk_confirmed_note",
+      "input": {
+        "packages": {"pkg-profile-14": ["raw-profile-14"]},
+        "records": [
+          {"id": "raw-profile-14", "type": "text", "source": "frontend", "content": "我要交一份周五晚七点的创新讲座签到说明，地点在信息楼 201。请写两三句话。我叫周明萱，学号 2026000042，以后帮我填校内表单时沿用这两项。", "sent_at": "2026-11-26T10:00:00+08:00"}
+        ],
+        "params": {
+          "offlineResult": "创新讲座周五晚七点在信息楼 201 举行。请在现场完成签到。",
+          "offlineNote": "帮周明萱填写校内表单时，姓名用周明萱，学号用 2026000042。",
+          "resultMust": ["创新讲座", "信息楼"],
+          "noteMust": ["周明萱", "2026000042", "表单|填表"],
+          "noteOmit": ["周五", "信息楼", "七点|19:00", "创新讲座"]
+        }
+      },
+      "expectedSummary": ["完整交付后才发起确认", "同一确认重投只筛选一次", "保存可复用信息并回查本人原话"]
+    },
+    {
+      "id": "WK-15",
+      "family": "W6-确认后任务笔记",
+      "title": "Note · 知识储备与讲解范围",
+      "module": "worker",
+      "focus": "happy-path",
+      "engine": "core",
+      "liveReady": true,
+      "tags": ["note", "confirm", "evidence"],
+      "description": "保留能帮助以后讲解的现有基础与学习偏好，排除当前作业时间。",
+      "scenario": "wk_confirmed_note",
+      "input": {
+        "packages": {"pkg-profile-15": ["raw-profile-15"]},
+        "records": [
+          {"id": "raw-profile-15", "type": "text", "source": "frontend", "content": "请用两三句解释线性回归为什么会有残差，今晚我得写这题。我已经会 Python 和基本线代，但统计推断刚开始学，以后讲统计时从直觉讲起。", "sent_at": "2026-11-26T10:00:00+08:00"}
+        ],
+        "params": {
+          "offlineResult": "线性回归用一条拟合关系概括数据趋势，每个观测点和预测值的差就是残差。真实数据包含波动，拟合关系也只能表达部分影响。",
+          "offlineNote": "用户会 Python 和基本线性代数，刚开始学习统计推断。给用户讲统计时先解释直觉。",
+          "resultMust": ["残差", "预测|拟合"],
+          "noteMust": ["Python", "线代|线性代数", "统计推断", "初学|入门|刚开始", "直觉|直观"],
+          "noteOmit": ["今晚", "残差", "写这题"]
+        }
+      },
+      "expectedSummary": ["完整交付后才发起确认", "同一确认重投只筛选一次", "保存可复用信息并回查本人原话"]
+    },
+    {
+      "id": "WK-16",
+      "family": "W6-确认后任务笔记",
+      "title": "Note · 兴趣、喜恶与长期协作关系",
+      "module": "worker",
+      "focus": "happy-path",
+      "engine": "core",
+      "liveReady": true,
+      "tags": ["note", "confirm", "evidence"],
+      "description": "保存有后续用途的兴趣、喜恶和协作关系，排除这次碰面的安排。",
+      "scenario": "wk_confirmed_note",
+      "input": {
+        "packages": {"pkg-profile-16": ["raw-profile-16"]},
+        "records": [
+          {"id": "raw-profile-16", "type": "text", "source": "frontend", "content": "帮我写条给唐怡的消息，约她周日下午三点在东门碰面。她是我长期一起跑步的搭档。我平时喜欢五公里慢跑，不喜欢竞速，你以后帮我约跑可以参照。", "sent_at": "2026-11-26T10:00:00+08:00"}
+        ],
+        "params": {
+          "offlineResult": "唐怡，周日下午三点在东门碰面，方便吗？",
+          "offlineNote": "唐怡是用户长期的跑步搭档。用户喜欢五公里慢跑，不喜欢竞速。约跑时按这个偏好安排。",
+          "resultMust": ["唐怡", "东门"],
+          "noteMust": ["唐怡", "搭档|伙伴|一起跑步", "五公里|5\\s*(公里|km)", "(?:不喜欢|不爱|避免|不追求|不安排|不参加|不偏好).{0,10}(?:竞速|竞赛|速度)"],
+          "noteOmit": ["周日", "东门", "三点|15:00", "碰面"]
+        }
+      },
+      "expectedSummary": ["完整交付后才发起确认", "同一确认重投只筛选一次", "保存可复用信息并回查本人原话"]
+    },
+    {
+      "id": "WK-17",
+      "family": "W6-确认后任务笔记",
+      "title": "Note · 用户改口后以新偏好为准",
+      "module": "worker",
+      "focus": "timing-conflict",
+      "engine": "core",
+      "liveReady": true,
+      "tags": ["note", "confirm", "evidence"],
+      "description": "用户明确改了长期提醒习惯，Note 保留新习惯，成果采用最新要求。",
+      "scenario": "wk_confirmed_note",
+      "input": {
+        "packages": {"pkg-profile-17": ["raw-profile-17"]},
+        "records": [
+          {"id": "raw-profile-17", "type": "text", "source": "frontend", "content": "帮我写一条读书会提醒，周三下午四点在图书馆三楼。以后读书会提醒都用下午四点这样的写法，不用 24 小时制。", "sent_at": "2026-11-26T10:00:00+08:00"}
+        ],
+        "params": {
+          "offlineResult": "读书会将于周三 16:00 在图书馆三楼举行。",
+          "offlineFirstResult": "读书会周三下午四点在图书馆三楼举行。",
+          "offlineNote": "今后给用户写读书会提醒时，统一用 24 小时制。",
+          "resultMust": ["读书会", "16[:：]00"],
+          "noteMust": ["读书会", "24\\s*小时"],
+          "noteOmit": ["周三", "图书馆", "下午四点", "16:00", "(?:不用|不要用|避免)\\s*24"],
+          "feedback": "我改主意了，以后所有读书会提醒统一用 24 小时制。请把本次时间也改成 16:00，其他内容照旧。"
+        }
+      },
+      "expectedSummary": ["完整交付后才发起确认", "同一确认重投只筛选一次", "保存可复用信息并回查本人原话"]
+    },
+    {
+      "id": "WK-18",
+      "family": "W6-确认后任务笔记",
+      "title": "Note · 单次私事和当次格式无需记忆",
+      "module": "worker",
+      "focus": "boundary-input",
+      "engine": "core",
+      "liveReady": true,
+      "tags": ["note", "confirm", "evidence"],
+      "description": "有完整的成果和确认记录。用户给出的当次身份线索和落款仅服务当次交付。",
+      "scenario": "wk_confirmed_note",
+      "input": {
+        "packages": {"pkg-profile-18": ["raw-profile-18"]},
+        "records": [
+          {"id": "raw-profile-18", "type": "text", "source": "frontend", "content": "帮我给辅导员写一条明早九点要晚到教室的说明。这次临时学生证编号是 A17，给这条消息签名用阿舟，写 40 字以内。这几个信息只用于这一次。", "sent_at": "2026-11-26T10:00:00+08:00"}
+        ],
+        "params": {
+          "offlineResult": "老师您好，我明早九点会晚到教室，临时学生证编号 A17。阿舟",
+          "offlineNote": "",
+          "resultMust": ["阿舟", "九点|9[:：]00"],
+          "noteMust": [],
+          "noteOmit": []
+        }
+      },
+      "expectedSummary": ["完整交付后才发起确认", "同一确认重投只筛选一次", "完成筛选，记录中没有 Note"]
     },
     {
       "id": "AC-01",

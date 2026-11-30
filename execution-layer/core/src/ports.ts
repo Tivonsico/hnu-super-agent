@@ -18,13 +18,15 @@ export type Tool = {
 
 export type AgentSpec = {
   sessionId: string
-  role: "router" | "worker" | "dreamer"
+  role: "router" | "worker" | "dreamer" | "note"
   cwd: string
-  prompt: string // 角色模板与顶层记忆
+  prompt: string
+  guidance?: string
   tools: Tool[]
+  worker?: AgentSpec
 }
 
-export type RunEnd = { ok: boolean; text: string } // ok 为 false 表示异常退出；text 为最终回复
+export type RunEnd = { ok: boolean; text: string; aborted?: boolean; error?: { code?: string; message: string; status?: number } } // ok 为 false 表示异常退出；text 为最终回复
 
 export interface Agent {
   // AgentDelivery.send：同一 requestId 只投递一次

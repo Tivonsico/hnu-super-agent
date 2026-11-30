@@ -59,6 +59,7 @@ export async function makeOrchestrator(store) {
   const o = new Orchestrator({ superdot, files, loop, store: new MessageTools(store) })
   return { o, root, superdot, files, ctx, dispose: async () => {
     await o.stopPackages()
+    await o.stopConfirmedNotes()
     await ctx.fiber.dispose()
     await rm(root, { recursive: true, force: true })
   } }

@@ -51,7 +51,11 @@ export async function apply(ctx: Context, config: HnuConfig): Promise<void> {
   ctx.effect(() => () => o.memory.stop())
   await o.memory.start(id => runDreamer(o, loop, id))
   await o.resumePackages()
-  ctx.effect(() => () => o.stopPackages())
+  await o.resumeConfirmedNotes()
+  ctx.effect(() => async () => {
+    await o.stopPackages()
+    await o.stopConfirmedNotes()
+  })
   if (process.env.SUPERDOT_RUNTIME_ID) {
     ctx.effect(() => ctx.webServer.register({
       kind: "exact", path: "/superdot-runtime",

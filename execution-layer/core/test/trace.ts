@@ -63,6 +63,7 @@ export class Tracer {
 function summarizeTool(name: string, args: any, out: any): string {
   const code = out && typeof out === "object" && "code" in out ? String(out.code) : typeof out === "string" ? "PATH" : Array.isArray(out) ? `${out.length}条` : "OK"
   if (name === "createTicket") return `建单 ${args?.ticket_id ?? ""}「${args?.title ?? ""}」→ ${code}`
+  if (name === "publishResult") return `交付成果 ${args?.node_id ?? ""} → ${code}`
   if (name === "appendTicketNote") return `追加 ${args?.node?.kind ?? ""} 节点 ${args?.node?.node_id ?? ""} → ${code}`
   if (name === "mergeTickets") return `合并 ${args?.source_ticket_id ?? ""} → ${args?.target_ticket_id ?? ""} → ${code}`
   if (name === "recordNotification") return `发通知 ${args?.code ?? ""} (${args?.notification_id ?? ""}) → ${code}`
@@ -73,13 +74,16 @@ function summarizeTool(name: string, args: any, out: any): string {
   return `${name} → ${code}`
 }
 
-function summarizeBinding(role: "router" | "worker", text: string): { summary: string; parsed: unknown } {
+const ROLE_LABEL = { router: "Router", worker: "Worker", note: "Note", dreamer: "Dreamer" }
+
+function summarizeBinding(role: AgentSpec["role"], text: string): { summary: string; parsed: unknown } {
   try {
     const b = JSON.parse(text)
     if (role === "router") {
       if (b.notification) return { summary: `包 ${b.package_id} 复判（${b.notification.code}${b.notification.answer ? `: ${b.notification.answer}` : ""}）`, parsed: b }
       return { summary: `包 ${b.package_id} → 拟建单号 ${b.new_ticket_id}`, parsed: b }
     }
+    if (role === "note") return { summary: `工单 ${b.ticket_id} 确认成果 ${b.result_node_id}`, parsed: b }
     const inp = b.input ?? {}
     if (inp.kind === "package") return { summary: `工单 ${b.ticket_id} 收包 ${inp.package_ref?.id}（${inp.input_node_id}）`, parsed: b }
     if (inp.kind === "operation") return { summary: `工单 ${b.ticket_id} 收操作 ${inp.operation_id}`, parsed: b }
@@ -92,7 +96,7 @@ function summarizeBinding(role: "router" | "worker", text: string): { summary: s
 }
 
 // 包裹一组工具：在调用入口占位，确保因果时间序清晰（先角色调工具，再下层存储响应）。
-export function traceTools(role: "router" | "worker", tools: Tool[], tracer: Tracer): Tool[] {
+export function traceTools(role: AgentSpec["role"], tools: Tool[], tracer: Tracer): Tool[] {
   return tools.map(t => ({
     ...t,
     async execute(args: unknown) {
@@ -114,22 +118,29 @@ export function traceTools(role: "router" | "worker", tools: Tool[], tracer: Tra
   }))
 }
 
-// 包裹任意 AgentLoop（FakeLoop 或真实 DshAgentLoop），全程采集会话、投递、工具调用、取消与收尾。
-export function traceLoop<T extends LoopPort>(inner: T, tracer: Tracer): T {
-  const wrapTools = (role: "router" | "worker", tools: Tool[]): Tool[] => traceTools(role, tools, tracer)
+function promptParts(spec: AgentSpec) {
+  return {
+    prompt: spec.prompt,
+    guidance: spec.guidance,
+    tools: spec.tools.map(({ name, description, parameters }) => ({ name, description, parameters })),
+  }
+}
 
-  const wrapAgent = (role: "router" | "worker", sessionId: string, a: Agent): Agent => ({
+export function traceLoop<T extends LoopPort>(inner: T, tracer: Tracer): T {
+  const wrapTools = (role: AgentSpec["role"], tools: Tool[]): Tool[] => traceTools(role, tools, tracer)
+
+  const wrapAgent = (role: AgentSpec["role"], sessionId: string, a: Agent): Agent => ({
     async send(requestId, text, mode) {
       const { summary, parsed } = summarizeBinding(role, text)
-      tracer.emit("host", "delivery", `宿主交付 ${role === "router" ? "Router" : "Worker"} (${mode})`, {
+      tracer.emit("host", "delivery", `宿主交付 ${ROLE_LABEL[role]} (${mode})`, {
         target: role,
         summary,
-        detail: { requestId, mode, binding: parsed },
+        detail: { requestId, mode, sessionId, binding: parsed },
       })
       return a.send(requestId, text, mode)
     },
     cancel() {
-      tracer.emit("host", "cancel", `取消活跃 ${role === "router" ? "Router" : "Worker"}`, {
+      tracer.emit("host", "cancel", `取消活跃 ${ROLE_LABEL[role]}`, {
         target: role,
         summary: sessionId,
       })
@@ -138,9 +149,9 @@ export function traceLoop<T extends LoopPort>(inner: T, tracer: Tracer): T {
     async idle(): Promise<RunEnd> {
       const s = performance.now()
       const end = await a.idle()
-      const title = end.ok ? `${role === "router" ? "Router" : "Worker"} 本轮结束`
-        : end.aborted ? `${role === "router" ? "Router" : "Worker"} 被取消`
-        : `${role === "router" ? "Router" : "Worker"} 异常退出`
+      const title = end.ok ? `${ROLE_LABEL[role]} 本轮结束`
+        : end.aborted ? `${ROLE_LABEL[role]} 被取消`
+        : `${ROLE_LABEL[role]} 异常退出`
       tracer.emit(role, "turn_end", title, {
         target: "host",
         summary: end.error ? `${end.error.status ?? end.error.code ?? "ERR"}: ${end.error.message}` : (end.text || "(无文本回复)").slice(0, 120),
@@ -157,10 +168,10 @@ export function traceLoop<T extends LoopPort>(inner: T, tracer: Tracer): T {
     get(target, prop, recv) {
       if (prop === "create") {
         return async (spec: AgentSpec) => {
-          tracer.emit("host", "session", `创建 ${spec.role === "router" ? "Router" : "Worker"} 会话`, {
+          tracer.emit("host", "session", `创建 ${ROLE_LABEL[spec.role]} 会话`, {
             target: spec.role,
             summary: `${spec.sessionId}（工具 ${spec.tools.length} 个）`,
-            detail: { sessionId: spec.sessionId, cwd: spec.cwd, tools: spec.tools.map(t => t.name) },
+            detail: { sessionId: spec.sessionId, cwd: spec.cwd, ...promptParts(spec) },
           })
           const a = await target.create({ ...spec, tools: wrapTools(spec.role, spec.tools) })
           return wrapAgent(spec.role, spec.sessionId, a)
@@ -168,10 +179,10 @@ export function traceLoop<T extends LoopPort>(inner: T, tracer: Tracer): T {
       }
       if (prop === "resume") {
         return async (spec: AgentSpec) => {
-          tracer.emit("host", "session", `续用 ${spec.role === "router" ? "Router" : "Worker"} 会话`, {
+          tracer.emit("host", "session", `续用 ${ROLE_LABEL[spec.role]} 会话`, {
             target: spec.role,
             summary: spec.sessionId,
-            detail: { sessionId: spec.sessionId, cwd: spec.cwd },
+            detail: { sessionId: spec.sessionId, cwd: spec.cwd, ...promptParts(spec) },
           })
           const a = await target.resume({ ...spec, tools: wrapTools(spec.role, spec.tools) })
           return wrapAgent(spec.role, spec.sessionId, a)
@@ -252,13 +263,14 @@ export async function buildDatasetStore(c: BenchCase, rootDir: string): Promise<
 
   for (const r of c.input.records ?? []) {
     metaMap.set(r.id, r)
+    const frontend = r.source === "frontend"
     const base = {
       ref: { id: r.id },
       source: r.source ?? "qq",
-      account_id: "hnu-acc-1",
-      conversation_id: r.conversation_id ?? "campus-group-1",
+      account_id: frontend ? "local" : "hnu-acc-1",
+      conversation_id: r.conversation_id ?? (frontend ? "global-input" : "campus-group-1"),
       message_id: `msg-${r.id}`,
-      sender_id: r.sender_id ?? "student-1",
+      sender_id: r.sender_id ?? (frontend ? "user" : "student-1"),
       sent_at: r.sent_at ?? "2026-11-26T10:00:00+08:00",
       reply_to_message_id: null,
       content: r.content,
@@ -364,9 +376,10 @@ export class FakeLoop implements LoopPort {
       try {
         while (queue.length > 0) {
           const item = queue.shift()!
-          const turns = loop.script[spec.sessionId] ?? loop.script[spec.role] ?? []
-          const n = loop.seen[spec.sessionId] ?? 0
-          loop.seen[spec.sessionId] = n + 1
+          const scriptKey = spec.role === "note" ? "note" : spec.sessionId
+          const turns = loop.script[scriptKey] ?? loop.script[spec.role] ?? []
+          const n = loop.seen[scriptKey] ?? 0
+          loop.seen[scriptKey] = n + 1
           const turn = turns[n]
           const binding = JSON.parse(item.text)
           const out = turn ? await turn({ binding, tool, spec, signal: ac.signal }) : undefined
@@ -522,6 +535,6 @@ export async function bootLiveEnv(c: BenchCase, tracer: Tracer) {
   const http = new Http(o)
   return {
     root, superdot, files, o, http, ctx,
-    dispose: async () => { await o.stopPackages(); await ctx.fiber.dispose(); await rm(root, { recursive: true, force: true }) },
+    dispose: async () => { await o.stopPackages(); await o.stopConfirmedNotes(); await ctx.fiber.dispose(); await rm(root, { recursive: true, force: true }) },
   }
 }

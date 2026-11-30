@@ -7,7 +7,7 @@ import { Files } from "../src/files.ts"
 import { Http } from "../src/http.ts"
 import { MessageTools } from "../src/message-tools.ts"
 import { Orchestrator } from "../src/orchestrator.ts"
-import { newTicketId, routerSessionId, workerSessionId } from "../src/ids.ts"
+import { key, newTicketId, routerSessionId, workerSessionId } from "../src/ids.ts"
 import { FakeLoop, type Turn } from "./fake-loop.ts"
 import type { MessageStore } from "../src/ports.ts"
 
@@ -17,13 +17,13 @@ const store: MessageStore = {
   download: async raw => `/dl/${raw}/f`,
 }
 let tick = 0
-const setup = (script: Record<string, Turn[]> = {}) => {
+const setup = (script: Record<string, Turn[]> = {}, messages = store) => {
   tick = 0
   return mkdtemp(join(tmpdir(), "hnu-")).then(dot => {
     const files = new Files(dot)
     const loop = new FakeLoop(script)
     const o = new Orchestrator({
-      superdot: dot, files, loop, store: new MessageTools(store),
+      superdot: dot, files, loop, store: new MessageTools(messages),
       prompts: { router: "R", worker: "W" }, clock: () => `2026-11-17T20:30:${String(tick++).padStart(2, "0")}+08:00`,
     })
     return { dot, files, loop, o }
@@ -108,14 +108,22 @@ test("notify 去重：同包第二次返回 REPLAYED，不再启动 Router", asy
   assert.equal(loop.deliveries.length, before)
 })
 
-test("notify 归入：Router 回复目标工单，宿主把包以 steer 交付目标 Worker", async () => {
+test("notify 归入：Router 选择目标工单，宿主把包以 steer 交付目标 Worker", async () => {
   const pkg1 = "pkg-017", tid = newTicketId(pkg1), pkg2 = "pkg-021"
-  const attachTurn: Turn = async () => ({ text: JSON.stringify({ ticket_id: tid, package_ref: { id: pkg2 } }) })
-  const { o, loop } = await setup({
+  const attachTurn: Turn = async ({ tool }) => {
+    assert.deepEqual(await tool("attachToTicket", { ticket_id: tid }), { code: "INVALID_INPUT" })
+    await tool("readCandidateTickets", {})
+    assert.deepEqual(await tool("attachToTicket", { ticket_id: tid }), { code: "OK" })
+  }
+  const { o, files, loop } = await setup({
     [routerSessionId(pkg1)]: [createTurn(tid)],
     [routerSessionId(pkg2)]: [attachTurn],
     [workerSessionId(tid)]: [async () => {}, async ({ binding, tool }) => {
-      await tool("appendTicketNote", { ticket_id: tid, node: { node_id: binding.input.input_node_id, kind: "input", text: "补充要求。", refs: [{ kind: "package", id: pkg2 }] } })
+      const input = (await files.ticket(tid))?.nodes.find(node => node.node_id === binding.input.input_node_id)
+      assert.ok(input?.refs.some(ref => ref.kind === "package" && ref.id === pkg2))
+      assert.deepEqual(await tool("appendTicketNote", { ticket_id: tid, node: { node_id: input.node_id, kind: "input",
+        text: "旧会话补充摘要。", refs: [{ kind: "package", id: pkg2 }] } }), { code: "REPLAYED" })
+      assert.equal((await tool("publishResult", { node_id: tid + "/2", content: "新版成果" })).code, "OK")
     }],
   })
   await o.notify({ id: pkg1 })
@@ -125,8 +133,32 @@ test("notify 归入：Router 回复目标工单，宿主把包以 steer 交付�
   const t = (await o.getTicket(tid))!
   const input = t.nodes.find(n => n.node_id === `${tid}/package-${pkg2}`)!
   assert.equal(input.kind, "input")
+  assert.equal(t.nodes.at(-1)?.kind, "result")
   assert.deepEqual(t.package_refs, [{ id: pkg1 }, { id: pkg2 }])
   assert.equal(loop.deliveries.find(d => d.text.includes(`package-${pkg2}`))!.mode, "steer")
+})
+
+test("用户选定仍可见的归入目标，宿主直接投递，通知重放不重复登记", async () => {
+  const base = "explicit-route-base", pkg = "explicit-route-followup", tid = newTicketId(base)
+  const answer = "attach:" + tid
+  const { o, loop } = await setup({
+    [routerSessionId(base)]: [createTurn(tid)],
+    [routerSessionId(pkg)]: [async ({ tool }) => {
+      await tool("recordNotification", {
+        notification_id: "choose-route", code: "ROUTE_REVIEW", content: "归入这份工单吗？",
+        occurred_at: "2026-11-17T20:30:00+08:00", package_ref: { id: pkg }, options: [{ value: answer, label: "归入" }],
+      })
+    }],
+  })
+  for (const id of [base, pkg]) {
+    await o.notify({ id })
+    await o.waitForPackageWork()
+  }
+  assert.equal((await o.handleNotification("choose-route", answer)).code, "OK")
+  assert.equal((await o.handleNotification("choose-route", answer)).code, "REPLAYED")
+  await o.waitForPackageWork()
+  assert.equal(loop.deliveries.filter(delivery => delivery.sessionId === routerSessionId(pkg)).length, 1)
+  assert.equal((await o.getTicket(tid))?.nodes.filter(node => node.kind === "input").length, 1)
 })
 
 test("用户 supplement：写 input 节点并 steer 交付；去重返回 REPLAYED", async () => {
@@ -179,15 +211,97 @@ test("用户 stop：顶层记忆无法读取时仍取消 Worker 并隐藏工单"
   assert.ok(loop.cancelled.includes(workerSessionId(tid)))
 })
 
-test("confirm：宿主直接写 confirm 节点，返回新 node_id", async () => {
+test("确认先保存成果回执，Note 未发布时重启后只补交一份", async t => {
   const pkg = "pkg-017", tid = newTicketId(pkg)
-  const { o, files } = await setup({ [routerSessionId(pkg)]: [createTurn(tid)], [workerSessionId(tid)]: [async () => {}] })
+  const first = { ref: { id: "original" }, type: "text" as const, source: "frontend", account_id: "local",
+    conversation_id: "global-input", message_id: "original", sender_id: "user", sent_at: "2026-11-17T20:29:00+08:00",
+    reply_to_message_id: null, content: "以后志愿活动的 PPT 用学校模板。" }
+  const history = { ...first, ref: { id: "history" }, package_role: "history" as const, content: "过去的历史要求。" }
+  const later = { ...first, ref: { id: "future" }, sent_at: "2026-11-17T20:31:00+08:00", content: "确认后收到的新偏好。" }
+  const unverified = { ...first, ref: { id: "other" }, source: "qq", sender_id: "other", content: "群里其他人的建议。" }
+  const messages: MessageStore = { ...store,
+    readPackage: async () => ({ code: "OK", records: [first, history, later, unverified], missing_refs: [] }),
+    readRawInBatch: async ids => ({ code: "OK", records: [first, history, later, unverified].filter(record => ids.includes(record.ref.id)), missing_refs: [] }),
+  }
+  const { o, files, loop, dot } = await setup({
+    [routerSessionId(pkg)]: [createTurn(tid)], [workerSessionId(tid)]: [async () => {}],
+    note: [async () => ({ ok: false })],
+  }, messages)
+  t.after(() => o.stopConfirmedNotes())
+  const at = "2026-11-17T20:30:00+08:00"
+  const result = tid + "/result"
   await o.notify({ id: pkg })
   await o.waitForPackageWork()
-  await files.append(tid, { node_id: tid + "/result", kind: "result", text: "成果", refs: [], created_at: new Date().toISOString() })
-  const r = await o.confirm({ operation: "confirm", operation_id: "u-026", ticket_id: tid, node_id: `${tid}/result` })
-  assert.equal((r as any).code, "OK")
-  assert.equal((await o.getTicket(tid))!.nodes.at(-1)!.kind, "confirm")
+  await files.append(tid, { node_id: result, kind: "result", text: "成果", refs: [], created_at: at })
+  const request = { operation: "confirm", operation_id: "u-026", ticket_id: tid, node_id: result } as const
+  const nodeId = `${tid}/operation-${request.operation_id}`
+  assert.deepEqual(await o.confirm(request), { code: "OK", operation_id: request.operation_id, ticket_id: tid, node_id: nodeId })
+  await o.waitForConfirmedNotes()
+  await o.stopConfirmedNotes()
+  assert.equal(loop.deliveries.filter(d => d.sessionId === workerSessionId(tid) && d.mode === "steer" && JSON.parse(d.text).kind === "confirm").length, 1)
+  assert.deepEqual((await o.getTicket(tid))?.note_refs, [])
+  assert.equal((await o.getTicket(tid))?.nodes.at(-1)?.kind, "confirm")
+
+  await files.append(tid, { node_id: tid + "/later", kind: "input", text: "确认后收到的新输入", refs: [{ kind: "package", id: "later-package" }], created_at: at })
+  const recoveryLoop = new FakeLoop({ note: [async ({ binding, tool }) => {
+    assert.equal(binding.result_node_id, result)
+    assert.equal(binding.confirm_node_id, nodeId)
+    assert.equal(binding.confirmed_result, "成果")
+    assert.deepEqual(binding.user_words, [{ text: first.content, sent_at: first.sent_at }])
+    assert.deepEqual(await tool("publishConfirmedNote", { content: "志愿活动 PPT 用学校模板。" }), { code: "OK" })
+  }] })
+  const recovered = new Orchestrator({ superdot: dot, files: new Files(dot), loop: recoveryLoop, store: new MessageTools(messages) })
+  t.after(() => recovered.stopConfirmedNotes())
+  await recovered.resumeConfirmedNotes()
+  await recovered.waitForConfirmedNotes()
+  assert.deepEqual(await recovered.confirm(request), { code: "REPLAYED", operation_id: request.operation_id, ticket_id: tid, node_id: nodeId })
+  await recovered.resumeConfirmedNotes()
+  await recovered.waitForConfirmedNotes()
+  const references = (await recovered.getTicket(tid))?.note_refs ?? []
+  assert.equal(references.length, 1)
+  assert.equal(recoveryLoop.deliveries.filter(d => d.sessionId === workerSessionId(tid) && d.mode === "steer" && JSON.parse(d.text).kind === "confirm").length, 1)
+  const note = await recovered.readCommittedNote({ note_id: references[0].id })
+  assert.equal(note.code, "OK")
+  assert.ok(note.note.evidence_refs.some(ref => ref.kind === "node" && ref.id === result))
+  assert.ok(!note.note.evidence_refs.some(ref => ref.kind === "node" && ref.id === tid + "/later"))
+  messages.readPackage = async () => ({ code: "STORE_UNAVAILABLE" })
+  const evidence = await recovered.readNoteEvidence({ note_id: references[0].id })
+  assert.equal(evidence.code, "OK")
+  assert.deepEqual(evidence.records.map(record => [record.ref.id, record.sender_is_confirmed_user]), [["original", true]])
+})
+
+test("Note 按时序读取跨渠道原话，无可复用内容时不发布或重复筛选", async t => {
+  const pkg = "pkg-empty-note", tid = newTicketId(pkg), result = tid + "/result"
+  const old = "这次把活动图放首页。", next = "这次把活动图移到最后一页。"
+  const message = { ...store, readPackage: async () => ({ code: "OK" as const, missing_refs: [], records: [{
+    ref: { id: "chat-reply" }, type: "text" as const, source: "frontend", sent_at: "2026-11-17T20:30:03+08:00",
+    account_id: "local", conversation_id: "global-input", message_id: "chat-reply", sender_id: "user",
+    reply_to_message_id: null, content: next,
+  }] }) }
+  const { o, files, loop, dot } = await setup({
+    [routerSessionId(pkg)]: [createTurn(tid)],
+    note: [async ({ binding, tool }) => {
+      assert.deepEqual(binding.user_words.map((word: { text: string }) => word.text), [old, next])
+      assert.ok(binding.user_words.every((word: { sent_at: string }) => Number.isFinite(Date.parse(word.sent_at))))
+      assert.deepEqual(await tool("publishConfirmedNote", { content: "" }), { code: "OK" })
+    }],
+  }, message)
+  t.after(() => o.stopConfirmedNotes())
+  await o.notify({ id: pkg })
+  await o.waitForPackageWork()
+  assert.equal((await o.action({ operation: "supplement", operation_id: "u-before-message", ticket_id: tid, text: old })).code, "ACCEPTED")
+  await files.append(tid, { node_id: result, kind: "result", text: "课程材料", refs: [], created_at: "2026-11-17T20:32:00+08:00" })
+  const request = { operation: "confirm", operation_id: "u-empty-note", ticket_id: tid, node_id: result } as const
+  assert.equal((await o.confirm(request)).code, "OK")
+  await o.waitForConfirmedNotes()
+  await o.stopConfirmedNotes()
+  const reopened = new Orchestrator({ superdot: dot, files: new Files(dot), loop, store: new MessageTools(store) })
+  t.after(() => reopened.stopConfirmedNotes())
+  assert.equal((await reopened.confirm(request)).code, "REPLAYED")
+  await reopened.resumeConfirmedNotes()
+  await reopened.waitForConfirmedNotes()
+  assert.deepEqual((await reopened.getTicket(tid))?.note_refs, [])
+  assert.equal(loop.deliveries.filter(d => d.sessionId === workerSessionId(tid) && d.mode === "steer" && JSON.parse(d.text).kind === "confirm").length, 1)
 })
 
 test("用户 merge：暂停源单、交目标 Worker 调 mergeTickets，源单移出候选", async () => {
@@ -364,7 +478,7 @@ test("同一工单的归入包依次执行，其他工单可以同时交付", { 
   const attach: Turn = async ({ binding }) => ({
     text: JSON.stringify({ ticket_id: tid, package_ref: { id: binding.package_id } }),
   })
-  const { o, loop } = await setup({
+  const { o, files, loop } = await setup({
     [routerSessionId(original)]: [createTurn(tid)],
     [routerSessionId(other)]: [createTurn(otherId)],
     [workerSessionId(tid)]: [async () => { entered.resolve(); await release.promise }],
@@ -376,6 +490,8 @@ test("同一工单的归入包依次执行，其他工单可以同时交付", { 
   for (const id of [...packages, other]) await o.notify({ id })
   try {
     await finishedOther.promise
+    assert.ok(await files.getRecord("package-done", original))
+    assert.equal(await files.getRecord("worker-package-done", key(tid, original)), undefined)
     assert.equal(loop.deliveries.filter(d => d.sessionId === workerSessionId(tid)).length, 1)
   } finally {
     release.resolve()

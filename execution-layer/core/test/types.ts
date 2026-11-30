@@ -1,4 +1,5 @@
 // 静态基准测试集、差分场景族、执行流轨迹与运行报告的类型定义。
+import type { Note } from "../src/types.ts"
 
 export type BenchModule =
   | "router"
@@ -20,7 +21,7 @@ export type BenchFocus =
 export type BenchEngine = "core" | "dsh"
 export type RunMode = "offline" | "live"
 
-export type TraceActor = "watchdog" | "user" | "host" | "router" | "worker" | "store" | "system"
+export type TraceActor = "watchdog" | "user" | "host" | "router" | "worker" | "note" | "dreamer" | "store" | "system"
 export type TraceKind =
   | "http"
   | "session"
@@ -110,6 +111,8 @@ export type FilterOptions = {
   limit?: number
 }
 
+export type NoteOutcome = { ticket_id: string; confirm_node_id: string; state: "saved" | "empty" | "pending"; note_id?: string }
+
 export type CaseResult = {
   case: BenchCase
   mode: RunMode
@@ -122,12 +125,15 @@ export type CaseResult = {
   snapshot?: {
     tickets: unknown[]
     notifications: unknown[]
+    notes?: Note[]
+    note_outcomes?: NoteOutcome[]
   }
   error?: string
 }
 
 export type SuiteReport = {
   generated_at: string
+  model?: string
   mode: RunMode
   total: number
   passed: number

@@ -21,18 +21,28 @@ export function orderBatch(records: RawRecord[], order: string[]): RawBatch {
   return { code: "OK", records: found, missing_refs: missing }
 }
 
+function confirmedFrontend(batch: RawBatch): RawBatch {
+  return { ...batch, records: batch.records.map(record =>
+    record.sender_is_confirmed_user === undefined && record.source === "frontend" &&
+      record.account_id === "local" && record.conversation_id === "global-input" && record.sender_id === "user"
+      ? { ...record, sender_is_confirmed_user: true } : record) }
+}
+
 export class MessageTools {
   private store: MessageStore
   constructor(store: MessageStore) { this.store = store }
 
-  readPackage = (args: { package_id: string }): Promise<RawBatch | StoreError<"INVALID_INPUT" | "REF_NOT_FOUND" | "STORE_UNAVAILABLE">> =>
-    nonEmpty(args.package_id) ? this.store.readPackage(args.package_id) : Promise.resolve({ code: "INVALID_INPUT" })
+  async readPackage(args: { package_id: string }): Promise<RawBatch | StoreError<"INVALID_INPUT" | "REF_NOT_FOUND" | "STORE_UNAVAILABLE">> {
+    if (!nonEmpty(args.package_id)) return { code: "INVALID_INPUT" }
+    const res = await this.store.readPackage(args.package_id)
+    return res.code === "OK" ? confirmedFrontend(res) : res
+  }
 
   async readRawInBatch(args: { raw_ids: string[] }): Promise<RawBatch | StoreError<"INVALID_INPUT" | "STORE_UNAVAILABLE">> {
     if (!Array.isArray(args.raw_ids) || !args.raw_ids.every(nonEmpty)) return { code: "INVALID_INPUT" }
     if (args.raw_ids.length === 0) return { code: "OK", records: [], missing_refs: [] }
     const res = await this.store.readRawInBatch(args.raw_ids)
-    return res.code === "OK" ? orderBatch(res.records, args.raw_ids) : res
+    return res.code === "OK" ? orderBatch(confirmedFrontend(res).records, args.raw_ids) : res
   }
 
   // Worker/宿主下载：授权核验由上层（宿主）完成，这里仅转调消息层并归一化错误。
