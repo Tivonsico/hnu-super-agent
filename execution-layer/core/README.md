@@ -24,12 +24,12 @@ test/                                   静态差分 Benchmark（80 条 / 29 族
   benchmark.test.ts                     node:test 桥接入口（保持 npm test 一键跑全量离线基准）
   agent-cli.ts                          【封装 1 · Agent/开发者 CLI】筛选抽样、轨迹排错、JSON 与基线对比
   viewer.ts                             【封装 2 · 用户可视化工作台】本机 Web 可视化执行流与静态 HTML 导出
-live/                                   原有真实 DeepSeek 模型独立冒烟脚本（router 10 项、worker 18 项）
+live/                                   真实 DeepSeek 模型独立冒烟脚本（router 7 项、worker 18 项），密钥读取 `../API_KEY.txt`（Anthropic 端点）
 ```
 
 ## 运行 Benchmark
 
-### 1. 一键全量离线验收（零网络、零 API key，约 8.5 秒）
+### 1. 一键全量离线验收（零网络、零 API key）
 
 ```bash
 npm test

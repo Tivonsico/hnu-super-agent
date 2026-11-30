@@ -1,6 +1,5 @@
 // 无侵入执行流采集器、静态数据集 Store、可控 FakeLoop 与真实 DSH 栈启动器。
 // 仅在 test/ 层通过端口装饰器捕获全程轨迹，不修改 src/ 任何一行代码。
-import { readFileSync } from "node:fs"
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
@@ -22,6 +21,7 @@ import { Orchestrator } from "../src/orchestrator.ts"
 import { loadPrompts } from "../src/prompts.ts"
 import type { Agent, AgentLoop as LoopPort, AgentSpec, MessageStore, RunEnd, Tool } from "../src/ports.ts"
 import type { RawRecord } from "../src/types.ts"
+import { loadApiKey } from "./api-key.ts"
 import type { AssertionResult, BenchCase, BenchRecord, TraceActor, TraceEvent, TraceKind } from "./types.ts"
 
 // —— 全程执行轨迹记录器 ——
@@ -491,11 +491,9 @@ export async function seedSuperdot(c: BenchCase, superdot: string): Promise<void
 }
 
 export async function bootLiveEnv(c: BenchCase, tracer: Tracer, opts: { workspaceRoot?: string; requireNote?: boolean } = {}) {
-  const raw = readFileSync(new URL("../../../API_KEY.txt", import.meta.url), "utf8")
-  const conf = JSON.parse(raw.split("\n")[0])
-  const model = /model_name\s*:\s*"([^"]+)"/.exec(raw)?.[1] ?? "deepseek-v4.1-flash"
-  process.env.DEEPSEEK_API_KEY = conf.key
-  process.env.DEEPSEEK_BASE_URL = conf.url
+  const { key, url, model } = loadApiKey()
+  process.env.DEEPSEEK_API_KEY = key
+  process.env.DEEPSEEK_BASE_URL = url
 
   const root = await mkdtemp(join(tmpdir(), "hnu-bench-live-"))
   const superdot = join(root, "superdot")

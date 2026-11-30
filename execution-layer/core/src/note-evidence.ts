@@ -1,1 +1,1 @@
-export * from "../../../../storage-layer/src/note-evidence.ts"
+export * from "../../../storage-layer/src/note-evidence.ts"

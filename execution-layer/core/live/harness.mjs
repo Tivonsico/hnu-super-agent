@@ -1,6 +1,5 @@
 // 真实 API 场景测试台：真实 DSH 栈 + 真实模型 + 真实 Orchestrator，MessageStore 用内存假件。
 // 手动跑（需网络与 key），不进 node --test。
-import { readFileSync } from "node:fs"
 import { mkdtemp, mkdir } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -16,16 +15,12 @@ import { Files } from "../src/files.ts"
 import { MessageTools } from "../src/message-tools.ts"
 import { Orchestrator } from "../src/orchestrator.ts"
 import { DshAgentLoop } from "../src/dsh/loop.ts"
+import { loadApiKey } from "../test/api-key.ts"
 
-// 环境变量配置优先；已有联调配置文件继续可用。
-const raw = process.env.DEEPSEEK_API_KEY ? "" : readFileSync(new URL("../../../API_KEY.txt", import.meta.url), "utf8")
-const conf = raw ? JSON.parse(raw.split("\n")[0]) : {}
-export const MODEL = process.env.DEEPSEEK_MODEL || /model_name\s*:\s*"([^"]+)"/.exec(raw)?.[1] || "deepseek-flash"
-process.env.DEEPSEEK_API_KEY ||= conf.key
-const endpoint = process.env.DEEPSEEK_BASE_URL || conf.url || "https://api.deepseek.com"
-process.env.DEEPSEEK_BASE_URL = endpoint.replace(/\/$/, "") === "https://api.deepseek.com"
-  ? "https://api.deepseek.com/anthropic"
-  : endpoint
+const { key, url, model } = loadApiKey()
+export const MODEL = model
+process.env.DEEPSEEK_API_KEY = key
+process.env.DEEPSEEK_BASE_URL = url
 
 // 内存 MessageStore：按包/原件 ID 供数据，download 返回本地副本路径。
 export class FakeStore {
