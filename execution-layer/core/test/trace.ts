@@ -14,11 +14,9 @@ import * as ToolFsSearch from "@deepseek-ai/dsh-tool-fs-search"
 import { LlmAdapter, ToolCallId, type GenerateOptions, type StreamChunk } from "@deepseek-ai/dsh-llm"
 import { Http, route, type Reply } from "../src/http.ts"
 import { DshAgentLoop } from "../src/dsh/loop.ts"
-import { registerHnuSkills } from "../src/dsh/plugin.ts"
 import { Files } from "../src/files.ts"
 import { MessageTools } from "../src/message-tools.ts"
 import { Orchestrator } from "../src/orchestrator.ts"
-import { loadPrompts } from "../src/prompts.ts"
 import type { Agent, AgentLoop as LoopPort, AgentSpec, MessageStore, RunEnd, Tool } from "../src/ports.ts"
 import type { RawRecord } from "../src/types.ts"
 import { loadApiKey } from "./api-key.ts"
@@ -301,6 +299,8 @@ export async function buildDatasetStore(c: BenchCase, rootDir: string): Promise<
     async download(rawId) {
       const meta = metaMap.get(rawId)
       if (!meta) return { code: "REF_NOT_FOUND" }
+      if (meta.type !== "file") return { code: "INVALID_INPUT" }
+      if ((meta.download_state ?? "NOT_DOWNLOADED") === "UNAVAILABLE") return { code: "CONFLICT" }
       if (meta.download_error) return { code: meta.download_error }
       if (meta.download_fail_once && !failedOnce.has(rawId)) {
         failedOnce.add(rawId)
@@ -349,8 +349,6 @@ export class FakeLoop implements LoopPort {
   private agent(spec: AgentSpec): Agent {
     const loop = this
     const queue: { requestId: string; text: string }[] = []
-    const ac = new AbortController()
-    loop.live.set(spec.sessionId, ac)
     let running: Promise<RunEnd> | undefined
     let lastEnd: RunEnd = { ok: true, text: "ignore" }
 
@@ -361,23 +359,29 @@ export class FakeLoop implements LoopPort {
     }
 
     const drain = async (): Promise<RunEnd> => {
-      while (queue.length > 0) {
-        const item = queue.shift()!
-        const turns = loop.script[spec.sessionId] ?? loop.script[spec.role] ?? []
-        const n = loop.seen[spec.sessionId] ?? 0
-        loop.seen[spec.sessionId] = n + 1
-        const turn = turns[n]
-        const binding = JSON.parse(item.text)
-        const out = turn ? await turn({ binding, tool, spec, signal: ac.signal }) : undefined
-        lastEnd = {
-          ok: out?.ok ?? !ac.signal.aborted,
-          text: out?.text ?? "ignore",
-          ...(out?.aborted !== undefined ? { aborted: out.aborted } : ac.signal.aborted ? { aborted: true } : {}),
-          ...(out?.error ? { error: out.error } : {}),
+      const ac = new AbortController()
+      loop.live.set(spec.sessionId, ac)
+      try {
+        while (queue.length > 0) {
+          const item = queue.shift()!
+          const turns = loop.script[spec.sessionId] ?? loop.script[spec.role] ?? []
+          const n = loop.seen[spec.sessionId] ?? 0
+          loop.seen[spec.sessionId] = n + 1
+          const turn = turns[n]
+          const binding = JSON.parse(item.text)
+          const out = turn ? await turn({ binding, tool, spec, signal: ac.signal }) : undefined
+          lastEnd = {
+            ok: out?.ok ?? !ac.signal.aborted,
+            text: out?.text ?? "ignore",
+            ...(out?.aborted !== undefined ? { aborted: out.aborted } : ac.signal.aborted ? { aborted: true } : {}),
+            ...(out?.error ? { error: out.error } : {}),
+          }
+          if (ac.signal.aborted || !lastEnd.ok) break
         }
-        if (ac.signal.aborted || !lastEnd.ok) break
+        return lastEnd
+      } finally {
+        if (loop.live.get(spec.sessionId) === ac) loop.live.delete(spec.sessionId)
       }
-      return lastEnd
     }
 
     return {
@@ -386,12 +390,12 @@ export class FakeLoop implements LoopPort {
         queue.push({ requestId, text })
         if (!running) running = drain().finally(() => { running = undefined })
       },
-      cancel() { loop.cancelled.push(spec.sessionId); ac.abort() },
+      cancel() { loop.cancelLive(spec.sessionId) },
       async idle(): Promise<RunEnd> {
         while (running) await running
         return lastEnd
       },
-      async dispose() { if (loop.live.get(spec.sessionId) === ac) loop.live.delete(spec.sessionId) },
+      async dispose() {},
     }
   }
 }
@@ -458,7 +462,7 @@ export async function bootMockDsh(handler: MockStep) {
   const ctx = new Context()
   await ctx.plugin(Jsonl, { root: join(superdot, "session-logs"), compression: "none" })
   await mountAgentLoopTestDependencies(ctx, { workingDirectory: true })
-  ctx.llm.registerAdapter(["mock"], new MockLlm(handler))
+  ctx.llm.registerAdapter(["mock", "deepseek-official"], new MockLlm(handler))
   await ctx.plugin(ToolFs, {})
   await ctx.plugin(AgentLoop, { agents: [] })
   return { root, superdot, ctx, dispose: () => ctx.fiber.dispose() }
@@ -490,7 +494,7 @@ export async function seedSuperdot(c: BenchCase, superdot: string): Promise<void
   }
 }
 
-export async function bootLiveEnv(c: BenchCase, tracer: Tracer, opts: { workspaceRoot?: string; requireNote?: boolean } = {}) {
+export async function bootLiveEnv(c: BenchCase, tracer: Tracer) {
   const { key, url, model } = loadApiKey()
   process.env.DEEPSEEK_API_KEY = key
   process.env.DEEPSEEK_BASE_URL = url
@@ -507,23 +511,17 @@ export async function bootLiveEnv(c: BenchCase, tracer: Tracer, opts: { workspac
   await ctx.plugin(ToolFs, {})
   await ctx.plugin(ToolFsSearch, {})
   await ctx.plugin(AgentLoop, { agents: [] })
-  registerHnuSkills(ctx, superdot)
 
   const files = new Files(superdot)
   const store = traceStore(await buildDatasetStore(c, root), tracer)
-  const loop = traceLoop(new DshAgentLoop(ctx, { provider: "deepseek-official", model }, {
-    onSessionLog: (id, log) => files.link(id, log),
-  }), tracer)
+  const loop = traceLoop(new DshAgentLoop(ctx, { provider: "deepseek-official", model }), tracer)
   const o = new Orchestrator({
     superdot,
-    ...(opts.workspaceRoot ? { workspaceRoot: opts.workspaceRoot } : {}),
     files, loop, store: new MessageTools(store),
-    prompts: () => loadPrompts(superdot),
-    requireNote: opts.requireNote ?? false,
   })
   const http = new Http(o)
   return {
-    root, superdot, files, o, http,
-    dispose: async () => { await o.drain(); await ctx.fiber.dispose(); await rm(root, { recursive: true, force: true }) },
+    root, superdot, files, o, http, ctx,
+    dispose: async () => { await o.stopPackages(); await ctx.fiber.dispose(); await rm(root, { recursive: true, force: true }) },
   }
 }

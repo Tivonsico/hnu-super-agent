@@ -8,7 +8,7 @@ import type { BenchEngine, BenchFocus, BenchModule, CaseResult, FilterOptions, R
 const HELP = `HNU 执行层 Benchmark 工具（Agent / 开发者 CLI）
 
 用法:
-  node --experimental-strip-types test/agent-cli.ts [选项]
+  npm run bench -- [选项]
 
 查询与统计:
   --list                    列出筛选后的静态测试用例（不执行）

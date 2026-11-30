@@ -1,6 +1,6 @@
 // 真实 API 场景测试台：真实 DSH 栈 + 真实模型 + 真实 Orchestrator，MessageStore 用内存假件。
 // 手动跑（需网络与 key），不进 node --test。
-import { mkdtemp, mkdir } from "node:fs/promises"
+import { mkdtemp, mkdir, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Context } from "@deepseek-ai/cordis"
@@ -13,9 +13,11 @@ import * as ToolFs from "@deepseek-ai/dsh-tool-fs"
 import * as ToolFsSearch from "@deepseek-ai/dsh-tool-fs-search"
 import { Files } from "../src/files.ts"
 import { MessageTools } from "../src/message-tools.ts"
-import { Orchestrator } from "../src/orchestrator.ts"
 import { DshAgentLoop } from "../src/dsh/loop.ts"
 import { loadApiKey } from "../test/api-key.ts"
+import "../test/compat-paths.mjs"
+
+const { Orchestrator } = await import("../src/orchestrator.ts")
 
 const { key, url, model } = loadApiKey()
 export const MODEL = model
@@ -55,7 +57,11 @@ export async function makeOrchestrator(store) {
   const loop = new DshAgentLoop(ctx, { provider: "deepseek-official", model: MODEL })
   const files = new Files(superdot)
   const o = new Orchestrator({ superdot, files, loop, store: new MessageTools(store) })
-  return { o, root, superdot, files, ctx, dispose: async () => { await ctx.fiber._unload() } }
+  return { o, root, superdot, files, ctx, dispose: async () => {
+    await o.stopPackages()
+    await ctx.fiber.dispose()
+    await rm(root, { recursive: true, force: true })
+  } }
 }
 
 // 一条文字原件记录。

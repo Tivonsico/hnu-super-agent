@@ -1,4 +1,4 @@
-// node:test 桥接入口：保持 npm test 一键跑完全部 36 条离线静态 Benchmark 用例。
+// 通过 npm test 运行全部离线 Benchmark 用例。
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { loadDataset, runCase } from "./runner.ts"

@@ -1,6 +1,6 @@
 # hnu-execution
 
-HNU Super Agent 执行层（负责人：胡帆）。实现 05 / 06 流程图与两份接口文档约定的全部执行层能力：消息包异步接管与重启恢复、Router 判重路由与复判、Worker 同单会话续跑与并发 `steer`、追加式工单存储与固定合并计划、跨模块通知服务与进程内定时回执重试、附件三态授权下载、分层提示词动态加载、DSH 适配与 Cordis 插件挂载。
+HNU Super Agent 执行层由胡帆负责。执行宿主接管消息包，由 Router 判断去向，Worker 在工单对应的 DSH 会话中执行任务。工单节点、通知和用户记忆通过执行层接口提供给工作台。
 
 ## 分层
 
@@ -8,14 +8,14 @@ HNU Super Agent 执行层（负责人：胡帆）。实现 05 / 06 流程图与�
 src/
   types.ts, io.ts, ids.ts               06 数据类型、绑定与稳定 ID
   ports.ts                              外部依赖端口（MessageStore、AgentLoop）
-  files.ts                              superdot 文件存储（按路径串行锁、原子发布、会话软链）
-  tickets.ts, notifications.ts          工单读写、固定合并计划、通知登记与持久化回执
+  files.ts                              superdot 文件存储（按路径串行锁、原子发布）
+  tickets.ts, notifications.ts          工单读写、合并、通知登记与持久化回执
   message-tools.ts                      readPackage / readRawInBatch（时刻排序）/ askDownloadFile
   validate.ts, tools.ts                 工具定义与执行期约束校验
   prompts.ts                            三层提示词与 MEMORY.md / 模板覆盖动态拼装
-  orchestrator.ts                       执行宿主：异步待办队列、活跃句柄复用、启动恢复与定时重试
+  orchestrator.ts, package-queue.ts      工单编排、消息接管、重试与恢复
   http.ts                               对外 HTTP 接口（与 Web 框架解耦）
-  dsh/loop.ts, dsh/plugin.ts            DSH 适配、读写守卫、瞬断退避重试、Skills 与插件入口
+  dsh/loop.ts, dsh/plugin.ts             DSH 会话与工具适配、工作台路由与插件入口
 prompts/
   shared.md, router.md, worker.md       内置共用规则与 Router / Worker 默认模板
 test/                                   静态差分 Benchmark（80 条 / 29 族）与双端封装工具
@@ -24,10 +24,12 @@ test/                                   静态差分 Benchmark（80 条 / 29 族
   benchmark.test.ts                     node:test 桥接入口（保持 npm test 一键跑全量离线基准）
   agent-cli.ts                          【封装 1 · Agent/开发者 CLI】筛选抽样、轨迹排错、JSON 与基线对比
   viewer.ts                             【封装 2 · 用户可视化工作台】本机 Web 可视化执行流与静态 HTML 导出
-live/                                   真实 DeepSeek 模型独立冒烟脚本（router 7 项、worker 18 项），密钥读取 `../API_KEY.txt`（Anthropic 端点）
+live/                                   真实 DeepSeek 模型冒烟测试（Router 7 项断言，Worker 18 项断言）
 ```
 
 ## 运行 Benchmark
+
+在 `execution-layer/core/` 中使用 Node.js 24.9 或更高版本，先运行 `npm ci`。离线测试、Benchmark 和冒烟脚本会把存储层对旧执行层目录的导入定位到 `core/src/`。正式联调时，调用方直接引用新目录。
 
 ### 1. 一键全量离线验收（零网络、零 API key）
 
@@ -50,8 +52,17 @@ npm run bench -- --live --id RT-02,WK-08,ND-02 --trace  # 对 51 条 liveReady �
 
 ```bash
 npm run bench:ui                                        # 启动本机 Web 工作台 http://127.0.0.1:4173
-node --experimental-strip-types test/viewer.ts --open   # 启动并自动打开浏览器
-node --experimental-strip-types test/viewer.ts --export /tmp/hnu-bench.html --family R2,N1  # 按场景族导出离线 HTML 报告
+npm run bench:ui -- --open                              # 启动并自动打开浏览器
+npm run bench:ui -- --export hnu-bench.html --family R2,N1  # 按场景族导出离线 HTML 报告
+```
+
+### 4. 真实模型冒烟测试
+
+脚本使用 Anthropic 格式的 DeepSeek 端点，密钥从环境变量或本地 `../API_KEY.txt` 读取。
+
+```bash
+node live/router.mjs
+node live/worker.mjs
 ```
 
 ## 配套文档

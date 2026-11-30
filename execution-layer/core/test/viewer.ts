@@ -12,7 +12,7 @@ import type { BenchFocus, BenchModule, CaseResult, FilterOptions, RunMode } from
 const HELP = `HNU 执行层可视化 Benchmark 工作台（用户版）
 
 用法:
-  node --experimental-strip-types test/viewer.ts [选项]
+  npm run bench:ui -- [选项]
 
 选项:
   --port <port>        Web 端口，默认 4173

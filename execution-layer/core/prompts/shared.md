@@ -16,7 +16,7 @@
 ## 公共只读与消息读取约定
 - `<superdot>` 目录下所有文件均只读，严禁直接修改。
 - 读工单文件：`<superdot>/tickets/<ticket_id>.jsonl`（第 1 行为工单头，后续每行一个节点 JSON；长文件分页读）。
-- 读用户下层记忆：`<superdot>/memory/MEMORY.md` 中的相对链接以 `<superdot>/memory/` 为基准，仅在当前任务相关时按需用 `read` 读取。
+- 按记忆段给出的基准目录解析相对链接，仅在当前任务相关时用 `read` 读取。
 - 读原始消息：用 `readPackage({package_id})` 读整包，用 `readRawInBatch({raw_ids})` 按 `ref.id` 批读。注意 `reply_to_message_id` 对应 `message_id`（用于对照上下文），调用 `readRawInBatch` 必须传 `ref.id`。
 
 ## 通知共用规范（recordNotification）
