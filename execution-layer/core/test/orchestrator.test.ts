@@ -53,7 +53,7 @@ test("同一宿主新建和恢复 Router、Worker 时都注入刚保存的完整
   const original = "memory-original", related = "memory-related", tid = newTicketId(original)
   const prompts: Record<string, string> = {}
   const ask: Turn = async ({ spec, tool }) => {
-    prompts.originalRouter = spec.prompt
+    prompts.originalRouter = spec.resources ?? ""
     await tool("recordNotification", {
       notification_id: "clarify-memory", code: "ROUTE_REVIEW", content: "要新建工单吗？",
       occurred_at: "2026-11-17T20:30:00+08:00", package_ref: { id: original },
@@ -61,15 +61,15 @@ test("同一宿主新建和恢复 Router、Worker 时都注入刚保存的完整
   }
   const { dot, o } = await setup({
     [routerSessionId(original)]: [ask, async turn => {
-      prompts.resumedRouter = turn.spec.prompt
+      prompts.resumedRouter = turn.spec.resources ?? ""
       await createTurn(tid)(turn)
     }],
     [routerSessionId(related)]: [async ({ spec }) => {
-      prompts.newRouter = spec.prompt
+      prompts.newRouter = spec.resources ?? ""
       return { text: JSON.stringify({ ticket_id: tid, package_ref: { id: related } }) }
     }],
-    [workerSessionId(tid)]: [async ({ spec }) => { prompts.newWorker = spec.prompt },
-      async ({ spec }) => { prompts.resumedWorker = spec.prompt }],
+    [workerSessionId(tid)]: [async ({ spec }) => { prompts.newWorker = spec.resources ?? "" },
+      async ({ spec }) => { prompts.resumedWorker = spec.resources ?? "" }],
   })
   const legacy = "旧偏好"
   await writeFile(join(dot, "MEMORY.md"), legacy)

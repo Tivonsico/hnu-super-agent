@@ -11,7 +11,7 @@ import * as ToolFs from "@deepseek-ai/dsh-tool-fs"
 import { DshAgentLoop } from "../src/dsh/loop.ts"
 import { Files } from "../src/files.ts"
 import { MemoryEntries } from "../src/memory-entries.ts"
-import { loadRolePrompt } from "../src/prompts.ts"
+import { loadRolePrompt, loadRoleTemplate } from "../src/prompts.ts"
 import { MessageTools } from "../src/message-tools.ts"
 import { Orchestrator } from "../src/orchestrator.ts"
 import { Tickets } from "../src/tickets.ts"
@@ -30,6 +30,14 @@ class InHistoryAdapter extends LlmAdapter {
     yield { type: "block-end", index: 0, block: { type: "text", text: "完成" } }
     yield { type: "finish", reason: { kind: "stop" } }
   }
+}
+
+const messageText = (message: GenerateOptions["messages"][number]) =>
+  message.content.flatMap(part => part.type === "text" ? [part.text] : []).join("\n")
+
+function assertAppendOnly(previous: GenerateOptions, current: GenerateOptions) {
+  assert.deepEqual(current.messages.slice(0, previous.messages.length), previous.messages)
+  assert.deepEqual(current.tools, previous.tools)
 }
 
 async function openLoop(t: TestContext, adapter: LlmAdapter) {
@@ -75,24 +83,27 @@ test("DSH 新建会话加载整理后的完整记忆，清空后恢复会话也�
   const published = (await files.readUserMemory()).markdown
   const roles = ["router", "worker"] as const
   const spec = async (role: typeof roles[number]) => ({
-    sessionId: `${role}-memory`, role, cwd: dot, prompt: await loadRolePrompt(files, role),
+    sessionId: `${role}-memory`, role, cwd: dot, ...await loadRolePrompt(files, role),
     tools: [{ name: "fixture", description: "Fixture tool", parameters: {}, execute: async () => ({}) }],
   })
-  const systems = () => adapter.requests.at(-1)?.messages.filter(message => message.role === "system")
-  const systemIncludes = (text: string) => systems()?.some(message =>
-    message.content.some(part => part.type === "text" && part.text.includes(text)))
+  const latest = () => adapter.requests.at(-1)!
+  const resources = () => latest().messages.filter(message => message.role === "user"
+    && message.source.kind === "runtime-context").map(messageText).filter(text => text.includes("当前 HNU 资料"))
+  const initial = new Map<string, GenerateOptions>()
   for (const role of roles) {
     const agent = await loop.create(await spec(role))
     await agent.send(`${role}-first`, "开始", "queue")
     assert.equal((await agent.idle()).text, "完成")
     await agent.dispose()
-    assert.ok(systemIncludes(memory), `${role} 的模型请求未加载用户全文`)
-    assert.ok(systemIncludes(preference), `${role} 的模型请求未加载新整理的偏好`)
-    assert.ok(!systemIncludes(legacy), `${role} 的模型请求读入旧路径的正文`)
+    initial.set(role, latest())
+    const [active] = resources()
+    assert.ok(active.includes(memory), `${role} 的模型请求未加载用户全文`)
+    assert.ok(active.includes(preference), `${role} 的模型请求未加载新整理的偏好`)
+    assert.ok(!active.includes(legacy), `${role} 的模型请求读入旧路径的正文`)
     if (role === "worker") {
-      assert.ok(systemIncludes(`exception={"applies_when":"毕业答辩","rule":"global:closing"} -->\n- ${defense}`))
-      assert.ok(systemIncludes("场景明确匹配时"))
-      assert.ok(systemIncludes("场景不匹配或无法确认时，采用适用于本单的一般规则"))
+      assert.ok(active.includes(`exception={"applies_when":"毕业答辩","rule":"global:closing"} -->\n- ${defense}`))
+      assert.ok(active.includes("场景明确匹配时"))
+      assert.ok(active.includes("场景不匹配或无法确认时，采用适用于本单的一般规则"))
     }
   }
   assert.equal((await files.saveUserMemory(published, "")).code, "OK")
@@ -101,25 +112,26 @@ test("DSH 新建会话加载整理后的完整记忆，清空后恢复会话也�
     const agent = await loop.resume(await spec(role))
     await agent.send(`${role}-second`, "继续", "queue")
     assert.equal((await agent.idle()).text, "完成")
-    assert.ok(systemIncludes(role === "router" ? "湖南大学 Super Agent 的 Router" : "当前工单的 Worker"))
-    assert.ok(!systemIncludes("## 用户记忆（MEMORY.md）"), `${role} 的模型请求仍含记忆段`)
-    assert.ok(!systemIncludes(preference), `${role} 的模型请求仍含已清空的偏好`)
-    assert.ok(!systemIncludes(legacy), `${role} 的模型请求回退到旧路径`)
+    const cleared = latest()
+    assertAppendOnly(initial.get(role)!, cleared)
+    assert.match(resources().at(-1)!, /当前没有工单模板、技能索引或用户记忆/)
 
     const updated = "新偏好"
     assert.equal((await files.saveUserMemory("", updated)).code, "OK")
     const live = await loop.resume(await spec(role))
     await live.send(`${role}-third`, "再次继续", "queue")
     assert.equal((await live.idle()).text, "完成")
-    const withNewMemory = systems()
-    assert.ok(systemIncludes(updated))
-    assert.ok(!systemIncludes("自定义要求保留尾部空格"))
-    assert.ok(!systemIncludes(preference))
-    assert.ok(!systemIncludes(legacy))
+    const withNewMemory = latest()
+    assertAppendOnly(cleared, withNewMemory)
+    const snapshots = resources()
+    assert.equal(snapshots.length, 3)
+    assert.ok(snapshots.at(-1)!.includes(updated))
+    assert.ok(!snapshots.at(-1)!.includes(preference))
 
     await live.send(`${role}-fourth`, "继续同一会话", "queue")
     assert.equal((await live.idle()).text, "完成")
-    assert.deepEqual(systems(), withNewMemory)
+    assertAppendOnly(withNewMemory, latest())
+    assert.deepEqual(resources(), snapshots)
     assert.equal((await files.saveUserMemory(updated, "")).code, "OK")
     await agent.dispose()
   }
@@ -134,10 +146,9 @@ test("新 Worker 读取能力现行规则，撤回例外后回到最新的一般
         return
       }
       this.requests.push(request)
-      const system = request.messages.filter(message => message.role === "system")
-        .flatMap(message => message.content).map(part => part.type === "text" ? part.text : "").join("\n")
-      const base = /以 `([^`]+)` 为基准/.exec(system)
-      const link = /\]\((abilities\/slides\.md)\)/.exec(system)
+      const memory = request.messages.map(messageText).join("\n")
+      const base = /以 `([^`]+)` 为基准/.exec(memory)
+      const link = /\]\((abilities\/slides\.md)\)/.exec(memory)
       assert.ok(base && link)
       const id = ToolCallId("read-slides")
       const name = "read"
@@ -166,7 +177,7 @@ test("新 Worker 读取能力现行规则，撤回例外后回到最新的一般
   }]), { code: "OK", changed_entries: 2 })
 
   const readAsWorker = async (sessionId: string, task: string) => {
-    const agent = await loop.create({ sessionId, role: "worker", cwd: dot, prompt: await loadRolePrompt(files, "worker"), tools: [] })
+    const agent = await loop.create({ sessionId, role: "worker", cwd: dot, ...await loadRolePrompt(files, "worker"), tools: [] })
     try {
       await agent.send(sessionId, task, "queue")
       assert.deepEqual(await agent.idle(), { ok: true, text: "完成" })
@@ -216,13 +227,13 @@ test("新 Worker 读取能力现行规则，撤回例外后回到最新的一般
   assert.equal(adapter.requests.length, 8)
 })
 
-test("DSH 续用会话时只看到当前输入说明", async t => {
+test("DSH 续用会话时追加本轮说明，保持模型前缀", async t => {
   const adapter = new InHistoryAdapter()
   const { dot, loop, files } = await openLoop(t, adapter)
   const prompt = await loadRolePrompt(files, "worker")
   for (const [index, guidance] of ["首包说明", "附件交付说明", undefined].entries()) {
     const spec = {
-      sessionId: "worker-guidance", role: "worker" as const, cwd: dot, prompt, guidance,
+      sessionId: "worker-guidance", role: "worker" as const, cwd: dot, ...prompt, guidance,
       tools: [{ name: "fixture", description: "Fixture", parameters: {}, execute: async () => ({}) }],
     }
     const agent = index === 0 ? await loop.create(spec) : await loop.resume(spec)
@@ -230,34 +241,36 @@ test("DSH 续用会话时只看到当前输入说明", async t => {
       await agent.send("input-" + index, "继续", "queue")
       assert.equal((await agent.idle()).ok, true)
     } finally { await agent.dispose() }
-    const system = adapter.requests.at(-1)?.messages.filter(message => message.role === "system")
-      .flatMap(message => message.content).map(part => part.type === "text" ? part.text : "").join("\n") ?? ""
-    assert.match(system, /当前工单的 Worker/)
-    assert.equal(system.includes("首包说明"), index === 0)
-    assert.equal(system.includes("附件交付说明"), index === 1)
+    const current = adapter.requests[index]
+    if (index > 0) assertAppendOnly(adapter.requests[index - 1], current)
+    const input = current.messages.findLast(message => message.role === "user" && message.source.kind === "hnu-exec")
+    assert.ok(input)
+    assert.equal(messageText(input).includes("首包说明"), index === 0)
+    assert.equal(messageText(input).includes("附件交付说明"), index === 1)
   }
 })
 
-test("活跃 Worker 接受原生消息时从第一步起清除上一轮说明", async t => {
+test("活跃 Worker 为直接输入追加本轮说明", async t => {
   const adapter = new InHistoryAdapter()
   const { ctx, dot, loop, files } = await openLoop(t, adapter)
   const id = "worker-native-fixture"
   const prompt = await loadRolePrompt(files, "worker")
   const marker = "仅适用于上一条下载回执的说明"
   const handle = await loop.create({
-    sessionId: id, role: "worker", cwd: dot, prompt, guidance: marker, tools: [],
+    sessionId: id, role: "worker", cwd: dot, ...prompt, guidance: marker, tools: [],
   })
   const agent = ctx.agents.get(id)
   assert.ok(agent)
   await handle.send("hnu-input", "附件已下载", "queue")
   assert.equal((await handle.idle()).ok, true)
-  const visibleSystem = () => adapter.requests.at(-1)?.messages.filter(message => message.role === "system")
-    .flatMap(message => message.content).map(part => part.type === "text" ? part.text : "").join("\n") ?? ""
-  assert.match(visibleSystem(), new RegExp(marker))
+  assert.ok(adapter.requests[0].messages.some(message => messageText(message).includes(marker)))
   agent.followup(createUserMessage({ content: [{ type: "text", text: "继续按我的新要求做" }], source: { kind: "user" } }))
   assert.equal((await handle.idle()).ok, true)
-  assert.doesNotMatch(visibleSystem(), new RegExp(marker))
-  assert.match(visibleSystem(), /直接发来的内容/)
+  const [prior, next] = adapter.requests
+  assertAppendOnly(prior, next)
+  const added = next.messages.slice(prior.messages.length).map(messageText).join("\n")
+  assert.doesNotMatch(added, new RegExp(marker))
+  assert.match(added, /直接发来的内容/)
   await handle.dispose()
 })
 
@@ -289,7 +302,7 @@ test("DSH 直接采用已交付回执并结束当前回合", async t => {
   } finally { await agent.dispose() }
 })
 
-test("DSH 在通知保存后加载收尾说明，新输入时清除", async t => {
+test("DSH 在通知回执中追加收尾说明，新输入继续同一请求前缀", async t => {
   class DeliveryAdapter extends InHistoryAdapter {
     async *stream(request: GenerateOptions): AsyncIterable<StreamChunk> {
       if (this.requests.length !== 0) { yield* super.stream(request); return }
@@ -313,11 +326,12 @@ test("DSH 在通知保存后加载收尾说明，新输入时清除", async t =>
     await agent.send("new-input", "新的材料", "queue")
     assert.ok((await agent.idle()).ok)
   } finally { await agent.dispose() }
-  const hasClosing = (request: GenerateOptions, role: "system" | "tool" | "user") => request.messages.some(message => message.role === role
-    && message.content.some(part => part.type === "text" && part.text.includes("本轮通知已经发给用户")))
-  assert.deepEqual(adapter.requests.map(request => hasClosing(request, "system")), [false, true, false])
-  assert.equal(hasClosing(adapter.requests[1], "tool"), true)
-  assert.equal(hasClosing(adapter.requests[1], "user"), true)
+  const [first, closing, next] = adapter.requests
+  assertAppendOnly(first, closing)
+  assertAppendOnly(closing, next)
+  const added = closing.messages.slice(first.messages.length)
+  assert.ok(added.some(message => message.role === "tool" && messageText(message).includes("本轮通知已经发给用户")))
+  assert.ok(!next.messages.slice(closing.messages.length).some(message => messageText(message).includes("本轮通知已经发给用户")))
 })
 
 
@@ -358,20 +372,26 @@ test("DSH 已收件但未提交的合并可按原操作重投", async t => {
   assert.equal(adapter.requests.length, 3)
 })
 
-test("确认在已打开的 Worker 里从 steer 切换 Note，随后恢复正常工具", async t => {
+test("确认从原 Worker 的 steer 追加 Note 指令并限制实际工具调用", async t => {
   class NoteAdapter extends InHistoryAdapter {
     async *stream(request: GenerateOptions): AsyncIterable<StreamChunk> {
-      if (!request.tools?.some(tool => tool.name === "publishConfirmedNote")) {
+      const input = request.messages.findLast(message => message.role === "user" && message.source.kind === "hnu-exec")
+      if (!input || !messageText(input).includes("成果确认后的笔记")) {
         yield* super.stream(request)
         return
       }
       this.requests.push(request)
-      const id = ToolCallId("confirm-note")
-      const name = "publishConfirmedNote"
-      const args = '{"content":""}'
-      yield { type: "block-start", index: 0, blockType: "tool-call" }
-      yield { type: "tool-call-delta", index: 0, id, name, argumentsDelta: args }
-      yield { type: "block-end", index: 0, block: { type: "tool-call", id, name, arguments: args } }
+      const calls = [
+        { name: "appendTicketNote", input: { ticket_id: "Confirm", node: { kind: "blocked", node_id: "Confirm/blocked", text: "工单外的写入", refs: [] } } },
+        { name: "publishConfirmedNote", input: { content: "" } },
+      ]
+      for (const [index, { name, input }] of calls.entries()) {
+        const id = ToolCallId("confirm-note-" + index)
+        const args = JSON.stringify(input)
+        yield { type: "block-start", index, blockType: "tool-call" }
+        yield { type: "tool-call-delta", index, id, name, argumentsDelta: args }
+        yield { type: "block-end", index, block: { type: "tool-call", id, name, arguments: args } }
+      }
       yield { type: "finish", reason: { kind: "tool-calls" } }
     }
   }
@@ -404,15 +424,19 @@ test("确认在已打开的 Worker 里从 steer 切换 Note，随后恢复正常
     await host.waitForConfirmedNotes()
     const note = adapter.requests[1]
     assert.equal(note.sessionId, sessionId)
-    assert.deepEqual(note.tools?.map(tool => tool.name), ["publishConfirmedNote"])
-    const steer = ctx.agents.list()[0].session.snapshotEvents().find(event => event.type === "user/message"
+    assertAppendOnly(adapter.requests[0], note)
+    const events = ctx.agents.list()[0].session.snapshotEvents()
+    const steer = events.find(event => event.type === "user/message"
       && String(event.data.id).startsWith("hnu-exec:note-"))
     assert.ok(steer?.type === "user/message" && steer.data.content[0]?.type === "text")
     assert.equal(JSON.parse(steer.data.content[0].text).confirm_node_id, ticketId + "/operation-confirmed")
+    assert.ok(messageText(steer.data).includes(await loadRoleTemplate("note")))
+    assert.ok(!adapter.requests[0].messages.some(message => messageText(message).includes("成果确认后的笔记")))
+    assert.ok(events.some(event => event.type === "tool/result" && JSON.stringify(event.data).includes("本轮只筛选并提交 Note")))
+    assert.ok(!(await files.ticket(ticketId))?.nodes.some(node => node.node_id === "Confirm/blocked"))
     assert.equal((await host.action({ operation: "supplement", operation_id: "after-confirm", ticket_id: ticketId, text: "更新报名时间。" })).code, "ACCEPTED")
     assert.equal(adapter.requests.length, 3)
-    assert.ok(adapter.requests[2].tools?.some(tool => tool.name === "publishResult"))
-    assert.ok(!adapter.requests[2].tools?.some(tool => tool.name === "publishConfirmedNote"))
+    assertAppendOnly(note, adapter.requests[2])
     const confirm = (await files.ticket(ticketId))?.nodes.find(node => node.kind === "confirm")
     assert.ok(confirm)
     assert.deepEqual(await host.confirmedNoteStatus(ticketId, confirm), { state: "empty" })

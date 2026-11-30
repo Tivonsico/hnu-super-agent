@@ -21,6 +21,7 @@ export type AgentSpec = {
   role: "router" | "worker" | "dreamer" | "note"
   cwd: string
   prompt: string
+  resources?: string
   guidance?: string
   tools: Tool[]
   worker?: AgentSpec

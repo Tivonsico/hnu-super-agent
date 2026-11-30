@@ -12,9 +12,9 @@ const promptsDir = join(here, "..", "prompts")
 export const loadRoleTemplate = async (role: AgentSpec["role"]): Promise<string> =>
   (await readFile(join(promptsDir, `${role}.md`), "utf8")).trim()
 
-function withMemory(template: string, { markdown, path }: { markdown: string; path: string }): string {
-  if (!markdown) return template
-  return `${template}\n\n## 用户记忆（MEMORY.md）\n用 \`read\` 读取相关文档时，以 \`${dirname(path)}\` 为基准。例外条目的 applies_when 写适用条件，rule 指向一般规则。场景明确匹配时采用例外。场景不匹配或无法确认时，采用适用于本单的一般规则。\n\n${markdown}`
+function memoryContext({ markdown, path }: { markdown: string; path: string }): string {
+  if (!markdown) return ""
+  return `## 用户记忆（MEMORY.md）\n用 \`read\` 读取相关文档时，以 \`${dirname(path)}\` 为基准。例外条目的 applies_when 写适用条件，rule 指向一般规则。场景明确匹配时采用例外。场景不匹配或无法确认时，采用适用于本单的一般规则。\n\n${markdown}`
 }
 
 const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
@@ -43,17 +43,18 @@ async function loadSkillIndex(superdot: string): Promise<string> {
     : ""
 }
 
-export async function loadRolePrompt(files: Files, role: keyof Prompts, template?: string): Promise<string> {
-  const memory = await files.readUserMemory()
-  if (template !== undefined) return withMemory(template, memory)
+export async function loadRolePrompt(files: Files, role: keyof Prompts, template?: string): Promise<Pick<AgentSpec, "prompt" | "resources">> {
+  if (template !== undefined) return { prompt: template, resources: memoryContext(await files.readUserMemory()) }
   const resources = join(files.superdot, "resources")
-  const [shared, base, ticket, skills] = await Promise.all([
+  const [shared, base, ticket, skills, memory] = await Promise.all([
     read(join(promptsDir, "shared.md")),
     read(join(resources, "templates", role + ".md")).then(text => text || loadRoleTemplate(role)),
     role === "worker" ? read(join(resources, "templates", "ticket.md")) : "",
     role === "worker" ? loadSkillIndex(files.superdot) : "",
+    files.readUserMemory(),
   ])
-  return withMemory([shared, base, ticket, skills].filter(Boolean).join("\n\n---\n\n"), memory)
+  return { prompt: [shared, base].filter(Boolean).join("\n\n---\n\n"),
+    resources: [ticket, skills, memoryContext(memory)].filter(Boolean).join("\n\n---\n\n") }
 }
 
 type TurnKind = "route" | "route-review" | "package" | "attach" | "supplement" | "feedback"
@@ -69,5 +70,6 @@ export async function loadTurnGuidance(kind: TurnKind): Promise<string> {
 export async function loadPrompts(superdot: string): Promise<Prompts> {
   const files = new Files(superdot)
   const [router, worker] = await Promise.all([loadRolePrompt(files, "router"), loadRolePrompt(files, "worker")])
-  return { router, worker }
+  const text = ({ prompt, resources }: typeof router) => [prompt, resources].filter(Boolean).join("\n\n")
+  return { router: text(router), worker: text(worker) }
 }

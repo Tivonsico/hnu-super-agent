@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs"
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
-import { LlmError } from "@deepseek-ai/dsh-llm"
+import { LlmError, type GenerateOptions } from "@deepseek-ai/dsh-llm"
 import { SessionId } from "@deepseek-ai/dsh-session"
 import { Conflict, Files, view } from "../src/files.ts"
 import { Http, route } from "../src/http.ts"
@@ -54,6 +54,8 @@ export function filterCases(cases: BenchCase[], f: FilterOptions = {}): BenchCas
 }
 
 const byName = (tools: Tool[], name: string): Tool => tools.find(t => t.name === name)!
+const currentResources = ({ messages }: GenerateOptions): string =>
+  JSON.stringify(messages.findLast(message => message.role === "user" && message.source.kind === "runtime-context") ?? "")
 const REF_KINDS = ["package", "message", "attachment", "artifact", "ticket", "node", "note", "operation", "session"]
 const refsOk = (tk: Ticket): boolean => tk.nodes.every(n => n.refs.every(r => REF_KINDS.includes(r.kind) && typeof r.id === "string"))
 const pkgKeys = (c: BenchCase): string[] => Object.keys(c.input.packages ?? {})
@@ -971,7 +973,7 @@ const SCENARIOS: Record<string, ScenarioFn> = {
     const { o, http, dot, root } = await makeCoreEnv(c, t, {
       [routerSessionId(pkg)]: [createTurn(tid, "记忆偏好单")],
       [workerSessionId(tid)]: [async ({ spec, tool }) => {
-        t.check("系统提示词已注入 MEMORY.md", /用户偏好|长期记忆索引/.test(spec.prompt))
+        t.check("当前资料已注入 MEMORY.md", /用户偏好|长期记忆索引/.test(spec.resources ?? ""))
         let content = `各位同学：请按时办理相关事项。${must}`
         if (c.input.superdotFiles) {
           const second = await readFile(join(dot, Object.keys(c.input.superdotFiles)[0]), "utf8")
@@ -2490,7 +2492,7 @@ const SCENARIOS: Record<string, ScenarioFn> = {
         if (rStep === 2) { yield* toolReply("s2", "createTicket", { package_id: pkg, ticket_id: tid, title: "公文通知", description: "按规范。", requirement: "按 hnu-notice 写通知。" }); return }
       }
       if (sid === workerSessionId(tid)) {
-        if (JSON.stringify(opts.messages[0] ?? "").includes("hnu-notice")) indexed = true
+        if (currentResources(opts).includes("hnu-notice")) indexed = true
         wStep++
         if (wStep === 1) { yield* toolReply("w1", "read", { file_path: join(superdot, "resources", "skills", "hnu-notice", "SKILL.md") }); return }
         if (wStep === 2) { yield* toolReply("w2", "appendTicketNote", { ticket_id: tid, node: { node_id: `${tid}/2`, kind: "result", text: `图书馆周末延长至 23 点。公文编号：${must}`, refs: [] } }); return }
@@ -2503,7 +2505,7 @@ const SCENARIOS: Record<string, ScenarioFn> = {
       const o = new Orchestrator({ superdot, files: new Files(superdot), loop, store: new MessageTools(traceStore(await buildDatasetStore(c, root), t)) })
       await tracedHttp(new Http(o), t, "watchdog", "POST", "/router/notify", { package_ref: { id: pkg } })
       await o.waitForPackageWork()
-      t.check("Worker 提示词索引本地 Skill 并落实公文编号", indexed && matchPattern(resultText(await o.getTicket(tid)), must))
+      t.check("Worker 通过当前资料找到本地 Skill 并落实公文编号", indexed && matchPattern(resultText(await o.getTicket(tid)), must))
       return await snapOf(o)
     } finally { await dispose(); await rm(root, { recursive: true, force: true }) }
   },
@@ -2627,7 +2629,7 @@ const SCENARIOS: Record<string, ScenarioFn> = {
         if (rStep === 2) { yield* toolReply("s2", "createTicket", { package_id: pkg, ticket_id: tid, title: "强停单", description: "简述。", requirement: "要求。" }); return }
       }
       if (sid === workerSessionId(tid)) {
-        promptsSeen.push(JSON.stringify(opts.messages[0] ?? ""))
+        promptsSeen.push(currentResources(opts))
         wStep++
         if (wStep === 1) { entered(); await new Promise<void>((_, rej) => { opts.signal?.addEventListener("abort", () => rej(new Error("aborted")), { once: true }) }); return }
         if (wStep === 2) { yield* textReply("resumed"); return }
@@ -2730,16 +2732,14 @@ const SCENARIOS: Record<string, ScenarioFn> = {
     }
     const t1 = newTicketId(p1), t2 = newTicketId(p2)
     const steps = new Map<string, number>()
-    const seenSys: string[] = []
     const { root, superdot, ctx, dispose } = await bootMockDsh(async function* (opts) {
       const sid = String(opts.sessionId ?? ""), n = (steps.get(sid) ?? 0) + 1
       steps.set(sid, n)
       if (sid === routerSessionId(p1)) { if (n === 1) { yield* toolReply("a1", "readCandidateTickets", {}); return } if (n === 2) { yield* toolReply("a2", "createTicket", { package_id: p1, ticket_id: t1, title: "自习提醒", description: "简述。", requirement: "自习提醒" }); return } }
       if (sid === routerSessionId(p2)) { if (n === 1) { yield* toolReply("b1", "readCandidateTickets", {}); return } if (n === 2) { yield* toolReply("b2", "createTicket", { package_id: p2, ticket_id: t2, title: "团建提醒", description: "简述。", requirement: "团建提醒" }); return } }
       if (sid === workerSessionId(t1) || sid === workerSessionId(t2)) {
-        const sys = JSON.stringify(opts.messages[0] ?? "")
-        seenSys.push(sys)
-        if (n === 1) { yield* toolReply("w" + sid, "appendTicketNote", { ticket_id: sid.slice(7), node: { node_id: `${sid.slice(7)}/2`, kind: "result", text: sys.includes(v2) ? v2 : v1, refs: [] } }); return }
+        const resources = currentResources(opts)
+        if (n === 1) { yield* toolReply("w" + sid, "appendTicketNote", { ticket_id: sid.slice(7), node: { node_id: `${sid.slice(7)}/2`, kind: "result", text: resources.includes(v2) ? v2 : v1, refs: [] } }); return }
       }
       yield* textReply("ok")
     })

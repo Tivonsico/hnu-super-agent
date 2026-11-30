@@ -221,12 +221,12 @@ export function workerTools(ctx: WorkerCtx): Tool[] {
     },
     {
       name: "publishResult",
-      description: "这是本轮的最终交付。用 value 回答只问一个数值的任务。稿件、文件和其他答案用 content。简短结论也可写在回执里。",
+      description: "把能直接采用的成果交到工单。单个数值用 value，稿件、文件和其他答案用 content。工具确认交付后本轮结束。",
       parameters: obj({
         node_id: { ...str, description: "本工单尚未使用的节点 ID。" },
         value: { type: "number", description: "用户只问一个数值时，填写已核实的数值。宿主直接交付数值，无需正文或回执。" },
-        content: { ...str, description: "用户会直接使用这里的内容。代写填写唯一一份稿件的正文，查询只填写答案。正文里的具体安排、报名方式和承诺以可核实的资料为准，缺少这些信息时交付仍然成立的内容。别把写给委托人的说明或备选一同放进正文。附文件时，用文件名和实质内容定位它。" },
-        receipt: { ...str, description: "用一句便于扫读的话点出交付件和本版的关键结果。长稿和文件告诉委托人在哪里取，文件用实际名称。交付已完成，告知结果即可。用户只要直接答案时省略。" },
+        content: { ...str, description: "写可直接使用的成品正文、实质结论或随文件交付的说明。代写按原读者的用法交完整稿件。查询给出结果及采用它所需的范围。附文件时写真实文件名和文件提供的内容。任务复述和完成声明留在正文之外。" },
+        receipt: { ...str, description: "能帮助委托人定位文件、看到本版关键变化或采用成果时填写。写具体便于扫读的内容，避免复述任务或成稿。可以直接给答案时省略。" },
         artifacts: { type: "array", items: str, description: "本次交付且已写在工作区 artifacts/ 的文件名。文字已在 content 交付时无需另存。新版文件使用新名字。" },
       }, ["node_id"]),
       execute: async a => {

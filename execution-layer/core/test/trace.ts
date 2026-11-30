@@ -121,6 +121,7 @@ export function traceTools(role: AgentSpec["role"], tools: Tool[], tracer: Trace
 function promptParts(spec: AgentSpec) {
   return {
     prompt: spec.prompt,
+    resources: spec.resources,
     guidance: spec.guidance,
     tools: spec.tools.map(({ name, description, parameters }) => ({ name, description, parameters })),
   }

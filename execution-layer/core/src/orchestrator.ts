@@ -170,7 +170,7 @@ export class Orchestrator {
       packageId, routerSessionId: sessionId, newTicketId: ticketId, searched: { value: false },
     })
     const end = await this.routerSlots.run(async () => {
-      const agent = await this.spawn({ sessionId, role: "router", cwd: this.superdot, prompt: await this.rolePrompt("router"),
+      const agent = await this.spawn({ sessionId, role: "router", cwd: this.superdot, ...await this.rolePrompt("router"),
         guidance: await loadTurnGuidance(notification ? "route-review" : "route"), tools })
       try {
         await agent.send(decisionId, JSON.stringify(binding), "queue")
@@ -474,7 +474,7 @@ export class Orchestrator {
     } finally { await agent.dispose() }
   }
 
-  private rolePrompt(role: keyof Prompts): Promise<string> {
+  private rolePrompt(role: keyof Prompts) {
     return loadRolePrompt(this.files, role, this.prompts?.[role])
   }
 
@@ -488,7 +488,7 @@ export class Orchestrator {
       authorizeDownload: async raw => Boolean(await this.files.getRecord("download-approval", key(ticketId, raw))),
       readNoteWithEvidence: this.readNoteWithEvidence,
     })
-    return { sessionId, role: "worker", cwd: this.workspace(ticketId), prompt: await this.rolePrompt("worker"), tools }
+    return { sessionId, role: "worker", cwd: this.workspace(ticketId), ...await this.rolePrompt("worker"), tools }
   }
 
   async nativeWorkerSpec(sessionId: string): Promise<AgentSpec | undefined> {
@@ -500,10 +500,11 @@ export class Orchestrator {
       ref.kind === "session" && ref.role === "worker" && ref.id === sessionId))) return
     const boundNoteId = "n-" + ticketId + "-" + randomUUID()
     const spec = await this.workerSpec(ticketId, boundNoteId)
-    spec.prompt += "\n\n当前工单会话绑定：" + JSON.stringify({
+    const binding = "当前工单会话绑定：" + JSON.stringify({
       ticket_id: ticketId, session_id: sessionId, superdot: this.superdot, ticket_path: this.files.ticketPath(ticketId),
       workspace: spec.cwd, note_id: boundNoteId,
     })
+    spec.resources = [binding, spec.resources].filter(Boolean).join("\n\n")
     return spec
   }
 

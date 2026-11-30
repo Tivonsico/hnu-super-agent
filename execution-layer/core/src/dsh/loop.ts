@@ -21,10 +21,11 @@ export const ROUTER_PRESET = "dsh-superagent-router"
 const rolePresets = { router: ROUTER_PRESET, worker: WORKER_PRESET, dreamer: undefined, note: undefined }
 
 declare module "@deepseek-ai/dsh-llm" {
-  interface MessageSourceMap { "hnu-exec": { kind: "hnu-exec"; form: "relay" } }
+  interface MessageSourceMap { "hnu-exec": { kind: "hnu-exec"; form: "relay" | "instructions" } }
 }
 
 const msgId = (requestId: string): string => MessageId(`hnu-exec:${requestId}`)
+const instruction = (guidance: string) => ({ type: "text" as const, text: "HNU 本轮说明（由宿主提供）\n\n" + guidance })
 
 const accepted = (result: unknown): boolean => Boolean(result && typeof result === "object" && "code" in result
   && (result.code === "OK" || result.code === "REPLAYED"))
@@ -71,20 +72,20 @@ export class DshAgentLoop implements AgentLoop {
       agentOptions: this.model,
       setup: agentCtx => this.setup(agentCtx, base),
     })
-    return this.wrap(handle, spec.worker ? spec : undefined)
+    return this.wrap(handle, spec)
   }
 
   async resume(spec: AgentSpec): Promise<Agent> {
     const live = this.ctx.agents.get(SessionId(spec.sessionId))
     if (live) {
       if (spec.tools.length) await this.setup(live.ctx, spec.worker ?? spec, !spec.worker)
-      return this.wrap({ agent: live, dispose: async () => {} }, spec.worker ? spec : undefined)
+      return this.wrap({ agent: live, dispose: async () => {} }, spec)
     }
     const handle = await this.ctx.agents.resume({
       resumeSessionId: SessionId(spec.sessionId),
       setup: agentCtx => this.setup(agentCtx, spec.worker ?? spec),
     })
-    return this.wrap(handle, spec.worker ? spec : undefined)
+    return this.wrap(handle, spec)
   }
 
   async restoreNativeWorkers(resolveSpec: (id: string) => Promise<AgentSpec | undefined>): Promise<void> {
@@ -107,55 +108,39 @@ export class DshAgentLoop implements AgentLoop {
       ? await loadTurnGuidance(spec.role === "router" ? "route-finish" : "worker-finish") : undefined
     const current: { spec: AgentSpec; phase?: WorkerPhase } = { spec }
     let note: AgentSpec | undefined
-    let restoreNative: (() => void) | undefined
     const pending = new Map<string, AgentSpec>()
     const staleNotes = new Set<string>()
-    const setNote = (next?: AgentSpec) => {
-      if (note === next) return
-      restoreNative?.()
-      restoreNative = next ? agentCtx.tools.restrict({ allow: [] }) : undefined
-      note = next
-    }
     if (spec.role === "worker") current.phase = {
       stage: (id, summary) => pending.set(id, summary),
       clear: id => pending.delete(id),
     }
-    let closing = false
     this.installed.set(agentCtx, current)
-    agentCtx.systemPrompt.section({ name: "hnu-exec", order: 9999, interpolate: false, text: () => [note?.prompt ?? current.spec.prompt, reviewGuidance].filter(Boolean).join("\n\n"), ...(spec.role === "dreamer" || spec.role === "note" ? { complete: true } : {}) })
-    agentCtx.systemPrompt.section({ name: "hnu-exec-input", order: 10000, interpolate: false,
-      text: () => note ? "" : closing ? finish ?? "" : current.spec.guidance ?? "" })
-    let proposedPrompt: string | undefined
-    let sentPrompt: string | undefined
-    agentCtx.on("agent/inbox/claimed", ({ message }) => {
-      closing = false
-      const summary = pending.get(message.id)
-      if (summary) { pending.delete(message.id); setNote(summary) }
-      else if (current.phase && String(message.id).startsWith("hnu-exec:note-")) staleNotes.add(message.id)
-      else if (nativeGuidance && message.source.kind === "user") {
-        setNote()
-        current.spec.guidance = nativeGuidance
-      }
+    agentCtx.systemPrompt.section({
+      name: "hnu-exec", order: 9999, interpolate: false,
+      text: [spec.prompt, reviewGuidance].filter(Boolean).join("\n\n"),
+      ...(spec.role === "dreamer" || spec.role === "note" ? { complete: true } : {}),
     })
-    agentCtx.on("agent/pre-step", async ({ agent, messages: claimed }, next) => {
-      const prompt = note ? JSON.stringify([note.prompt, "confirm"]) : JSON.stringify([current.spec.prompt, current.spec.guidance, closing])
+    agentCtx.systemPrompt.context({
+      name: "hnu-exec-resources", order: 10000, interpolate: false, required: true,
+      text: () => current.spec.resources === undefined ? "" :
+        "## 当前 HNU 资料\n\n" + (current.spec.resources || "当前没有工单模板、技能索引或用户记忆。"),
+    })
+    agentCtx.on("agent/inbox/claimed", ({ message }) => {
+      const summary = pending.get(message.id)
+      if (summary) { pending.delete(message.id); note = summary }
+      else if (current.phase && String(message.id).startsWith("hnu-exec:note-")) staleNotes.add(message.id)
+      else if (nativeGuidance && message.source.kind === "user") note = undefined
+    })
+    agentCtx.on("agent/pre-step", async ({ messages: claimed }, next) => {
       const decision = await next()
       if (decision.kind !== "enter") return decision
       const stale = new Set(claimed.filter(message => staleNotes.delete(message.id)).map(message => message.id))
       if (stale.size && claimed.every(message => stale.has(message.id))) return { kind: "reject" }
-      const admitted = stale.size ? decision.messages.filter(message => !stale.has(message.id)) : decision.messages
-      const messages = !note && closing && finish && sentPrompt !== prompt
-        ? [...admitted, createUserMessage({ source: { kind: "hnu-exec", form: "relay" },
-          content: [{ type: "text", text: finish }] })]
-        : admitted
-      proposedPrompt = prompt
-      // 新阶段使用自己的系统说明，历史消息仍提供本轮事实和工具结果。
-      return sentPrompt !== prompt && agent.session.requestHeader()
-        ? { ...decision, messages, startsRequestSeries: true }
-        : { ...decision, messages }
-    })
-    agentCtx.on("agent/assistant-stream", ({ frame }) => {
-      if (frame.type === "start") sentPrompt = proposedPrompt
+      const messages = decision.messages.filter(message => !stale.has(message.id))
+      if (!note && nativeGuidance && messages.some(message => message.source.kind === "user")) {
+        messages.push(createUserMessage({ source: { kind: "hnu-exec", form: "instructions" }, content: [instruction(nativeGuidance)] }))
+      }
+      return { ...decision, messages }
     })
     const retries = new Map<string, number>()
     agentCtx.on("agent/request-error", async ({ turn, step, failure, retryPolicy, signal }, next) => {
@@ -169,9 +154,9 @@ export class DshAgentLoop implements AgentLoop {
       await setTimeout(Math.min(initialDelayMs * 2 ** count, maxDelayMs), undefined, { signal })
       return { kind: "retry" }
     })
-    agentCtx.on("agent/turn-stopping", () => setNote())
+    agentCtx.on("agent/turn-stopping", () => { note = undefined })
     agentCtx.on("agent/status", ({ status }) => {
-      if (status === "idle") { retries.clear(); staleNotes.clear(); setNote() }
+      if (status === "idle") { retries.clear(); staleNotes.clear(); note = undefined }
     })
     for (const tool of spec.tools) {
       const terminal = ["publishResult", "publishConfirmedNote", "ignorePackage"].includes(tool.name)
@@ -180,24 +165,28 @@ export class DshAgentLoop implements AgentLoop {
         ...tool,
         execute: async args => {
           const active = current.spec.tools.find(item => item.name === tool.name)
-          if (!active) return { code: "INVALID_INPUT" }
-          const result = await active.execute(args)
-          if (closes && accepted(result)) closing = true
-          return result
+          return active ? active.execute(args) : { code: "INVALID_INPUT" }
         },
-      }, closes ? finish : undefined, terminal, spec.role === "worker" ? () => !note : undefined)
+      }, closes ? finish : undefined, terminal)
     }
-    if (current.phase) this.registerTool(agentCtx, {
-      ...CONFIRMED_NOTE_TOOL,
-      execute: async args => note?.tools[0]?.execute(args) ?? { code: "INVALID_INPUT" },
-    }, undefined, true, () => !!note)
+    if (current.phase) {
+      this.registerTool(agentCtx, {
+        ...CONFIRMED_NOTE_TOOL,
+        execute: async args => note?.tools[0]?.execute(args) ?? { code: "INVALID_INPUT" },
+      }, undefined, true)
+      agentCtx.tools.guard(({ name }) => {
+        const noteTool = name === CONFIRMED_NOTE_TOOL.name
+        if (note && !noteTool) return "本轮只筛选并提交 Note，请使用 publishConfirmedNote。"
+        if (!note && noteTool) return "由宿主投递成果确认后，才可提交 Note。"
+      })
+    }
     // 只限制全局原生工具（同 DSSA 取已装工具的交集）；Agent 作用域注册的 HNU 工具不受限制，无需列入。
     agentCtx.tools.restrict({ allow: NATIVE_TOOLS[spec.role].filter(name => agentCtx.tools.get(name) !== undefined) })
     // Router 只判断去向：bash 仅用于只读查看，写入与改动一律拒绝。
     if (spec.role === "router") agentCtx.tools.guard(execution => routerBashGuard(execution))
   }
 
-  private registerTool(agentCtx: Context, tool: Tool, nextStep?: string, terminal = false, when?: () => boolean): void {
+  private registerTool(agentCtx: Context, tool: Tool, nextStep?: string, terminal = false): void {
     agentCtx.tools.register({
       name: tool.name, description: tool.description, parameters: tool.parameters,
       // 空 schema 接受任意 JSON：readCandidateTickets 按接口文档返回数组。
@@ -212,12 +201,13 @@ export class DshAgentLoop implements AgentLoop {
         if (terminal && accepted(result)) execution.concludeTurn()
         return result
       },
-    }, when ? { when } : undefined)
+    })
   }
 
-  private wrap(handle: AgentHandle, note?: AgentSpec): Agent {
+  private wrap(handle: AgentHandle, spec: AgentSpec): Agent {
     const agent = handle.agent
     const ctx = this.ctx
+    const note = spec.worker ? spec : undefined
     const phase = this.installed.get(agent.ctx)?.phase
     let noteMessageId: string | undefined
     const { provider, model } = this.model
@@ -234,7 +224,13 @@ export class DshAgentLoop implements AgentLoop {
           phase.stage(noteMessageId, note)
         }
         if (await holds(ctx, agent, requestId)) { await ctx.sessionPersistence.flush(); return }
-        const message = freezeMessage({ id: msgId(requestId), role: "user", content: [{ type: "text", text }], source: { kind: "hnu-exec", form: "relay" } })
+        const content: UserMessage["content"] = [{ type: "text", text }]
+        const guidance = note?.prompt ?? spec.guidance
+        const message = freezeMessage({
+          id: msgId(requestId), role: "user",
+          content: guidance ? [...content, instruction(guidance)] : content,
+          source: { kind: "hnu-exec", form: "relay" },
+        })
         if (mode === "steer") agent.steer(message); else agent.followup(message)
         await ctx.sessionPersistence.flush()
       },
