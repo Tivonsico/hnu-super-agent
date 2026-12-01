@@ -638,7 +638,7 @@
     },
     {
       "id": "node-worker-note",
-      "label": "Worker 收尾，各自生成任务笔记（note）",
+      "label": "成果确认后生成任务笔记（Note）",
       "type": "step",
       "members": [
         "node-worker-note",
@@ -1590,7 +1590,7 @@
       "sourcePort": "edge-worker-finish-note-out",
       "targetPort": "edge-worker-finish-note-in",
       "directed": true,
-      "relation": "等待、待用户或交付时正常收尾，保存上下文与每轮note后退出（以B为例）",
+      "relation": "用户确认成果后，宿主从 steer 投递给原工单 Worker。该轮筛选可复用信息，有内容时发布 Note。",
       "marker": "arrow-role-worker",
       "boundary": "internal",
       "colorRole": "worker"
@@ -1614,7 +1614,7 @@
       "sourcePort": "edge-note-storage-out",
       "targetPort": "edge-note-storage-in",
       "directed": true,
-      "relation": "保存每轮事实与证据Note到合并后的用户记忆与分类记忆等存储；保留Note关联和工单任务记忆索引。",
+      "relation": "保存已确认成果的 Note 和证据引用，供 Dreamer 整理。",
       "marker": "arrow-role-worker",
       "boundary": "internal",
       "colorRole": "worker"
@@ -1686,7 +1686,7 @@
       "sourcePort": "edge-review-input-out",
       "targetPort": "edge-review-input-in",
       "directed": true,
-      "relation": "前端把用户补充或阶段成果反馈送到指定工单的 steer 入口。Worker 先追加输入节点，再处理要求。",
+      "relation": "前端把用户补充或反馈送到指定工单。宿主先保存原操作及节点，再交给 Worker 执行。",
       "marker": "arrow-role-frontend",
       "boundary": "external",
       "colorRole": "frontend"
@@ -1698,7 +1698,7 @@
       "sourcePort": "edge-router-input-out",
       "targetPort": "edge-router-input-in",
       "directed": true,
-      "relation": "Router的归入已有工单功能将新增包和补充要求交给工单补充／反馈（steer）入口；Worker先留节点再处理。",
+      "relation": "Router 选择归入目标，从工单补充／反馈（steer）交付，由目标 Worker 登记输入。",
       "marker": "arrow-role-router",
       "boundary": "internal",
       "colorRole": "router"
@@ -1996,13 +1996,13 @@
       <path id="edge-worker-ticket-c" data-kind="edge" data-source="node-worker-c" data-target="node-ticket-c" data-source-port="edge-worker-ticket-c-out" data-target-port="edge-worker-ticket-c-in" data-directed="true" data-relation="Worker仅向工单C追加业务节点，原始记录不覆盖" data-boundary="internal" data-color-role="worker" d="M 1935 2615 L 2290 2615" fill="none" stroke="rgb(153,153,255)" stroke-width="5.3" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-worker)" />
     </g>
     <g id="edge-worker-finish-note-drawing">
-      <path id="edge-worker-finish-note" data-kind="edge" data-source="node-worker-b" data-target="node-worker-note" data-source-port="edge-worker-finish-note-out" data-target-port="edge-worker-finish-note-in" data-directed="true" data-relation="等待、待用户或交付时正常收尾，保存上下文与每轮note后退出（以B为例）" data-boundary="internal" data-color-role="worker" d="M 1792.5 2430 L 1792.5 2470 L 2600 2470 L 2600 2995 L 2650 2995" fill="none" stroke="rgb(153,153,255)" stroke-width="5.3" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-worker)" />
+      <path id="edge-worker-finish-note" data-kind="edge" data-source="node-worker-b" data-target="node-worker-note" data-source-port="edge-worker-finish-note-out" data-target-port="edge-worker-finish-note-in" data-directed="true" data-relation="用户确认成果后，宿主从 steer 投递给原工单 Worker。该轮筛选可复用信息，有内容时发布 Note。" data-boundary="internal" data-color-role="worker" d="M 1792.5 2430 L 1792.5 2470 L 2600 2470 L 2600 2995 L 2650 2995" fill="none" stroke="rgb(153,153,255)" stroke-width="5.3" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-worker)" />
     </g>
     <g id="edge-dreamer-memories-drawing">
       <path id="edge-dreamer-memories" data-kind="edge" data-source="node-dreamer" data-target="node-memories-right" data-source-port="edge-dreamer-memories-out" data-target-port="edge-dreamer-memories-in" data-directed="true" data-relation="Dreamer整个模块到用户记忆与分类记忆等存储的统一连接；不再单独绘制内部读取笔记、更新目录的两条连线。" data-boundary="internal" data-color-role="dreamer" d="M 5100 2330 L 4820 2330" fill="none" stroke="rgb(233,214,111)" stroke-width="5.3" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-dreamer)" />
     </g>
     <g id="edge-note-storage-drawing">
-      <path id="edge-note-storage" data-kind="edge" data-source="node-worker-note" data-target="node-memories-right" data-source-port="edge-note-storage-out" data-target-port="edge-note-storage-in" data-directed="true" data-relation="保存每轮事实与证据Note到合并后的用户记忆与分类记忆等存储；保留Note关联和工单任务记忆索引。" data-boundary="internal" data-color-role="worker" d="M 3250 2995 L 4270 2995 L 4270 2280 L 4400 2280" fill="none" stroke="rgb(153,153,255)" stroke-width="5.3" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-worker)" />
+      <path id="edge-note-storage" data-kind="edge" data-source="node-worker-note" data-target="node-memories-right" data-source-port="edge-note-storage-out" data-target-port="edge-note-storage-in" data-directed="true" data-relation="保存已确认成果的 Note 和证据引用，供 Dreamer 整理。" data-boundary="internal" data-color-role="worker" d="M 3250 2995 L 4270 2995 L 4270 2280 L 4400 2280" fill="none" stroke="rgb(153,153,255)" stroke-width="5.3" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-worker)" />
     </g>
     <g id="edge-global-input-package-drawing">
       <path id="edge-global-input-package-module-contrast" data-kind="decoration" data-edge-id="edge-global-input-package" d="M 1525 450 L 1525 770" fill="none" stroke="white" stroke-width="13" stroke-linecap="round" stroke-linejoin="round" clip-path="url(#frontend-line-contrast-clip)" />
@@ -2025,11 +2025,11 @@
     </g>
     <g id="edge-review-input-drawing">
       <path id="edge-review-input-module-contrast" data-kind="decoration" data-edge-id="edge-review-input" d="M 3835 640 L 3835 1700" fill="none" stroke="white" stroke-width="13" stroke-linecap="round" stroke-linejoin="round" clip-path="url(#frontend-line-contrast-clip)" />
-      <path id="edge-review-input" data-kind="edge" data-source="node-review" data-target="node-input" data-source-port="edge-review-input-out" data-target-port="edge-review-input-in" data-directed="true" data-relation="前端把用户补充或阶段成果反馈送到指定工单的 steer 入口。Worker 先追加输入节点，再处理要求。" data-boundary="external" data-color-role="frontend" d="M 3835 640 L 3835 1700" fill="none" stroke="rgb(242,166,166)" stroke-width="5.3" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-frontend)" />
+      <path id="edge-review-input" data-kind="edge" data-source="node-review" data-target="node-input" data-source-port="edge-review-input-out" data-target-port="edge-review-input-in" data-directed="true" data-relation="前端把用户补充或反馈送到指定工单。宿主先保存原操作及节点，再交给 Worker 执行。" data-boundary="external" data-color-role="frontend" d="M 3835 640 L 3835 1700" fill="none" stroke="rgb(242,166,166)" stroke-width="5.3" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-frontend)" />
     </g>
     <g id="edge-router-input-drawing">
       <path id="edge-router-input-module-contrast" data-kind="decoration" data-edge-id="edge-router-input" d="M 2250 1570 L 2250 1748 Q 2250 1760 2262 1760 L 2780 1760" fill="none" stroke="white" stroke-width="13" stroke-linecap="round" stroke-linejoin="round" clip-path="url(#router-line-contrast-clip)" />
-      <path id="edge-router-input" data-kind="edge" data-source="node-router-merge" data-target="node-input" data-source-port="edge-router-input-out" data-target-port="edge-router-input-in" data-directed="true" data-relation="Router的归入已有工单功能将新增包和补充要求交给工单补充／反馈（steer）入口；Worker先留节点再处理。" data-boundary="internal" data-color-role="router" d="M 2250 1570 L 2250 1748 Q 2250 1760 2262 1760 L 2780 1760" fill="none" stroke="rgb(153,255,153)" stroke-width="5.3" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-router)" />
+      <path id="edge-router-input" data-kind="edge" data-source="node-router-merge" data-target="node-input" data-source-port="edge-router-input-out" data-target-port="edge-router-input-in" data-directed="true" data-relation="Router 选择归入目标，从工单补充／反馈（steer）交付，由目标 Worker 登记输入。" data-boundary="internal" data-color-role="router" d="M 2250 1570 L 2250 1748 Q 2250 1760 2262 1760 L 2780 1760" fill="none" stroke="rgb(153,255,153)" stroke-width="5.3" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-router)" />
     </g>
     <g id="edge-input-worker-drawing">
       <path id="edge-input-worker-clearance-0" data-kind="decoration" data-edge-id="edge-input-worker" d="M 2389.5 1860 Q 2377.5 1836 2365.5 1860" fill="none" stroke="white" stroke-width="13" />
@@ -2225,7 +2225,7 @@
       <rect id="node-worker-lifecycle-box" data-node-id="node-worker-lifecycle" x="1150" y="2680" width="455" height="355" rx="4" fill="#eee" stroke="#111" stroke-width="2.2" stroke-dasharray="12 9" />
       <text id="node-worker-lifecycle-label" data-node-id="node-worker-lifecycle" x="1170" y="2774.7" font-size="30" text-anchor="start" dominant-baseline="central">每单一个 Worker Session，</text>
       <text id="node-worker-lifecycle-label-1" data-node-id="node-worker-lifecycle" x="1170" y="2816.1" font-size="30" text-anchor="start" dominant-baseline="central">运行中以 steer 收输入。</text>
-      <text id="node-worker-lifecycle-label-2" data-node-id="node-worker-lifecycle" x="1170" y="2857.5" font-size="30" text-anchor="start" dominant-baseline="central">等待／交付：写 Note 后退出。</text>
+      <text id="node-worker-lifecycle-label-2" data-node-id="node-worker-lifecycle" x="1170" y="2857.5" font-size="30" text-anchor="start" dominant-baseline="central">等待／交付：保存会话后退出。</text>
       <text id="node-worker-lifecycle-label-3" data-node-id="node-worker-lifecycle" x="1170" y="2898.8999999999996" font-size="30" text-anchor="start" dominant-baseline="central">后续输入续用原 Session。</text>
       <text id="node-worker-lifecycle-label-4" data-node-id="node-worker-lifecycle" x="1170" y="2940.2999999999997" font-size="30" text-anchor="start" dominant-baseline="central">旧执行退出未明时不另开。</text>
     </g>
@@ -2237,9 +2237,9 @@
       <text id="node-ticket-context-note-label-3" data-node-id="node-ticket-context-note" x="1670" y="2942.78" font-size="31" text-anchor="start" dominant-baseline="central">指定合并、两类恢复均进入 steer。</text>
       <text id="node-ticket-context-note-label-4" data-node-id="node-ticket-context-note" x="1670" y="2985.56" font-size="31" text-anchor="start" dominant-baseline="central">节点不改；代码维护 visible：终止0，恢复1。</text>
     </g>
-    <g id="node-worker-note" data-kind="node" data-node-id="node-worker-note" data-node-type="step" data-label="Worker 收尾，各自生成任务笔记（note）">
+    <g id="node-worker-note" data-kind="node" data-node-id="node-worker-note" data-node-type="step" data-label="成果确认后生成任务笔记（Note）">
       <rect id="node-worker-note-box" data-node-id="node-worker-note" x="2650" y="2930" width="600" height="130" rx="4" fill="white" stroke="#111" stroke-width="2.2" />
-      <text id="node-worker-note-label" data-node-id="node-worker-note" x="2950.0" y="2970.85" font-size="35" text-anchor="middle" dominant-baseline="central">Worker 收尾，各自</text>
+      <text id="node-worker-note-label" data-node-id="node-worker-note" x="2950.0" y="2970.85" font-size="35" text-anchor="middle" dominant-baseline="central">用户确认成果后</text>
       <text id="node-worker-note-label-1" data-node-id="node-worker-note" x="2950.0" y="3019.15" font-size="35" text-anchor="middle" dominant-baseline="central">生成任务笔记（Note）</text>
     </g>
     <g id="node-dreamer-read" data-kind="node" data-node-id="node-dreamer-read" data-node-type="step" data-label="读取任务笔记" data-parent="node-dreamer">
