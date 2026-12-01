@@ -1,113 +1,67 @@
-# SuperDot · 从群消息到工单交付
+# SuperDot
 
-| 模块 | 负责人 | 代码入口 |
-|---|---|---|
-| 消息层和前端 | 贾天瑞 | [message-layer](message-layer/) |
-| 执行层 | 胡帆 | [execution-layer/exe-part/hnu-execution](execution-layer/exe-part/hnu-execution/) |
-| 存储与记忆 | 支凌宇 | [storage-layer/src](storage-layer/src/) |
+[简体中文](README.md) · [繁體中文](README.zh-TW.md) · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md)
 
-消息服务保存渠道原始记录，存储层维护记忆条目、证据和审核逻辑。执行层通过原模块入口调用存储层。首次整合后的开发以 main 为共同基线；每人从 main 开分支，在负责的目录内修改，联调后向 main 提交 PR。跨层接口有变化时，由对应负责人同步修改。
+SuperDot 是一个校园消息助手。它从订阅的 QQ、微信、钉钉会话和学习通课程中收集任务，把原消息、后续补充和交付成果放进同一张工单。
 
+![课程群通知转为期末论文工单](docs/readme/chat-to-ticket.webp)
 
-在群里收到一份作业通知，随后老师又更正了截止时间。SuperDot 把通知、补充说明和附件整理成消息包，由 Router 判断该新建工单，还是交给已有工单的 Worker。打开工作台，就能沿着同一条记录回看原话、补充材料和下载成果。
+## 工单工作台
 
-![SuperDot 工作台演示，左侧为工单列表，右侧为来源消息与处理记录](execution-layer/legacy/docs/images/workbench.png)
+比如群里有人请你查图书馆周六几点开门。打开这张工单，可以看到是谁提的要求，也可以点「查看原始消息」回到当时的上下文。
 
-*工作台界面示意，使用演示数据。*
+![SuperDot](docs/readme/workbench.webp)
 
 ## 一条消息如何成为工单
 
-```mermaid
-flowchart LR
-  subgraph M[消息层]
-    A[QQ · 微信 · 钉钉 · 学习通] --> B[订阅会话或课程]
-    B --> C[规则命中]
-    C --> D[收集上下文和附件]
-    D --> E[(消息包与投递队列)]
-  end
-  subgraph X[执行层]
-    E --> R{Router 读取原件}
-    R -->|新任务| N[创建工单]
-    R -->|补充或更正| O[归入已有工单]
-    N --> W[工单专属 Worker]
-    O --> W
-  end
-  W -->|需要材料| U[工作台补充或确认]
-  U --> W
-  W --> F[成果文件与节点记录]
-  classDef intake fill:#dff4ed,color:#153e35,stroke:#52977e
-  classDef execution fill:#e6edff,color:#21385b,stroke:#6085c7
-  class A,B,C,D,E intake
-  class R,N,O,W execution
-```
+消息服务将命中的消息、前后文和附件引用封成一个包。Router 读取原文并查询候选工单，决定新建工单或归入已有工单。
 
-| 在哪里看 | 能做什么 | 对应源码 |
-|---|---|---|
-| 设置 | 选择会话或课程，按渠道配置关键词、发送者和收集时间 | [消息规则](message-layer/noticehub/rules/) |
-| 收件箱 | 查看哪句话触发了组包，区分触发前的历史和后续补充 | [消息服务](message-layer/) |
-| 工单详情 | 阅读节点、追加要求、确认成果、打开 Worker 会话 | [执行宿主](execution-layer/exe-part/hnu-execution/) |
-| DSH 会话 | 查看 Router 和 Worker 如何调用工具、读取材料及写入成果 | [角色提示词](execution-layer/exe-part/hnu-execution/prompts/) |
+![一条消息如何成为工单](docs/readme/workflow.webp)
 
-## 本机运行
+## 工作台里的三个操作
 
-准备 Python 3.12、Node.js 24.9 或以上版本、npm 和 DeepSeek Harness Web CLI。以下命令从仓库根目录执行。已有配置的目录会沿用原文件。
+### 监听规则
+
+订阅范围决定从哪些会话或课程取消息。关键词、发送者和收集时间决定何时触发、哪些上下文随包投递。
+
+![监听规则](docs/readme/subscriptions.webp)
+
+### 补充与接续
+
+如果原消息没写开馆时间，Worker 会在工单中标出缺少的信息。群里后来补发的公告可以归入这张工单，Worker 便能接着完成提醒。
+
+![补充与接续](docs/readme/follow-up.webp)
+
+### 成果交付
+
+在「交付成果」里下载写好的提醒。时间和内容都正确，就点「确认完成」；需要改动时，可以直接在原工单里补充意见。
+
+<p align="center"><a href="docs/readme/delivery.webp"><img width="640" alt="成果交付" src="docs/readme/delivery.webp"></a></p>
+
+
+## 执行与存储
+
+消息服务用 SQLite 保存消息包与投递状态。执行宿主将包号写入持久队列后确认接管，Router 在后台处理。同一包号重试时可识别重复投递。
+
+工单节点以 JSONL 追加保存。同一工单复用一个 Worker 会话并顺序处理输入，不同工单可并行执行。
+
+## 从源码启动
+
+以下为 macOS 源码启动方式。先安装 Git、Python 3.12、Node.js 24.9 或更高版本、npm 和 DeepSeek Harness Web CLI。
 
 ```sh
-cd message-layer
-python3 -m venv .venv
+git clone https://github.com/Tivonsico/hnu-super-agent.git
+cd hnu-super-agent/message-layer
+python3.12 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 test -e .env || cp .env.example .env
 .venv/bin/python main.py run
 ```
 
-打开启动日志中的控制台地址。先选一个渠道，保存监听范围，再检查收件箱。使用已有执行宿主时可配置 `NOTICEHUB_EXECUTION_URL`。首次启动、渠道授权方式与数据目录见[消息服务说明](message-layer/README.md)。
+在浏览器打开日志中的控制台地址。首次启动会安装并构建执行插件；在 DSH 中配置模型后，连接一个消息渠道，在设置中勾选会话或课程并保存。
 
-## 如何验证
+### 联调检查
 
-| 验证对象 | 工作目录 | 命令 |
-|---|---|---|
-| 消息筛选、封包和投递回执 | `message-layer` | `.venv/bin/python -m unittest tests.test_message_packages tests.test_day2_delivery` |
-| 工单、权限边界、Router 和 Worker 编排 | `execution-layer/exe-part/hnu-execution` | `npm ci && npm test` |
+先在收件箱检查命中的原消息包，再到工作台查看对应工单。若已运行独立执行宿主，在消息服务的 .env 中设置 NOTICEHUB_EXECUTION_URL。更换 Web 端口可设置 NOTICEHUB_WEB_PORT。
 
-[消息层分支](https://github.com/Tivonsico/hnu-super-agent/tree/message-layer) · [执行层分支](https://github.com/Tivonsico/hnu-super-agent/tree/execution-layer) · [消息与执行接口](message-layer/docs/wiki/guides/day2-integration.md)
-
----
-
-<details>
-<summary>早期 HNU Agent 原型与启动说明</summary>
-
-## 启动
-
-在 macOS 上完成[首次安装](execution-layer/legacy/docs/setup.md)后，从仓库根目录运行下面一行。把仓库名换成当前 GitHub CLI 账号有写权限的开发仓库。
-
-```sh
-cd execution-layer/legacy
-HNU_DSSA_GITHUB_REPO=你的账号/你的开发仓库 node dsh/start.mjs
-```
-
-打开「会话设置」，选择群聊、指定谁可以发起任务并开启监听。收到提纲请求后，到「工单」核对原文、批准开单，再查看 Worker 的交付文件。
-
-## 一条群消息如何变成工单
-
-```mermaid
-flowchart LR
-    A[QQ 群消息] --> B[NapCat / OneBot 收件]
-    B --> C[监听与发起权限检查]
-    C --> D[DSSA 提出开单建议]
-    D --> E[用户审批]
-    E -->|批准| F[创建工单]
-    F --> G[DSH Worker]
-    G --> H[本地 Markdown 提纲]
-```
-
-[查看 SuperDot 总体设计图（含开发中的模块）](execution-layer/legacy/docs/images/architecture.svg)
-
-## 关键设计
-
-- **按群授权。** 每个群单独设置监听时长和发起人。开启监听时可以回看最近的消息，重复收到同一条消息不会再开一张工单。
-- **开单前核对原文。** DSSA 先给出建议，用户确认后才派工。讨论里临时提到的想法可以留在收件箱。
-- **在工单里审核交付。** Worker 把提纲写入本机工作目录。用户在对应会话里补充要求，按版本检查交付文件。
-
-本地回归可运行 `node --test tests/*.test.mjs`，覆盖收件去重、权限、交付和版本审批。
-
-</details>
+[首图表情包出处 · 鲸鲸计较](https://xn--pssy23gqgbz2d718b.com/works/deepseek202611200001.html)

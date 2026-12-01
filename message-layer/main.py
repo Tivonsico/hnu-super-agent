@@ -143,4 +143,9 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    import sys
+    if sys.argv[1:] == ["--chaoxing-login"]:
+        from noticehub.receivers.chaoxing_login import run_window
+        run_window()
+    else:
+        raise SystemExit(main())

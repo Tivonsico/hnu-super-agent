@@ -27,4 +27,4 @@ QQ 连接本机桌面 QQ 的 NapCat Framework。微信在 macOS 和 Windows 使�
 
 在 SuperDot 源码目录运行 `python3 main.py run`，会先启动回环地址 `127.0.0.1:18765` 的 DSH Web，再启动消息服务。各工单复用该宿主，通过工作台的「打开 DSH」进入各自的 Worker 会话。工单接口与 DSSA 管理接口均由这个进程提供。已有独立宿主时可设置 `NOTICEHUB_EXECUTION_URL`。
 
-本地源码启动依赖 Node.js 24、npm、DeepSeek Harness Web CLI，以及同级的 `dsh-superagent-prototype/` 和 `execution-layer/exe-part/hnu-execution/`。首次启动按锁文件安装并构建插件，在 macOS 上自动查找已安装的 DeepSeek Harness.app，也可用 `SUPERDOT_DSH_BIN` 指定 CLI。macOS 的项目数据默认在 `~/Library/Application Support/SuperDot/execution/`，可用 `SUPERDOT_RUNTIME_DIR` 设置其他目录。`dsh/` 保存项目会话，`superdot/` 保存工单，`host.log` 记录启动诊断。模型可在这个独立 DSH 配置中设置。模型尚未配置时可以启动宿主、查看工单与已有会话。
+本地源码启动依赖 Node.js 24、npm、DeepSeek Harness Web CLI，以及仓库中的 `execution-layer/dsh-superagent-prototype/` 和 `execution-layer/core/`。首次启动按锁文件安装并构建插件，在 macOS 上自动查找已安装的 DeepSeek Harness.app，也可用 `SUPERDOT_DSH_BIN` 指定 CLI。macOS 的项目数据默认在 `~/Library/Application Support/SuperDot/execution/`，可用 `SUPERDOT_RUNTIME_DIR` 设置其他目录。`dsh/` 保存项目会话，`superdot/` 保存工单，`host.log` 记录启动诊断。模型可在这个独立 DSH 配置中设置。模型尚未配置时可以启动宿主、查看工单与已有会话。

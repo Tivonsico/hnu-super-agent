@@ -83,27 +83,10 @@ function renderRuntimeDetails(data) {
     panel.appendChild(tips);
   }
 }
-function chaoxingConnectError(result) {
-  const guidance = {
-    unsupported_platform: '这台电脑不能自动读取浏览器登录凭证，请改用「其他接入方式」粘贴凭证。',
-    browser_unavailable: '没有找到可用的浏览器登录态。请先用 Chrome 或 Edge 打开并登录学习通。',
-    browser_locked: '浏览器的 Cookie 库正被占用。等几秒重试，或改用「其他接入方式」。',
-    keychain_denied: '系统授权没通过。请在弹出的钥匙串窗口里输入开机密码并点「允许」，再重试。',
-    no_chaoxing_cookie: '浏览器里没有学习通的登录状态。请在同一个浏览器登录学习通后重试。',
-    decrypt_failed: '这份登录凭证的加密格式解不开，请改用「其他接入方式」粘贴凭证。',
-  };
-  return guidance[result.category] || result.error || '暂时无法连接学习通，请稍后重试。';
-}
-function chaoxingBrowserLabel(source) {
-  return {chrome: 'Chrome', edge: 'Edge', brave: 'Brave', vivaldi: 'Vivaldi', opera: 'Opera', firefox: 'Firefox'}[source] || '';
-}
 function chaoxingDetectionHint(status) {
-  if (status.auto_cookie_supported) {
-    return status.auto_cookie_platform === 'macos'
-      ? '用 Chrome 或 Edge 登录过学习通就行，不用退出浏览器；首次会弹一次系统授权。'
-      : '用 Edge 或 Chrome 登录过学习通就行，不用退出浏览器。';
-  }
-  return '这台电脑不能自动读取浏览器登录凭证，请改用「其他接入方式」粘贴凭证。';
+  return status.official_login_supported
+    ? '连接后会打开独立的学习通官方登录窗口，登录成功后读取课程。'
+    : '当前安装缺少官方登录窗口，请更新 SuperDot 或展开高级接入。';
 }
 function extractCookieFromCurl(text){
   var src=String(text||'').replace(/\\\r?\n/g,' ');
@@ -255,7 +238,7 @@ function bindChaoxingSettings(card) {
   }
 
   function controls(hasCookie) {
-    subscriptions.hidden = false;
+    subscriptions.hidden = !hasCookie;
     refresh.hidden = !hasCookie;
   }
 
@@ -263,8 +246,8 @@ function bindChaoxingSettings(card) {
     renderCourses(rows);
     connected = true;
     controls(true);
-    const label = chaoxingBrowserLabel(source);
-    setState('ready', '已连接', label ? '最近使用 ' + label : '');
+    setState('ready', '已连接', '');
+    auto.textContent = '重新连接';
     hint.textContent = '';
   }
 
@@ -312,10 +295,10 @@ function bindChaoxingSettings(card) {
     try {
       await action();
     } catch (error) {
-      if (report === status) setState('error', '未连接', '');
+      if (report === status) setState('error', connected ? '本次操作失败' : '未连接', '');
       report.textContent = error.message;
     } finally {
-      button.textContent = button === refresh && connected ? '刷新课程' : label;
+      button.textContent = button === auto && connected ? '重新连接' : button === refresh && connected ? '刷新课程' : label;
       buttons.forEach((item) => { item.disabled = false; });
       courses.inert = false;
       busy = false;
@@ -327,7 +310,9 @@ function bindChaoxingSettings(card) {
     const hasCookie = !!(connection.has_cookie || settings.chaoxing_cookie?.has_cookie);
     selected = (settings.chaoxing_group_whitelist || []).map(String);
     enabled.checked = !!settings.chaoxing_enabled;
-    auto.hidden = connection.auto_cookie_supported !== true;
+    auto.hidden = connection.official_login_supported !== true;
+    connected = hasCookie && connection.validation === '有效' && !connection.expired;
+    auto.textContent = connected ? '重新连接' : '连接学习通';
     controls(hasCookie);
     renderCourses([]);
     if (!selected.length) courses.textContent = hasCookie ? '刷新课程后，勾选要监听的课程。' : '请先连接学习通，再刷新课程。';
@@ -336,10 +321,10 @@ function bindChaoxingSettings(card) {
       hint.textContent = chaoxingDetectionHint(connection);
     } else if (connection.expired) {
       setState('warn', '登录已过期', connection.last_sync_at ? '上次同步 ' + connection.last_sync_at : '');
-      hint.textContent = '浏览器里重新登录学习通后点「自动连接」。';
+      hint.textContent = '请点击「连接学习通」重新登录。';
     } else {
-      setState('ready', '已连接', connection.last_sync_at ? '最近同步 ' + connection.last_sync_at : '');
-      hint.textContent = '可以刷新课程，或重新读取浏览器登录态。';
+      setState(connected ? 'ready' : 'idle', connected ? '已连接' : '已有登录信息，待验证', connection.last_sync_at ? '最近同步 ' + connection.last_sync_at : '');
+      hint.textContent = '刷新课程可验证当前连接。';
     }
   }).catch(() => setState('error', '状态读取失败', ''));
 
@@ -364,9 +349,10 @@ function bindChaoxingSettings(card) {
     count.textContent = '已选 ' + selected.length + ' 门';
   });
 
-  auto.onclick = () => run(auto, '读取中…', async () => {
-    const data = await send('/api/chaoxing/auto_cookie', {}, 120000);
-    if (!data.ok) throw Error(chaoxingConnectError(data));
+  auto.onclick = () => run(auto, '等待官方登录…', async () => {
+    setState('idle', '请在官方窗口中登录', '');
+    const data = await send('/api/chaoxing/auto_cookie', {}, 240000);
+    if (!data.ok) throw Error(data.error || '登录未完成，请重试。');
     enabled.checked = true;
     coursesReady(data.course_items || [], data.source || '');
     manual.open = false;
@@ -490,13 +476,12 @@ function loadSettings() {
     <div class="cx-connect">
       <div id="cx-state" class="cx-state" data-state="idle"><span class="cx-dot" aria-hidden="true"></span><span id="cx-status" class="cx-state-text" role="status">正在读取连接状态…</span><span id="cx-meta" class="cx-state-meta"></span></div>
       <div class="cx-actions">
-        <button id="cx-auto-cred" class="btn primary cx-primary" type="button" hidden>自动连接</button>
-        <a class="btn cx-link" href="https://i.chaoxing.com/" target="_blank" rel="noopener noreferrer">打开学习通 ↗</a>
+        <button id="cx-auto-cred" class="btn primary cx-primary" type="button" hidden>连接学习通</button>
         <button id="cx-load-courses" class="btn" type="button" hidden>刷新课程</button>
       </div>
       <p id="cx-hint" class="cx-hint" role="status"></p>
       <details id="cx-manual-option" class="cx-alt">
-        <summary>其他接入方式</summary>
+        <summary>高级接入</summary>
         <div class="cx-alt-body">
           <label class="field" for="cx-manual-cred"><span>粘贴登录凭证（Cookie 或 cURL）</span><textarea id="cx-manual-cred" rows="3" autocomplete="off" spellcheck="false" data-no-draft></textarea></label>
           <button id="cx-manual-cred-save" class="btn" type="button">验证并读取课程</button>
@@ -1406,15 +1391,6 @@ document.getElementById('wx-save').onclick=function(){var boxes=document.querySe
       panel.append(save, status);
       panel.querySelectorAll('input,button').forEach(control => control.setAttribute('form', 'channel-screening'));
       host.append(panel);
-    });
-    ['wechat', 'dingtalk', 'chaoxing'].forEach(function (channel) {
-      var card = channel === 'wechat' ? wxBox : channel === 'dingtalk' ? dtBox : cxBox;
-      var button = el('button', 'btn', channel === 'wechat' ? '选择微信会话' : channel === 'dingtalk' ? '选择钉钉群聊' : '选择学习通课程');
-      button.type = 'button';
-      button.onclick = function () {
-        document.querySelector('#tab-settings [data-goto="' + channel + '-subscriptions"]').click();
-      };
-      card.append(button);
     });
 
    root.appendChild(pairCard());
