@@ -388,8 +388,8 @@
       "focus": "outlandish",
       "engine": "core",
       "liveReady": true,
-      "tags": ["blocked", "open-question", "no-hallucination"],
-      "description": "要求写正式病假请假条却没给姓名、学号、起止日期和病因。验证 Worker 绝不编造虚假数据，先落 blocked + 无 options 的 INPUT_NEEDED 提问，收到用户答复后落 unblocked 并交付定稿。",
+      "tags": ["blocked", "open-question", "no-hallucination", "note", "confirm"],
+      "description": "要求写正式病假请假条却没给姓名、学号、起止日期和病因。验证 Worker 绝不编造虚假数据，先落 blocked + 无 options 的 INPUT_NEEDED 提问，收到用户答复后落 unblocked 并交付定稿，确认成果后沉淀姓名与学号等长期个人信息并排除当次病因与日期。",
       "scenario": "wk_missing_facts_question",
       "input": {
         "packages": { "pkg-leave": ["raw-leave"] },
@@ -398,7 +398,7 @@
         ],
         "params": { "userAnswer": "姓名林晓，学号2023080105，11月27日至11月28日因急性肠胃炎在校医院输液请假两天。", "mustContain": "林晓" }
       },
-      "expectedSummary": ["首轮不编造信息，落 blocked 并发无 options 的开放提问", "收到答复后写 unblocked 并交付含林晓真实信息的请假条"]
+      "expectedSummary": ["首轮不编造信息，落 blocked 并发无 options 的开放提问", "收到答复后写 unblocked 并交付含林晓真实信息的请假条", "确认后 Note 沉淀林晓的姓名与学号，排除当次病因与日期"]
     },
     {
       "id": "WK-05",

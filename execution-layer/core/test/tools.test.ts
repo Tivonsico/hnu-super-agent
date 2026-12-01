@@ -8,7 +8,7 @@ import { Tickets } from "../src/tickets.ts"
 import { Notifications } from "../src/notifications.ts"
 import { MessageTools } from "../src/message-tools.ts"
 import { routerTools, workerTools, NATIVE_TOOLS } from "../src/tools.ts"
-import { routerBashGuard } from "../src/dsh/router-bash-guard.ts"
+import { loadSkillIndex, skillTool } from "../src/skills.ts"
 import type { MessageStore, Tool } from "../src/ports.ts"
 
 const store: MessageStore = {
@@ -211,9 +211,34 @@ test("askDownloadFile 未授权返回 AUTHORIZATION_REQUIRED，授权后返回�
   assert.equal(await byName(worker(s), "askDownloadFile").execute({ raw_id: "raw-020" }), "/dl/raw-020")
 })
 
-test("Worker 可用平台的 shell 工具；Router 的 bash 拒绝写入", () => {
-  assert.deepEqual([...NATIVE_TOOLS.router], ["read", "skill", "bash", "job_output"])
-  assert.deepEqual([...NATIVE_TOOLS.worker], ["read", "glob", "grep", "skill", "write", "edit", "bash", "pwsh", "job_output", "present"])
-  assert.equal(routerBashGuard({ name: "bash", arguments: { command: "cat /dot/tickets/B.jsonl" } }), undefined)
-  assert.ok(routerBashGuard({ name: "bash", arguments: { command: "echo x >> /dot/tickets/B.jsonl" } }))
+test("各角色原生工具白名单按最小权限划分", () => {
+  assert.deepEqual([...NATIVE_TOOLS.router], ["read"])
+  assert.deepEqual([...NATIVE_TOOLS.worker], ["read", "read_image", "glob", "grep", "write", "edit", "bash", "job_output"])
+  assert.deepEqual([...NATIVE_TOOLS.dreamer], [])
+  assert.deepEqual([...NATIVE_TOOLS.note], [])
+})
+
+test("Skill 索引只列名称简述，skill 工具按需读取正文与目录", async t => {
+  const s = await setup(t)
+  const dir = join(s.files.superdot, "resources", "skills")
+  await mkdir(join(dir, "b-skill"), { recursive: true })
+  await mkdir(join(dir, "a-skill"), { recursive: true })
+  await mkdir(join(dir, "Bad_Name"), { recursive: true })
+  await writeFile(join(dir, "b-skill", "SKILL.md"), "---\nname: b-skill\ndescription: 第二个技能\n---\nB 正文内容")
+  await writeFile(join(dir, "a-skill", "SKILL.md"), "---\nname: a-skill\ndescription: 第一个技能\n---\nA 正文内容")
+  await writeFile(join(dir, "Bad_Name", "SKILL.md"), "---\ndescription: 忽略非法目录\n---\nBAD")
+
+  const index = await loadSkillIndex(s.files.superdot)
+  assert.equal(index, "## 本地技能索引\n\n- `a-skill`：第一个技能\n- `b-skill`：第二个技能")
+  assert.ok(!index.includes("正文内容"))
+
+  const tool = skillTool(s.files.superdot)
+  assert.deepEqual(await tool.execute({ name: "a-skill" }), {
+    name: "a-skill",
+    provider: "hnu",
+    resourceBase: { kind: "directory", path: join(dir, "a-skill") },
+    content: "A 正文内容",
+  })
+  assert.deepEqual(await tool.execute({ name: "missing" }), { code: "REF_NOT_FOUND" })
+  assert.deepEqual(await tool.execute({ name: "../a-skill" }), { code: "INVALID_INPUT" })
 })

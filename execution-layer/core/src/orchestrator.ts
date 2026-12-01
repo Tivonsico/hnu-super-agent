@@ -12,6 +12,7 @@ import { MemoryReviews } from "./memory-review.ts"
 import { MessageTools } from "./message-tools.ts"
 import { readNoteEvidence, readNoteWithEvidence } from "./note-evidence.ts"
 import { loadRolePrompt, loadTurnGuidance } from "./prompts.ts"
+import { skillTool } from "./skills.ts"
 import { registerWorkerInput, routerTools, workerTools, NATIVE_TOOLS } from "./tools.ts"
 import { deliveryRequestId, downloadOperationId, key, newTicketId, routerSessionId, workerSessionId } from "./ids.ts"
 import type { AgentLoop, AgentSpec, Tool } from "./ports.ts"
@@ -171,7 +172,7 @@ export class Orchestrator {
     })
     const end = await this.routerSlots.run(async () => {
       const agent = await this.spawn({ sessionId, role: "router", cwd: this.superdot, ...await this.rolePrompt("router"),
-        guidance: await loadTurnGuidance(notification ? "route-review" : "route"), tools })
+        guidance: await loadTurnGuidance(notification ? "route-review" : "route"), tools: [...tools, skillTool(this.superdot)] })
       try {
         await agent.send(decisionId, JSON.stringify(binding), "queue")
         return await agent.idle()
@@ -488,7 +489,8 @@ export class Orchestrator {
       authorizeDownload: async raw => Boolean(await this.files.getRecord("download-approval", key(ticketId, raw))),
       readNoteWithEvidence: this.readNoteWithEvidence,
     })
-    return { sessionId, role: "worker", cwd: this.workspace(ticketId), ...await this.rolePrompt("worker"), tools }
+    return { sessionId, role: "worker", cwd: this.workspace(ticketId), ...await this.rolePrompt("worker"),
+      tools: [...tools, skillTool(this.superdot)] }
   }
 
   async nativeWorkerSpec(sessionId: string): Promise<AgentSpec | undefined> {

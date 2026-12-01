@@ -1,7 +1,7 @@
 import { readWorkerTicket } from "./session-link.mjs"
 
 function isRouter(header, root) {
-  return header.agentPreset === "dsh-superagent-router" && header.cwd === root && header.id.startsWith("r-")
+  return ["hnu-router", "dsh-superagent-router"].includes(header.agentPreset) && header.cwd === root && header.id.startsWith("r-")
 }
 
 function routerTitle(createdAt) {

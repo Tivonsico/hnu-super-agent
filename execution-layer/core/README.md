@@ -12,11 +12,11 @@ src/
   tickets.ts, notifications.ts          工单读写、合并、通知登记与持久化回执
   message-tools.ts                      readPackage / readRawInBatch（时刻排序）/ askDownloadFile
   validate.ts, tools.ts                 工具定义与执行期约束校验
-  prompts.ts                            角色模板、当前阶段与 MEMORY.md 装载
+  prompts.ts, skills.ts                 角色模板、当前资料与 Skill 按需加载
   orchestrator.ts, durable-queue.ts      工单编排、消息接管、重试与恢复
   confirmed-notes.ts                    确认后调度并发布内部 Note
   http.ts                               对外 HTTP 接口（与 Web 框架解耦）
-  dsh/loop.ts, dsh/plugin.ts             DSH 会话与工具适配、工作台路由与插件入口
+  dsh/loop.ts, dsh/presets.ts, dsh/plugin.ts  DSH 会话适配、角色预设与插件入口
 prompts/
   shared.md, router.md, worker.md       共用原则和默认角色
   turns.md, note.md, dreamer.md         本轮说明、确认筛选及记忆整理
@@ -35,15 +35,15 @@ Router 保存去向及派工后即可结束。后续输入统一用 steer 交给
 
 | 模型收到的部分 | Router 和 Worker 的内容 |
 |---|---|
-| 系统提示 | DSH 组装当前安装启用的身份、预设和工具说明。HNU 加入 `shared.md` 和对应的 `router.md` 或 `worker.md`，作为会话的固定部分。本地 `<superdot>/resources/templates/` 可以替换对应角色模板，插件设置中的 `prompts` 也支持直接提供角色文本。 |
-| 会话消息 | DSH 会话保存用户输入、工具往返和运行上下文。每次派工、补充、反馈、附件或通知答复，宿主在该次输入后追加 `turns.md` 对应的小节。直接在会话输入会加直接输入说明，工具回执可以附收尾说明。顶层 `MEMORY.md`、Worker 可选的 `ticket.md` 和本地 Skill 索引构成当前资料快照，有变化时追加。能力文档和 Skill 正文用到才读取。 |
-| 工具定义 | 独立的 `tools` 列表包含角色准许且已安装的 DSH 工具，以及 HNU 注册的工单、消息和通知工具。Worker 的工具定义在普通输入和 Note 之间使用同一份列表。宿主按当前阶段校验实际调用。 |
+| 系统提示 | 剥离 DSH 原生系统提示、工具说明段和默认运行上下文（含 `working-directory:current` 与 `subagent:identity`），仅由 HNU 的 `shared.md` 与对应角色模板（`router.md` 或 `worker.md`）构成唯一且固定的系统提示。仍支持通过 `<superdot>/resources/templates/` 或插件 `prompts` 覆盖角色模板。 |
+| 工具定义 | 由 `dsh/presets.ts` 为不同角色安装独立 DSH 预设（`hnu-router` 仅保留只读 `read`；`hnu-worker` 开放 `read`、`read_image`、`glob`、`grep`、`write`、`edit`、`bash`、`job_output`；`hnu-dreamer` 不挂原生工具），与 HNU 业务工具及按需披露的 `skill` 工具共同构成稳定列表。Worker 在普通输入与 Note 回合间保持工具定义不变，由宿主在执行期校验当前阶段是否放行。 |
+| 会话消息（仅追加轨迹） | DSH 会话统一以 append-only 方式追加每轮输入、`turns.md` 阶段说明、工具调用与回执、`MEMORY.md` / `ticket.md` / Skill 索引的更新快照，以及调用 `skill` 工具展开的技能正文。直接会话输入附带 `native` 说明，工具回执可附收尾说明。Skill 正文和二层记忆文档按需读取，不写入前置静态区域。 |
 
-工作台的 DSH 配置复用 DSSA 的 Router 和 Worker 预设。预设负责挂载 DSH 的工具和环境贡献。DSSA 自己的角色提示、业务工具和来源技能只装到它所管理的会话。HNU 使用独立的 Router 会话和工单，因此使用的是 HNU 的业务提示和工具。[DSSA 会话注册](../dsh-superagent-prototype/src/app/sessions.ts)
+插件启动时在 `src/dsh/presets.ts` 中自行注册并按角色挂载 `hnu-router`、`hnu-worker` 与 `hnu-dreamer` 预设，由执行层独立控制各角色可见的 DSH 工具与压缩能力组，不再沿用 DSSA 的通用预设或自动提示段。
 
-用户确认成果落盘后，宿主从 steer 给原 Worker 追加 `note.md` 指令、确认的成果和截至确认的本人原话。实际调用只允许提交 Note。空筛选也有回执。之后的补充恢复普通 Worker 的工具调用。Dreamer 使用自己独立的会话，系统提示由 `dreamer.md` 和 `dreamer-review` 组成，从当前批次查 Note 和证据。
+用户确认成果落盘后，宿主从 steer 给原 Worker 追加 `note.md` 指令、确认的成果和截至确认的本人原话。实际调用只允许提交 `publishConfirmedNote`。空筛选也有回执。之后的补充恢复普通 Worker 的工具调用。Dreamer 使用自己独立的会话，系统提示由 `dreamer.md` 和 `dreamer-review` 组成，不注入通用 HNU 资料快照，直接从当前批次查 Note 和证据。
 
-同一会话的基础提示和工具定义保持稳定，追加新的输入、阶段说明、工具结果和有变化的资料。新说明以对应输入为范围，新资料按最新快照使用。DSH 的历史压缩和切换模型由 DSH 管理。
+同一会话的基础系统提示和工具列表保持稳定，后续轮次只向轨迹末尾追加新内容，保证前缀字节稳定以复用 KV Cache。DSH 的历史压缩和切换模型由 `hnu-worker` 预设中的压缩能力组管理。
 
 Benchmark 回放的会话步骤可以展开 HNU 角色文本、资料、阶段说明和注册的业务工具。DSH 实际组装的系统提示看会话记录的 `system/message`，工具看 `request/header`，追加内容看对应的 `user/message`。
 

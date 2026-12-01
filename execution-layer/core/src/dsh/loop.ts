@@ -13,19 +13,47 @@ import { loadTurnGuidance } from "../prompts.ts"
 import type { EvidenceRef } from "../types.ts"
 
 import { CONFIRMED_NOTE_TOOL } from "../confirmed-notes.ts"
-import { routerBashGuard } from "./router-bash-guard.ts"
-export { routerBashGuard } from "./router-bash-guard.ts"
-
-export const WORKER_PRESET = "dsh-superagent-worker"
-export const ROUTER_PRESET = "dsh-superagent-router"
-const rolePresets = { router: ROUTER_PRESET, worker: WORKER_PRESET, dreamer: undefined, note: undefined }
+import { agentPresets, ROLE_PRESETS } from "./presets.ts"
 
 declare module "@deepseek-ai/dsh-llm" {
   interface MessageSourceMap { "hnu-exec": { kind: "hnu-exec"; form: "relay" | "instructions" } }
 }
 
 const msgId = (requestId: string): string => MessageId(`hnu-exec:${requestId}`)
-const instruction = (guidance: string) => ({ type: "text" as const, text: "HNU 本轮说明（由宿主提供）\n\n" + guidance })
+const instruction = (guidance: string) => ({ type: "text" as const,
+  text: `HNU 本轮说明（由宿主提供）\n受理时间 ${new Date().toISOString()}\n\n${guidance}` })
+const RESOURCES = "hnu:resources"
+
+function isHnuResources({ source }: UserMessage): boolean {
+  return source.kind === "runtime-context" && "sections" in source
+    && source.sections.length === 1 && source.sections[0].name === RESOURCES
+}
+
+function isTrajectoryInput({ source }: UserMessage, role: AgentSpec["role"]): boolean {
+  const kind: string = source.kind
+  return kind === "hnu-exec" || (role === "worker" && (kind === "user" || kind === "tool-jobs"))
+}
+
+function sessionPrompt(agent: DshAgent, spec: AgentSpec, review?: string): { text: string; migrate: boolean } {
+  const history = agent.session.deriveMessages()
+  const head = history[0]
+  const migrated = spec.role === "dreamer"
+    ? history.length > 0 && history.every(message => message.role !== "user" || !message.content.length
+        || isTrajectoryInput(message, spec.role) || String(message.source.kind) === "compact-checkpoint")
+    : history.some(message => message.role === "user" && isHnuResources(message))
+  if (migrated && head?.role === "system" && head.content[0]?.type === "text")
+    return { text: head.content[0].text, migrate: false }
+
+  // 旧会话的原始事件仍可追溯。首次按 HNU 组装时，从模型视图移除旧宿主自动注入。
+  for (const seq of [...agent.session.surface.nodes]) {
+    const event = agent.session.eventAt(seq)
+    if (event?.type !== "user/message" || !event.data.content.length) continue
+    if (isTrajectoryInput(event.data, spec.role) || String(event.data.source.kind) === "compact-checkpoint") continue
+    agent.session.append("user/message", createUserMessage({ content: [], source: { kind: "hnu-exec", form: "instructions" } }),
+      { surfaceOp: { op: "replace", startSeq: seq, endSeq: seq }, sourceEventSeqs: [seq] })
+  }
+  return { text: [spec.prompt, review].filter(Boolean).join("\n\n"), migrate: Boolean(agent.session.requestHeader()) }
+}
 
 const accepted = (result: unknown): boolean => Boolean(result && typeof result === "object" && "code" in result
   && (result.code === "OK" || result.code === "REPLAYED"))
@@ -68,9 +96,9 @@ export class DshAgentLoop implements AgentLoop {
     const base = spec.worker ?? spec
     const handle = await this.ctx.agents.create({
       sessionId: SessionId(spec.sessionId),
-      meta: { cwd: spec.cwd, agentPreset: rolePresets[base.role] },
+      meta: { cwd: spec.cwd, agentPreset: ROLE_PRESETS[base.role] },
       agentOptions: this.model,
-      setup: agentCtx => this.setup(agentCtx, base),
+      setup: (_ctx, agent) => this.setup(agent, base),
     })
     return this.wrap(handle, spec)
   }
@@ -78,12 +106,12 @@ export class DshAgentLoop implements AgentLoop {
   async resume(spec: AgentSpec): Promise<Agent> {
     const live = this.ctx.agents.get(SessionId(spec.sessionId))
     if (live) {
-      if (spec.tools.length) await this.setup(live.ctx, spec.worker ?? spec, !spec.worker)
+      if (spec.tools.length) await this.setup(live, spec.worker ?? spec, !spec.worker)
       return this.wrap({ agent: live, dispose: async () => {} }, spec)
     }
     const handle = await this.ctx.agents.resume({
       resumeSessionId: SessionId(spec.sessionId),
-      setup: agentCtx => this.setup(agentCtx, spec.worker ?? spec),
+      setup: (_ctx, agent) => this.setup(agent, spec.worker ?? spec),
     })
     return this.wrap(handle, spec)
   }
@@ -92,16 +120,19 @@ export class DshAgentLoop implements AgentLoop {
     const restore = async (agent: DshAgent) => {
       if (this.installed.has(agent.ctx) || !agent.id.startsWith("worker-")) return
       const spec = await resolveSpec(agent.id)
-      if (spec) await this.setup(agent.ctx, spec)
+      if (spec) await this.setup(agent, spec)
     }
     this.ctx.on("agent/created", ({ agent }) => restore(agent), { global: true })
     await Promise.all(this.ctx.agents.list().map(restore))
   }
 
   // 在 Agent 作用域注册角色模板、HNU 工具，并把工具名限制为该角色的原生 + HNU 工具。
-  private async setup(agentCtx: Context, spec: AgentSpec, update = true): Promise<void> {
+  private async setup(agent: DshAgent, spec: AgentSpec, update = true): Promise<void> {
+    const agentCtx = agent.ctx
     const existing = this.installed.get(agentCtx)
     if (existing) { if (update) existing.spec = spec; return }
+    const presets = agentPresets(this.ctx)
+    if (presets) await presets.mount(agentCtx, ROLE_PRESETS[spec.role])
     const nativeGuidance = spec.role === "worker" ? await loadTurnGuidance("native") : undefined
     const reviewGuidance = spec.role === "dreamer" ? await loadTurnGuidance("dreamer-review") : undefined
     const finish = spec.role === "router" || spec.role === "worker"
@@ -115,16 +146,22 @@ export class DshAgentLoop implements AgentLoop {
       clear: id => pending.delete(id),
     }
     this.installed.set(agentCtx, current)
+    agentCtx.systemPrompt.suppressRuntimeContext()
+    // DSH 默认保留这两项必需上下文，HNU 在自己的会话作用域覆盖。
+    for (const name of ["working-directory:current", "subagent:identity"]) {
+      agentCtx.systemPrompt.context({ name, order: 0, text: "" })
+    }
+    const prompt = sessionPrompt(agent, spec, reviewGuidance)
     agentCtx.systemPrompt.section({
-      name: "hnu-exec", order: 9999, interpolate: false,
-      text: [spec.prompt, reviewGuidance].filter(Boolean).join("\n\n"),
-      ...(spec.role === "dreamer" || spec.role === "note" ? { complete: true } : {}),
+      name: "hnu-exec", order: 0, interpolate: false, complete: true,
+      text: prompt.text,
     })
-    agentCtx.systemPrompt.context({
-      name: "hnu-exec-resources", order: 10000, interpolate: false, required: true,
-      text: () => current.spec.resources === undefined ? "" :
-        "## 当前 HNU 资料\n\n" + (current.spec.resources || "当前没有工单模板、技能索引或用户记忆。"),
-    })
+    if (spec.role !== "dreamer") {
+      agentCtx.systemPrompt.context({
+        name: RESOURCES, order: 0, interpolate: false, required: true,
+        text: () => "## 当前 HNU 资料\n\n" + (current.spec.resources || "当前没有工单模板、技能索引或用户记忆。"),
+      })
+    }
     agentCtx.on("agent/inbox/claimed", ({ message }) => {
       const summary = pending.get(message.id)
       if (summary) { pending.delete(message.id); note = summary }
@@ -136,12 +173,20 @@ export class DshAgentLoop implements AgentLoop {
       if (decision.kind !== "enter") return decision
       const stale = new Set(claimed.filter(message => staleNotes.delete(message.id)).map(message => message.id))
       if (stale.size && claimed.every(message => stale.has(message.id))) return { kind: "reject" }
-      const messages = decision.messages.filter(message => !stale.has(message.id))
+      const admitted = new Set(decision.messages.map(message => message.id))
+      const messages = claimed.filter(message => admitted.has(message.id) && !stale.has(message.id)
+        && isTrajectoryInput(message, spec.role))
       if (!note && nativeGuidance && messages.some(message => message.source.kind === "user")) {
         messages.push(createUserMessage({ source: { kind: "hnu-exec", form: "instructions" }, content: [instruction(nativeGuidance)] }))
       }
-      return { ...decision, messages }
-    })
+      messages.push(...decision.messages.filter(isHnuResources))
+      return { ...decision, messages, ...(prompt.migrate ? { startsRequestSeries: true } : {}) }
+    }, { prepend: true })
+    if (prompt.migrate) {
+      agentCtx.on("agent/assistant-stream", ({ frame }) => {
+        if (frame.type === "start") prompt.migrate = false
+      })
+    }
     const retries = new Map<string, number>()
     agentCtx.on("agent/request-error", async ({ turn, step, failure, retryPolicy, signal }, next) => {
       const handled = await next()
@@ -174,16 +219,20 @@ export class DshAgentLoop implements AgentLoop {
         ...CONFIRMED_NOTE_TOOL,
         execute: async args => note?.tools[0]?.execute(args) ?? { code: "INVALID_INPUT" },
       }, undefined, true)
-      agentCtx.tools.guard(({ name }) => {
-        const noteTool = name === CONFIRMED_NOTE_TOOL.name
-        if (note && !noteTool) return "本轮只筛选并提交 Note，请使用 publishConfirmedNote。"
-        if (!note && noteTool) return "由宿主投递成果确认后，才可提交 Note。"
-      })
     }
-    // 只限制全局原生工具（同 DSSA 取已装工具的交集）；Agent 作用域注册的 HNU 工具不受限制，无需列入。
-    agentCtx.tools.restrict({ allow: NATIVE_TOOLS[spec.role].filter(name => agentCtx.tools.get(name) !== undefined) })
-    // Router 只判断去向：bash 仅用于只读查看，写入与改动一律拒绝。
-    if (spec.role === "router") agentCtx.tools.guard(execution => routerBashGuard(execution))
+    const native = NATIVE_TOOLS[spec.role].filter(name => agentCtx.tools.get(name, agent) !== undefined)
+    agentCtx.tools.restrict({ allow: native })
+    const allowed = new Set<string>([...native, ...spec.tools.map(tool => tool.name)])
+    const sandbox = agentCtx.get("sandboxPolicy")
+    agentCtx.tools.guard(({ name, arguments: args }) => {
+      const noteTool = name === CONFIRMED_NOTE_TOOL.name
+      if (note) return noteTool ? undefined : "本轮只筛选并提交 Note，请使用 publishConfirmedNote。"
+      if (noteTool) return "由宿主投递成果确认后，才可提交 Note。"
+      if (!allowed.has(name)) return "该工具未向当前角色授权。"
+      if ((args as { sandbox_permissions?: string } | null)?.sandbox_permissions ||
+          (["bash", "write", "edit"].includes(name) && sandbox?.resolve({ session: agent.session }).mode === "danger-full-access"))
+        return "使用工单工作区内的默认权限执行。"
+    })
   }
 
   private registerTool(agentCtx: Context, tool: Tool, nextStep?: string, terminal = false): void {

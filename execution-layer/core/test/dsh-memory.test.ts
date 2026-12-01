@@ -8,13 +8,18 @@ import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from "@deep
 import { createUserMessage, LlmAdapter, ToolCallId, type GenerateOptions, type LlmResolvedModelInfo, type StreamChunk } from "@deepseek-ai/dsh-llm"
 import * as Jsonl from "@deepseek-ai/dsh-session-persistence-jsonl"
 import * as ToolFs from "@deepseek-ai/dsh-tool-fs"
+import * as ToolFsSearch from "@deepseek-ai/dsh-tool-fs-search"
+import * as ToolPresent from "@deepseek-ai/dsh-tool-present"
 import { DshAgentLoop } from "../src/dsh/loop.ts"
+import { installPresets, ROLE_PRESETS } from "../src/dsh/presets.ts"
 import { Files } from "../src/files.ts"
 import { MemoryEntries } from "../src/memory-entries.ts"
-import { loadRolePrompt, loadRoleTemplate } from "../src/prompts.ts"
+import { loadRolePrompt, loadRoleTemplate, loadTurnGuidance } from "../src/prompts.ts"
 import { MessageTools } from "../src/message-tools.ts"
 import { Orchestrator } from "../src/orchestrator.ts"
+import { skillTool } from "../src/skills.ts"
 import { Tickets } from "../src/tickets.ts"
+import { routerTools, workerTools } from "../src/tools.ts"
 
 class InHistoryAdapter extends LlmAdapter {
   requests: GenerateOptions[] = []
@@ -441,4 +446,107 @@ test("确认从原 Worker 的 steer 追加 Note 指令并限制实际工具调�
     assert.ok(confirm)
     assert.deepEqual(await host.confirmedNoteStatus(ticketId, confirm), { state: "empty" })
   } finally { await handle.dispose() }
+})
+
+test("DSH 原生上下文剥离、按角色工具筛选与预设注册", async t => {
+  const registered: { id: string; plugins: { name: string }[] }[] = []
+  let removed = 0
+  const presetCtx = new Context()
+  presetCtx.provide("agentPresets" as never, {
+    async register(def: { id: string; plugins: { name: string }[] }) {
+      registered.push(def)
+      return async () => { removed++ }
+    },
+    async mount() {},
+  } as never)
+  await installPresets(presetCtx)
+  assert.deepEqual(registered.map(p => p.id), [ROLE_PRESETS.router, ROLE_PRESETS.worker, ROLE_PRESETS.dreamer])
+  assert.deepEqual(registered[0].plugins.map(p => p.name), ["@deepseek-ai/dsh-tool-fs"])
+  assert.ok(registered[1].plugins.some(p => p.name === "@deepseek-ai/dsh-tool-bash"))
+  assert.ok(registered[1].plugins.some(p => p.name === "cordis:group"))
+  assert.deepEqual(registered[2].plugins, [])
+  await presetCtx.fiber.dispose()
+  assert.equal(removed, 3)
+
+  const adapter = new InHistoryAdapter()
+  const { dot, ctx, loop, files } = await openLoop(t, adapter)
+  await ctx.plugin(ToolFsSearch, {})
+  await ctx.plugin(ToolPresent, {})
+  ctx.systemPrompt.section({ name: "tool:bash", order: 1000, text: "Check the [exit code: N] marker" })
+  ctx.systemPrompt.context({ name: "subagent:identity", order: 120, required: true, text: "subagent-secret" })
+  ctx.tools.register({
+    name: "bash", description: "run bash", parameters: { type: "object", properties: {} },
+    output: { schema: {}, render: () => [] }, execute: async () => ({}),
+  })
+  const store = new MessageTools({
+    readPackage: async () => ({ code: "OK", records: [], missing_refs: [] }),
+    readRawInBatch: async () => ({ code: "OK", records: [], missing_refs: [] }),
+    download: async () => "/dl/x",
+  })
+  const tickets = new Tickets(files)
+  const notices = { record: async () => ({ code: "OK" as const }), list: async () => [], get: async () => undefined, handle: async () => ({ code: "OK" as const, id: "n", state: "handled" as const }) } as never
+  const rTools = [...routerTools({ msg: store, tickets, notices, packageId: "p1", routerSessionId: "r-1", newTicketId: "T1", searched: { value: false } }), skillTool(dot)]
+  const wTools = [...workerTools({ msg: store, tickets, notices, ticketId: "T1", workspace: dot, superdot: dot, noteId: "n1", sessionId: "worker-T1", authorizeDownload: () => false, readNoteWithEvidence: async () => ({ code: "REF_NOT_FOUND" }) }), skillTool(dot)]
+  const dTools = [{ name: "readReviewNote", description: "read note", parameters: { type: "object", properties: {} }, execute: async () => ({ code: "OK" }) }]
+
+  const runOne = async (sessionId: string, role: "router" | "worker" | "dreamer", prompt: string, resources: string | undefined, tools: typeof dTools) => {
+    const agent = await loop.create({ sessionId, role, cwd: dot, prompt, resources, tools })
+    try { await agent.send(sessionId, "输入", "queue"); assert.equal((await agent.idle()).ok, true) }
+    finally { await agent.dispose() }
+    return adapter.requests.at(-1)!
+  }
+
+  const rReq = await runOne("r-strip", "router", "R-PROMPT", (await loadRolePrompt(files, "router")).resources, rTools)
+  const wReq = await runOne("w-strip", "worker", "W-PROMPT", (await loadRolePrompt(files, "worker")).resources, wTools)
+  const dReq = await runOne("d-strip", "dreamer", "D-PROMPT", undefined, dTools)
+
+  const dPrompt = ["D-PROMPT", await loadTurnGuidance("dreamer-review")].join("\n\n")
+  for (const [label, req, expectedPrompt] of [["router", rReq, "R-PROMPT"], ["worker", wReq, "W-PROMPT"], ["dreamer", dReq, dPrompt]] as const) {
+    assert.equal(req.messages[0]?.role, "system")
+    assert.equal(messageText(req.messages[0]!), expectedPrompt, `${label} 应只保留唯一 HNU 系统提示词`)
+    const all = req.messages.map(messageText).join("\n")
+    assert.doesNotMatch(all, /DeepSeek Harness|Use the read tool|exit code|Current working directory|subagent-secret/)
+  }
+  assert.ok(!dReq.messages.some(m => messageText(m).includes("当前 HNU 资料")), "Dreamer 不注入当前 HNU 资料")
+  const names = (req: GenerateOptions) => (req.tools ?? []).map(tool => tool.name).sort()
+  assert.deepEqual(names(rReq), ["attachToTicket", "createTicket", "ignorePackage", "read", "readCandidateTickets", "readPackage", "readRawInBatch", "recordNotification", "skill"].sort())
+  assert.ok(names(wReq).includes("bash") && names(wReq).includes("write") && names(wReq).includes("publishConfirmedNote"))
+  assert.ok(!names(wReq).includes("present"))
+  assert.deepEqual(names(dReq), ["readReviewNote"])
+})
+
+test("Skill 渐进式披露按需写入 append-only 轨迹且前缀字节稳定", async t => {
+  class SkillCaller extends InHistoryAdapter {
+    async *stream(request: GenerateOptions): AsyncIterable<StreamChunk> {
+      if (this.requests.length === 1) {
+        yield* super.stream(request)
+        return
+      }
+      this.requests.push(request)
+      const id = ToolCallId("load-skill")
+      const args = JSON.stringify({ name: "hnu-notice" })
+      yield { type: "block-start", index: 0, blockType: "tool-call" }
+      yield { type: "tool-call-delta", index: 0, id, name: "skill", argumentsDelta: args }
+      yield { type: "block-end", index: 0, block: { type: "tool-call", id, name: "skill", arguments: args } }
+      yield { type: "finish", reason: { kind: "tool-calls" } }
+    }
+  }
+  const adapter = new SkillCaller()
+  const { dot, loop, files } = await openLoop(t, adapter)
+  await mkdir(join(dot, "resources", "skills", "hnu-notice"), { recursive: true })
+  await writeFile(join(dot, "resources", "skills", "hnu-notice", "SKILL.md"), "---\nname: hnu-notice\ndescription: 校园公文规范\n---\n末尾标注 HNU-DOC-2026。")
+  const spec = { sessionId: "worker-skill-kv", role: "worker" as const, cwd: dot, ...await loadRolePrompt(files, "worker"), tools: [skillTool(dot)] }
+  const agent = await loop.create(spec)
+  try {
+    await agent.send("sk-1", "按公文规范写通知", "queue")
+    assert.deepEqual(await agent.idle(), { ok: true, text: "完成" })
+  } finally { await agent.dispose() }
+  assert.equal(adapter.requests.length, 2)
+  const [first, second] = adapter.requests
+  assertAppendOnly(first, second)
+  const firstAll = first.messages.map(messageText).join("\n")
+  assert.ok(firstAll.includes("hnu-notice") && firstAll.includes("校园公文规范"))
+  assert.ok(!firstAll.includes("HNU-DOC-2026"))
+  const toolResult = second.messages.find(m => m.role === "tool")
+  assert.ok(toolResult && JSON.stringify(toolResult.content).includes("HNU-DOC-2026"))
 })

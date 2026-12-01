@@ -1,4 +1,4 @@
-// 构造 Router / Worker 的 HNU 工具定义。原生工具（read/bash/skill 等）由 DSH 预设提供，
+// 构造 Router / Worker 的 HNU 工具定义。原生工具由 HNU 的 DSH 预设提供，
 // 适配层只做工具名限制。此处注册的是执行层自有工具，绑定到当轮上下文。
 import { basename } from "node:path"
 import { ID } from "./files.ts"
@@ -226,7 +226,7 @@ export function workerTools(ctx: WorkerCtx): Tool[] {
         node_id: { ...str, description: "本工单尚未使用的节点 ID。" },
         value: { type: "number", description: "用户只问一个数值时，填写已核实的数值。宿主直接交付数值，无需正文或回执。" },
         content: { ...str, description: "写可直接使用的成品正文、实质结论或随文件交付的说明。代写按原读者的用法交完整稿件。查询给出结果及采用它所需的范围。附文件时写真实文件名和文件提供的内容。任务复述和完成声明留在正文之外。" },
-        receipt: { ...str, description: "能帮助委托人定位文件、看到本版关键变化或采用成果时填写。写具体便于扫读的内容，避免复述任务或成稿。可以直接给答案时省略。" },
+        receipt: { ...str, description: "能帮助委托人定位是哪份成果、看到本版关键变化或采用成果时填写。先点出成果或文件名称再写变化，避免复述任务或成稿。可以直接给答案时省略。" },
         artifacts: { type: "array", items: str, description: "本次交付且已写在工作区 artifacts/ 的文件名。文字已在 content 交付时无需另存。新版文件使用新名字。" },
       }, ["node_id"]),
       execute: async a => {
@@ -276,8 +276,8 @@ export function workerTools(ctx: WorkerCtx): Tool[] {
 
 // 06 contract.agentTools：原生工具名由适配层按角色放行。
 export const NATIVE_TOOLS = {
-  router: ["read", "skill", "bash", "job_output"],
-  worker: ["read", "glob", "grep", "skill", "write", "edit", "bash", "pwsh", "job_output", "present"],
+  router: ["read"],
+  worker: ["read", "read_image", "glob", "grep", "write", "edit", "bash", "job_output"],
   dreamer: [],
   note: [],
 } as const
