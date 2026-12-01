@@ -26,16 +26,16 @@
 | `edge-worker-ticket-a` | Worker（对应工单 A）<br>`node-worker-a` | 工单 A<br>`node-ticket-a` | Worker仅向工单A追加业务节点：用户输入、补充、卡点、解除和阶段成果 |
 | `edge-worker-ticket-b` | Worker（对应工单 B）<br>`node-worker-b` | 工单 B<br>`node-ticket-b` | Worker仅向工单B追加业务节点，原始记录不覆盖 |
 | `edge-worker-ticket-c` | Worker（对应工单 C）<br>`node-worker-c` | 工单 C<br>`node-ticket-c` | Worker仅向工单C追加业务节点，原始记录不覆盖 |
-| `edge-worker-finish-note` | Worker（对应工单 B）<br>`node-worker-b` | Worker 收尾，各自生成任务笔记（note）<br>`node-worker-note` | 等待、待用户或交付时正常收尾，保存上下文与每轮note后退出（以B为例） |
+| `edge-worker-finish-note` | Worker（对应工单 B）<br>`node-worker-b` | 成果确认后生成任务笔记（Note）<br>`node-worker-note` | 用户确认成果后，宿主从 steer 投递给原工单 Worker。该轮筛选可复用信息，有内容时发布 Note。 |
 | `edge-dreamer-memories` | Dreamer（记忆整理 Agent）<br>`node-dreamer` | 用户记忆与分类记忆等<br>`node-memories-right` | Dreamer整个模块到用户记忆与分类记忆等存储的统一连接；不再单独绘制内部读取笔记、更新目录的两条连线。 |
-| `edge-note-storage` | Worker 收尾，各自生成任务笔记（note）<br>`node-worker-note` | 用户记忆与分类记忆等<br>`node-memories-right` | 保存每轮事实与证据Note到合并后的用户记忆与分类记忆等存储；保留Note关联和工单任务记忆索引。 |
+| `edge-note-storage` | 成果确认后生成任务笔记（Note）<br>`node-worker-note` | 用户记忆与分类记忆等<br>`node-memories-right` | 保存已确认成果的 Note 和证据引用，供 Dreamer 整理。 |
 | `edge-global-input-package` | 全局输入：新任务<br>`node-global-input` | 拼预制描述模板并打包<br>`node-user-package` | 全局新任务保留用户原文，套预制模板打包后进入消息队列。 |
 | `edge-global-merge-input` | 指定合并工单<br>`node-global-merge` | 工单补充／反馈（steer）<br>`node-input` | 用户指定来源和目标工单后进入工单补充／反馈（steer）入口，不经过模板打包和消息队列。 |
 | `edge-global-resume-input` | 恢复已终止工单<br>`node-global-resume` | 工单补充／反馈（steer）<br>`node-input` | 恢复已终止工单进入同一steer入口，保留恢复事实；代码自动维护description.visible=1。 |
 | `edge-global-recover-input` | 恢复异常中断工单<br>`node-global-recover` | 工单补充／反馈（steer）<br>`node-input` | 恢复异常中断工单进入同一steer入口，依据已保存工单、Session和输入记录安排继续；旧执行退出未确认时不另开。 |
 | `edge-user-package-queue` | 拼预制描述模板并打包<br>`node-user-package` | 消息包队列<br>`node-message-queue` | 新任务模板消息包进入既有消息包队列。 |
-| `edge-review-input` | 阶段成果／反馈<br>`node-review` | 工单补充／反馈（steer）<br>`node-input` | 前端把用户补充或阶段成果反馈送到指定工单的 steer 入口。Worker 先追加输入节点，再处理要求。 |
-| `edge-router-input` | 归入已有工单<br>`node-router-merge` | 工单补充／反馈（steer）<br>`node-input` | Router的归入已有工单功能将新增包和补充要求交给工单补充／反馈（steer）入口；Worker先留节点再处理。 |
+| `edge-review-input` | 阶段成果／反馈<br>`node-review` | 工单补充／反馈（steer）<br>`node-input` | 前端把用户补充或反馈送到指定工单。宿主先保存原操作及节点，再交给 Worker 执行。 |
+| `edge-router-input` | 归入已有工单<br>`node-router-merge` | 工单补充／反馈（steer）<br>`node-input` | Router 选择归入目标，从工单补充／反馈（steer）交付，由目标 Worker 登记输入。 |
 | `edge-input-worker` | 工单补充／反馈（steer）<br>`node-input` | Worker（对应工单 A）<br>`node-worker-a` | 指定合并、两类恢复、补充、成果反馈和终止统一经工单输入入口处理；给对应Worker的新增要求先留节点，终止按已有规则收尾。 |
 | `edge-frontend-skills` | 编辑 Skills<br>`node-edit-skills` | Skills（左侧视图）<br>`node-skills-left` | 前端编辑Skills直接连接左侧数据库的Skills存储框；沿图外缘走线，不与其他业务线交叉。 |
 | `edge-frontend-memory` | 查看／编辑记忆<br>`node-edit-memory` | 用户记忆与分类记忆等<br>`node-memories-right` | 用户查看／编辑合并后的用户记忆与分类记忆等。 |
@@ -63,13 +63,13 @@
 | `router-dispatch` | Router<br>`router` | Worker<br>`worker` | 建单成功后，宿主交付本单路径、Worker Session ID 和首个包引用。 |
 | `router-existing` | Router<br>`router` | 工单补充／反馈（steer）<br>`steer` | Router 把目标工单 ID 和新包引用交给对应 Worker 的补充入口。 |
 | `router-ticket` | Router<br>`router` | 工单与节点<br>`ticket` | 新建分支调用 createTicket。写入工单头与首节点后返回工单 ID。 |
-| `steer-worker` | 工单补充／反馈（steer）<br>`steer` | Worker<br>`worker` | 归入的新包由宿主直接投递，Worker 用 appendTicketNote 先写 input 再处理。用户指定两单合并时投递原操作。 |
+| `steer-worker` | 工单补充／反馈（steer）<br>`steer` | Worker<br>`worker` | 宿主从 steer 派工，目标 Worker 登记归入包的 input。用户指定两单合并时投递原操作。 |
 | `worker-ticket` | Worker<br>`worker` | 工单与节点<br>`ticket` | Worker 用 appendTicketNote 追加本单节点，用 mergeTickets 合并两张指定工单并取得目标单 ID。 |
 | `out-router-session` | Router<br>`router` | 上下文与新增轨迹<br>`contexts` | DSH 追加 Router 的原生事件。宿主确认本轮轨迹已保存前须完成 flush。 |
 | `out-worker-session` | Worker<br>`worker` | 上下文与新增轨迹<br>`contexts` | DSH 追加 Worker 的消息、工具调用及返回。本轮正常收尾时确认 flush 成功。 |
 | `out-router-notify` | Router<br>`router` | 给前端的通知<br>`notices` | Router 以自己的来源发布问题或故障。前端查询 pending 通知并持续展示。 |
-| `out-worker-notify` | Worker<br>`worker` | 给前端的通知<br>`notices` | Worker 填写成果、材料、授权或提问的正文。前端持续展示待处理通知。 |
+| `out-worker-notify` | Worker<br>`worker` | 给前端的通知<br>`notices` | 成果发布后自动提供提醒。Worker 登记卡点后可发补材料或下载授权通知。 |
 | `notice-receipt-router` | 给前端的通知<br>`notices` | Router<br>`router` | 通知存储保存用户答复后送回原 Router，宿主按 notification_id 找回待判断的包。 |
 | `notice-receipt-worker` | 给前端的通知<br>`notices` | Worker<br>`worker` | 通知 ID 定位原工单、卡点和文件引用。宿主持久接收结果，仅安排一次后续工作。 |
-| `out-notes` | Worker<br>`worker` | 任务笔记 Note<br>`notes` | Worker 写 Note 草稿后调用 appendTicketNote，宿主发布文件并追加引用。 |
+| `out-notes` | Worker<br>`worker` | 任务笔记 Note<br>`notes` | 用户确认成果后，宿主从 steer 投递给原工单 Worker。该轮筛选可复用信息，有内容时发布 Note。 |
 | `out-tickets` | 工单与节点<br>`ticket` | 工单及其节点流<br>`tickets` | 固定头与节点按 JSONL 保存。刷新直接读取已提交工单并组装 nodes。 |
