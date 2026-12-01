@@ -491,7 +491,7 @@ function initOnboarding() {
         step = name;
         await saveChannel(channel);
       }
-      step = '粗筛规则';
+      step = '消息筛选';
       if (ruleDirty) {
         const invalid = ruleNumbers.find((input) => !input.validity.valid);
         if (invalid) throw Error(invalid.parentElement.textContent.trim() + '需要填写 ' + invalid.min + '–' + invalid.max + ' 之间的整数。');

@@ -59,7 +59,7 @@ def _command():
 
 
 def _prepare(root, message_url):
-    package = PROJECT.parent / "execution-layer/exe-part/hnu-execution"
+    package = PROJECT.parent / "execution-layer/core"
     dssa = PROJECT.parent / "execution-layer/dsh-superagent-prototype"
     for source in (package, dssa):
         if not (source / "src").is_dir():
@@ -75,19 +75,20 @@ def _prepare(root, message_url):
             shutil.copyfile(BUILD / file, tools / file)
         subprocess.run(["npm", "ci", "--no-fund", "--no-audit"], cwd=tools, check=True)
         marker.write_text(digest)
-    esbuild = tools / "node_modules/.bin/esbuild"
+    # Keep installed package paths stable for existing DSH profiles across source moves.
+    destinations = {package: tools / "hnu-execution", dssa: tools / dssa.name}
     entries = [(package, "src/dsh/plugin.ts"), (dssa, "src/index.ts")]
     for source, entry in entries:
-        output = tools / source.name / "lib/plugin.mjs"
+        output = destinations[source] / "lib/plugin.mjs"
         output.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run([str(esbuild), str(source / entry), "--bundle", "--platform=node", "--target=node24",
-                        "--format=esm", "--packages=external", "--log-level=warning", "--outfile=" + str(output)], check=True)
+        subprocess.run(["node", str(BUILD / "build-plugin.mjs"), str(tools), str(source / entry),
+                        str(output), str(package), str(PROJECT.parent / "storage-layer/src")], check=True)
         for name in ("prompts", "skills", "locale"):
             if (source / name).is_dir():
                 shutil.copytree(source / name, output.parent.parent / name, dirs_exist_ok=True)
         shutil.copyfile(source / "package.json", output.parent.parent / "package.json")
 
-    hnu_manifest_path = tools / package.name / "package.json"
+    hnu_manifest_path = destinations[package] / "package.json"
     manifest = json.loads(hnu_manifest_path.read_text())
     manifest["exports"] = {".": "./lib/plugin.mjs", "./client": "./lib/client.js", "./package.json": "./package.json"}
     manifest["dsh"] = {"manifestVersion": 1, "client": {"platform": "web", "inject": [
@@ -95,7 +96,7 @@ def _prepare(root, message_url):
         "@deepseek-ai/dsh-client-ui-workspace",
     ]}}
     hnu_manifest_path.write_text(json.dumps(manifest))
-    shutil.copyfile(package / "src/dsh/workbench-client.js", tools / package.name / "lib/client.js")
+    shutil.copyfile(package / "src/dsh/workbench-client.js", destinations[package] / "lib/client.js")
     subprocess.run(["node", str(BUILD / "build-client.mjs"), str(tools), str(dssa),
                     str(tools / dssa.name / "lib/client.js")], check=True)
 
@@ -122,7 +123,7 @@ def _prepare(root, message_url):
         (dssa, f"    - id: dsh-superagent\n      name: dsh-superagent\n      config:\n        stateDir: {p(root / 'dssa')}\n" + presets),
         (package, f"    - id: hnu-execution\n      name: hnu-execution\n      config:\n        superdot: {p(directory)}\n        messageServiceUrl: {p(message_url)}\n"),
     ]:
-        destination = tools / source.name
+        destination = destinations[source]
         manifest_file = destination / "package.json"
         pkg = json.loads(manifest_file.read_text())
         name = pkg["name"]

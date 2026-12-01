@@ -283,7 +283,7 @@ body[data-tab]:not([data-tab=tasks]) .summary{display:none}
 .ov-lead{min-width:0}
 .eyebrow{
   display:inline-flex;align-items:center;gap:var(--space-2);
-  font-size:var(--fs-2);letter-spacing:.22em;color:var(--faint);text-transform:uppercase;
+  font-size:var(--fs-2);letter-spacing:0;color:var(--faint);
 }
 .ov-side{text-align:right;flex:none}
 .ov-side .pct{font-family:var(--font-serif);font-size:var(--fs-8);line-height:1;color:var(--ink);font-variant-numeric:tabular-nums}
@@ -327,7 +327,7 @@ body[data-tab]:not([data-tab=tasks]) .bento{display:none}
   border:1px solid var(--line);border-radius:var(--r-3);background:var(--paper-raise);box-shadow:none;
 }
 .panel-heading{display:flex;align-items:baseline;justify-content:space-between;gap:var(--space-3);margin-bottom:var(--space-3)}
-.panel-heading h2{margin:0;font-family:var(--font-serif);font-weight:600;font-size:var(--fs-3);letter-spacing:.12em;color:var(--dim)}
+.panel-heading h2{margin:0;font-family:var(--font-serif);font-weight:600;font-size:var(--fs-3);letter-spacing:0;color:var(--dim)}
 .panel-heading .eyebrow{display:none}
 .panel-index{color:var(--faint);font-size:var(--fs-2)}
 .count-pill{
@@ -378,7 +378,7 @@ body[data-tab]:not([data-tab=tasks]) .bento{display:none}
   display:flex;align-items:baseline;justify-content:flex-start;gap:var(--space-3);
   margin:0 0 var(--space-3);padding:0;border-bottom:0;
 }
-.section-title{margin:0;font-family:var(--font-serif);font-weight:600;font-size:var(--fs-6);letter-spacing:.08em;line-height:1.35}
+.section-title{margin:0;font-family:var(--font-serif);font-weight:600;font-size:var(--fs-6);letter-spacing:0;line-height:1.35}
 .section-title:before{content:none}
 .section-head .count-pill{
   margin-left:0;padding:0;border:0;background:transparent;color:var(--faint);
@@ -571,7 +571,7 @@ input[type=checkbox]:disabled{opacity:.42;cursor:not-allowed}
 /* ── 10. 月历 ────────────────────────────────────────────────────── */
 .calendar-panel{margin:var(--space-6) 0 var(--space-8)}
 /* 月历标题按原型放大到衬线 20px（其它面板标题仍是小的 eyebrow 行） */
-.calendar-panel .panel-heading h2{font-size:var(--fs-6);letter-spacing:.08em}
+.calendar-panel .panel-heading h2{font-size:var(--fs-6);letter-spacing:0}
 .month-controls{display:flex;align-items:center;gap:var(--space-2)}
 .month-controls .calendar-toggle{display:none}
 /* 网格用 2px 间隙（原型 .cal-grid gap:2px）；星期行同步，否则列不对齐 */
@@ -634,7 +634,7 @@ input[type=checkbox]:disabled{opacity:.42;cursor:not-allowed}
 .gsel-top{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);margin:0 0 var(--space-3);color:var(--dim);font-size:var(--fs-2)}
 .gsel-top span{padding:2px var(--space-2);border:1px solid var(--line);border-radius:var(--r-full);background:var(--paper)}
 .gsel-top span:first-child{color:var(--ink)}
-.gsel-notice{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);margin:0 0 var(--space-3);padding:var(--space-2) var(--space-3);border:1px solid var(--line);border-left:3px solid var(--amber);border-radius:var(--r-2);background:var(--paper);color:var(--dim);font-size:var(--fs-2);line-height:1.55}
+.gsel-notice{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);margin:0 0 var(--space-3);padding:var(--space-2) var(--space-3);border:1px solid color-mix(in srgb,var(--amber) 45%,var(--line));border-radius:var(--r-2);background:var(--amber-soft);color:var(--ink);font-size:var(--fs-2);line-height:1.55}
 .gsel-notice .btn{flex:none}
 .gsel-sec{border-top:1px solid var(--line)}
 .gsel-sec:first-of-type{border-top:0}
@@ -676,7 +676,7 @@ input[type=checkbox]:disabled{opacity:.42;cursor:not-allowed}
 .history-job{margin-top:var(--space-3);padding:var(--space-3);border:1px solid var(--line);border-radius:var(--r-2);background:var(--paper);font-size:var(--fs-3)}
 .history-job[hidden]{display:none}
 .history-job progress{width:100%;height:3px;margin-top:var(--space-2);accent-color:var(--teal)}
-/* 收件箱筛选与消息列表 */
+/* 收件箱：日期是一行文字，选中只加下划线。消息包之间不再画线。 */
 .inbox-dates{
   display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 16px;
   padding:0;margin-bottom:var(--space-3);border:0;background:transparent;
@@ -776,7 +776,8 @@ input[type=checkbox]:disabled{opacity:.42;cursor:not-allowed}
 .inbox-indexes{display:grid;gap:4px;margin-top:8px}
 .inbox-indexes .inbox-field{display:grid;grid-template-columns:5.5em minmax(0,1fr)}
 .inbox-missing{color:var(--dim)}
-.inbox-ticket-link{padding:0;border:0;background:none;color:var(--teal);font:inherit;font-weight:650;text-decoration:underline;cursor:pointer}
+.inbox-ticket-link{display:block;max-width:100%;padding:0;border:0;background:none;color:color-mix(in srgb,var(--ink) 55%,var(--dim));font:inherit;font-size:14px;font-weight:400;text-decoration:none;overflow-wrap:anywhere;cursor:pointer}
+.inbox-ticket-link:is(:hover,:focus-visible){color:var(--accent-strong)}
 .inbox-item:has(.inbox-content[open]){
   block-size:calc(26rem * var(--ui-scale));grid-template-rows:auto auto minmax(0,1fr);
 }
@@ -809,9 +810,10 @@ input[type=checkbox]:disabled{opacity:.42;cursor:not-allowed}
 .inbox-content[open] .inbox-indexes{margin-top:var(--space-1)}
 .inbox-indexes,.inbox-originals{margin-top:var(--space-3)}
 .inbox-originals h3,.inbox-originals p{margin:0;font-size:var(--fs-3)}
-.inbox-original{margin-top:var(--space-2);padding-left:var(--space-2);border-left:2px solid var(--line)}
-.inbox-original.is-trigger{padding:var(--space-2);border-left-color:transparent;border-radius:var(--r-2);background:var(--teal-soft)}
-.inbox-original-head{display:flex;flex-wrap:wrap;gap:var(--space-2)}
+.inbox-originals h3{margin-bottom:var(--space-2);font-size:var(--fs-2);font-weight:600;color:var(--dim)}
+.inbox-original{display:grid;gap:4px;margin:0;padding:8px 0 0;border:0}
+.inbox-original.is-trigger{margin-top:8px;padding:8px 10px;border:0;border-radius:8px;background:color-mix(in srgb, var(--teal) 24%, var(--paper))}
+.inbox-original-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 12px}
 .inbox-original-trigger{color:var(--teal);font-weight:600}
 .inbox-original-body{white-space:pre-wrap;overflow-wrap:anywhere}
 .inbox-detail-actions{display:flex;flex-wrap:wrap;gap:var(--space-2);margin-top:var(--space-2)}
@@ -877,10 +879,14 @@ html[data-theme=dark] .settings-subnav button:hover{background:var(--paper-sink)
    落在 order:0，排在最前；「托管状态」摘要卡没有导航项，也固定在最顶。 */
 #tab-settings [data-setting-anchor]{order:0}
 #tab-settings [data-setting-anchor="qq"]{order:10}
-#tab-settings [data-setting-anchor="groups"]{order:20}
-#tab-settings [data-setting-anchor="dingtalk"]{order:40}
-#tab-settings [data-setting-anchor="wechat"]{order:30}
-#tab-settings [data-setting-anchor="chaoxing"]{order:50}
+#tab-settings [data-setting-anchor="groups"]{order:11}
+#tab-settings [data-setting-anchor="wechat"]{order:20}
+#tab-settings [data-setting-anchor="wechat-subscriptions"]{order:21}
+#tab-settings [data-setting-anchor="dingtalk"]{order:30}
+#tab-settings [data-setting-anchor="dingtalk-subscriptions"]{order:31}
+#tab-settings [data-setting-anchor="chaoxing"]{order:40}
+#tab-settings [data-setting-anchor="chaoxing-subscriptions"]{order:41}
+#tab-settings [data-setting-anchor="setup"]{order:42}
 #tab-settings [data-setting-anchor="push"]{order:60}
 #tab-settings [data-setting-anchor="calendar"]{order:70}
 #tab-settings [data-setting-anchor="mobile"]{order:80}
@@ -915,8 +921,15 @@ html[data-theme=dark] .settings-subnav button:hover{background:var(--paper-sink)
   color:var(--faint);letter-spacing:0;
 }
 #tab-settings .settings-group-body{padding:0 var(--space-4) var(--space-2)}
-#tab-settings .settings-group-body>[data-setting-anchor]{border:0;box-shadow:none;margin:0 0 var(--space-4)}
-#tab-settings .settings-group-body>[data-setting-anchor]:last-child{margin-bottom:var(--space-2)}
+#tab-settings .settings-group-body>[data-setting-anchor]{
+  border:0;box-shadow:none;margin:0;padding:0;background:transparent;border-radius:0;
+}
+#tab-settings .settings-group-body>[data-setting-anchor]:last-child{margin-bottom:0}
+#tab-settings .settings-group-body .settings-card{border-top:1px solid var(--line)}
+#tab-settings .settings-group-body>[data-setting-anchor]:first-child .settings-card{border-top:0}
+#tab-settings .settings-group-body .settings-card>summary{
+  display:flex;align-items:center;min-height:44px;padding:8px 2px;font-size:var(--fs-4);
+}
 #tab-settings .settings-group-body :is(.section-title,.panel-heading h2){color:var(--ink);font-size:var(--fs-5)}
 #tab-settings .settings-group[hidden]{display:none}
 .settings-card>summary{
@@ -926,7 +939,7 @@ html[data-theme=dark] .settings-subnav button:hover{background:var(--paper-sink)
 .settings-card[open]>summary{margin-bottom:var(--space-3)}
 #tab-settings .section-head{display:block;margin:0 0 var(--space-2);padding:0;border:0}
 #tab-settings .section-rule{display:none}
-#tab-settings .section-title{margin:0 0 var(--space-2);font-family:var(--font-serif);font-weight:600;font-size:var(--fs-6);letter-spacing:.06em}
+#tab-settings .section-title{margin:0 0 var(--space-2);font-family:var(--font-serif);font-weight:600;font-size:var(--fs-6);letter-spacing:0}
 /* 显式定位，不靠 auto-placement 猜：抬头通栏 → 左列只放子导航 → 其余全进右列。
    子导航用显式 span 而不是 `2/-1`——隐式网格里 `-1` 会解析成第一条线，
    结果它落到第 1 行、和通栏抬头压在一起（实测过 y 完全相同）。 */
@@ -1058,10 +1071,30 @@ html[data-theme=dark] .settings-subnav button:hover{background:var(--paper-sink)
 .llm-key-art{display:block;width:100%;height:auto;border-radius:12px}
 @media(max-width:420px){.llm-key-pair{gap:var(--space-2)}}
 .llm-form :is(select,input){
-  width:100%;min-width:0;min-height:38px;padding:0 var(--space-2);
+  width:100%;min-width:0;min-height:38px;padding:0 var(--space-3);
   border:1px solid var(--line-strong);border-radius:var(--r-2);
   background:var(--paper);color:var(--ink);font:inherit;font-weight:400;
 }
+/* 下拉和日期框自带右侧箭头。去掉系统绘制后自己留出左右空隙，文字才不会贴边、也不会钻进箭头。 */
+.llm-form select,
+.field>select,
+.inbox-filter select,
+.inbox-calendar-month select,
+select.sync-url,
+.wb-approval select,
+.wb-fields select{
+  -webkit-appearance:none;appearance:none;
+  padding-left:14px;padding-right:36px;
+  background-color:var(--paper-raise);
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.2l5 5 5-5' fill='none' stroke='%2367788a' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat:no-repeat;background-position:right 12px center;background-size:12px 8px;
+}
+.llm-form select{background-color:var(--paper)}
+html[data-theme=dark] :is(.llm-form select,.field>select,.inbox-filter select,.inbox-calendar-month select,select.sync-url,.wb-approval select,.wb-fields select){
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.2l5 5 5-5' fill='none' stroke='%23c5ced8' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+input[type=date],input[type=datetime-local],input[type=month],input[type=time]{padding-left:14px;padding-right:12px}
+.package-rule-windows input{padding-left:12px;padding-right:8px}
 .llm-form a{color:var(--accent-strong);font-weight:400;text-underline-offset:3px}
 #llm-api-site{text-decoration:underline}
 .llm-help{border-top:1px solid var(--line);padding-top:var(--space-2);color:var(--dim)}
@@ -1104,6 +1137,7 @@ html[data-theme=dark] .settings-subnav button:hover{background:var(--paper-sink)
 }
 .start-guide-steps{list-style:none;margin:0;padding:0}
 .start-guide-steps>li{padding:17px 0}
+.start-guide-steps>li>p{margin-top:6px}
 .start-guide-steps>li+li{border-top:1px solid var(--line)}
 .start-guide h3{font-size:var(--fs-4)}
 .start-guide p,.start-guide small{color:var(--dim);font-size:var(--fs-3)}
@@ -1504,7 +1538,7 @@ html[data-motion=paused] *,html[data-motion=paused] *::before,html[data-motion=p
 }
 
 /* ── 18. 暗色微调 ────────────────────────────────────────────────── */
-html[data-theme=dark] .inbox-item,html[data-theme=dark] .surface,
+html[data-theme=dark] .surface,
 html[data-theme=dark] .rail-panel,html[data-theme=dark] .pinned-panel,html[data-theme=dark] .summary,
 html[data-theme=dark] .hosting-settings,html[data-theme=dark] .journey-card{
   background:var(--paper-raise);border-color:var(--line);
@@ -1630,7 +1664,6 @@ html[data-theme=dark] :is(#tab-settings,#tab-inbox,#tab-tasks){color:var(--ink);
   .lab-rule-remove{margin-left:auto}
   .lab-rule-grid{grid-template-columns:minmax(0,1fr)}
   .lab-rule-actions{display:grid;grid-template-columns:1fr 1fr;justify-content:stretch}
-  .inbox-fields{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 
 /* ── 20. 字号放大档：固定像素的图标框、开关、色块跟着字一起长 ──────────
@@ -1665,6 +1698,7 @@ html[data-theme=dark] :is(#tab-settings,#tab-inbox,#tab-tasks){color:var(--ink);
 :root:not([data-font-scale=default]) .btn-small{min-height:calc(24px * var(--ui-scale))}
 
 [data-qq-mode="framework"] :is(#install-box,.connect-actions,.status-slot-fit,#qq-qr-details,#connect .login-choice,#connect .login-note,#hosting-quick-card,.hosting-actions-main,label:has(#pref-quit_qq),label:has(#pref-restore_qq),label:has(#pref-quit_restore_qq),label:has(#pref-auto_on_start)){display:none}
+
 /* The channel rail and the reading surface share the workbench palette. */
 .inbox-layout{display:grid;grid-template-columns:minmax(140px,180px) minmax(0,1fr);gap:clamp(14px,2vw,28px);align-items:start}
 .inbox-channel-panel{padding:18px 10px;background:var(--layer-subtle);border-radius:var(--r-3)}
@@ -1696,6 +1730,64 @@ html[data-theme=dark] :is(#tab-settings,#tab-inbox,#tab-tasks){color:var(--ink);
   #tab-inbox .inbox-title{flex:1 1 65%}
   #tab-inbox .inbox-item{padding:14px 2px}
 }
+
+/* Inbox calendar shares the dimensions and type scale of the approved preview. */
+#tab-inbox{width:min(850px,100%);margin-inline:auto}
+#tab-inbox .inbox-layout{display:block}
+#tab-inbox .inbox-channel-panel{padding:0;margin:0 0 12px;background:transparent;border:0}
+#tab-inbox .inbox-channel-panel h2{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+#tab-inbox .inbox-sources{display:flex;flex-wrap:wrap}
+#tab-inbox .inbox-list-panel{padding:0;border:0;background:transparent;box-shadow:none}
+#inbox-dates{display:block;margin:18px 0 26px}
+#inbox-calendar{width:min(400px,100%);box-sizing:border-box;padding:6px 12px;display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:3px;align-items:center;background:color-mix(in srgb,var(--accent-strong) 3%,var(--paper-raise));border:1px solid var(--line);border-radius:14px;font:15px/1.55 "PingFang SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+#inbox-calendar :is(button,select){appearance:auto;box-sizing:border-box;min-width:0;min-height:0;margin:0;border:0;box-shadow:none;border-radius:7px;background:transparent;color:var(--ink);font:inherit;cursor:pointer}
+#inbox-calendar .month-pickers{display:flex;align-items:center;gap:2px}
+#inbox-calendar .month-pickers button{padding:4px;font-size:20px;line-height:1.1}
+#inbox-calendar select{padding:4px 0;width:auto;font-size:14px;font-weight:600}
+#inbox-calendar-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));grid-auto-rows:34px;align-items:center;text-align:center}
+#inbox-calendar-grid button{display:grid;place-items:center;justify-self:center;position:relative;padding:0;width:100%;max-width:40px;height:32px;font-size:14px}
+#inbox-calendar-grid button.adjacent,#inbox-calendar-grid span{color:var(--dim)}
+#inbox-calendar-grid span{font-size:12px}
+#inbox-calendar-grid button[aria-current=date]{font-weight:700;text-decoration:underline;text-underline-offset:3px}
+#inbox-calendar-grid button[aria-pressed=true]{background:var(--accent-strong);color:var(--on-accent)}
+#inbox-calendar button:disabled{opacity:.42;cursor:default}
+#inbox-calendar :is(button,select):focus-visible,#inbox-calendar button:hover{outline:0;background:var(--selection-bg)}
+#inbox-calendar #inbox-month-toggle{grid-column:3;grid-row:1;width:30px;height:30px;padding:0;color:var(--dim);font-size:17px}
+#inbox-calendar.expanded{grid-template-columns:1fr auto}
+#inbox-calendar.expanded #inbox-month-toggle{grid-column:2}
+#inbox-calendar.expanded #inbox-calendar-grid{grid-column:1/-1;grid-row:2}
+.inbox-section-head{display:flex;align-items:center;justify-content:space-between;margin:16px 0 10px}
+.inbox-section-head h2{margin:0;font-size:19px}
+#inbox-date-shortcuts button{color:var(--accent-strong);box-shadow:none}
+#inbox-date-shortcuts button[hidden]{display:none}
+.inbox-mailbox{border:1px solid var(--line);border-radius:14px;overflow:hidden;background:var(--paper-raise)}
+#inbox-bulk:not([hidden]){display:flex;align-items:center;justify-content:space-between;padding:8px 16px;margin:0;background:var(--layer-subtle);border-bottom:1px solid var(--line)}
+#tab-inbox .inbox-day-heading{padding:8px 16px;border-radius:0;font-size:12px}
+#tab-inbox .inbox-day-items{padding:0}
+#tab-inbox .inbox-item{padding:14px 16px;gap:4px}
+.inbox-row-body{min-width:0;flex:1}
+#tab-inbox .inbox-row-meta{gap:0 4px;margin:0 0 3px}
+.inbox-row-meta dt{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+#tab-inbox .inbox-row-meta dd{font-size:12px;color:var(--dim)}
+#tab-inbox .inbox-row-meta .inbox-field+.inbox-field::before{display:inline;content:"·";margin:0}
+#tab-inbox .inbox-title{font-size:15px;font-weight:550}
+#tab-inbox .inbox-card-panel{margin-inline-start:26px}
+#tab-inbox .inbox-card-heading .btn,#inbox-archive-selected{background:transparent;border-color:transparent;color:var(--accent-strong)}
+@media(max-width:680px){#inbox-calendar{padding-inline:8px}#inbox-calendar .month-pickers{gap:0}#inbox-calendar select{font-size:12px}#inbox-calendar #inbox-month-toggle{width:24px}#tab-inbox .inbox-item{padding:12px 9px}}
+#tab-inbox .inbox-masthead{margin-bottom:0;padding-bottom:0}
+#tab-inbox #inbox-dates{margin:10px 0 14px}
+#tab-inbox .inbox-ticket-links:not(:has(button)){display:none}
+#tab-inbox .inbox-ticket-link{text-align:start}
+#tab-inbox :is(.inbox-select,#inbox-select-all){appearance:auto!important;width:16px!important;height:16px!important;min-height:0;min-width:0;border:0;background:none!important;box-shadow:none;accent-color:var(--accent-strong);vertical-align:middle}
+#tab-inbox :is(.inbox-select,#inbox-select-all)::before,#tab-inbox :is(.inbox-select,#inbox-select-all)::after{display:none}
+@media(max-width:600px){
+#tab-inbox .inbox-card-heading{display:grid;grid-template-columns:18px 1fr auto;align-items:start;gap:5px 8px}
+#tab-inbox .inbox-row-body{grid-area:1/2/2/4}
+#tab-inbox .inbox-select{grid-area:1/1;margin-top:3px}
+#tab-inbox .inbox-state{grid-area:2/2;justify-self:start}
+#tab-inbox .inbox-card-heading>.btn{grid-area:2/3}
+}
+.inbox-package-json{white-space:pre-wrap;overflow-wrap:anywhere}
 </style>
 <style>.btn[data-select-list],.btn.bulk-link{background:transparent;border:0;box-shadow:none;color:var(--dim);font-size:.875rem;min-height:1.75rem;padding:.15rem .45rem}.btn[data-select-list]:hover,.btn.bulk-link:hover{text-decoration:underline;color:inherit}.package-rule legend .btn{margin-inline-start:.45rem;vertical-align:middle}.keyword-choices{display:flex;flex-wrap:wrap;gap:.7rem;padding:.5rem 0}.keyword-chip{position:relative;display:inline-flex;border:1px solid #8998ab;border-radius:.55rem;padding:.3rem .65rem}.keyword-chip label{display:inline-flex;align-items:center;gap:.35rem;cursor:pointer}.keyword-remove{position:absolute;right:-.45rem;top:-.65rem;border-radius:50%;border:1px solid #aaa;background:white;color:#923334;width:1.45rem;height:1.45rem;cursor:pointer;line-height:1}.keyword-chip:has(.keyword-remove){margin:.2rem}.keyword-chip input{width:auto;accent-color:var(--accent-strong)}
 .keyword-chip:focus-within{outline:2px solid currentColor;outline-offset:2px}
@@ -1733,14 +1825,14 @@ html[data-theme=dark] :is(#tab-settings,#tab-inbox,#tab-tasks){color:var(--ink);
   <div class="start-guide-layout">
     <aside class="start-guide-story" aria-labelledby="start-guide-story-title">
       <img src="/whale/hello.png" width="192" height="192" alt="">
-      <h3 id="start-guide-story-title">从一条群通知开始</h3>
-      <p>班群里发了作业通知，老师又补了一份附件。SuperDot 可以把相关消息整理在一起，交给助手处理。需要你确认时，大肥鱼会来提醒你。</p>
-      <p>想先试一次，可以连接 QQ 并选择一个班群。其他渠道连接后，可以到「设置 → 粗筛规则」开启组包。</p>
+      <h3 id="start-guide-story-title">开始使用前</h3>
+      <p>右侧三项都会影响工单。渠道提供消息，筛选决定收录范围，模型 API Key 用于阅读消息并写出结果。</p>
     </aside>
     <div class="start-guide-scroll">
     <ol class="start-guide-steps">
       <li>
         <div class="start-guide-source-heading"><h3>接入消息渠道</h3><img class="whale-context-art" src="/whale/guide-wave.png" width="70" height="80" alt=""></div>
+        <p>未接入的渠道不会提供消息。</p>
         <div class="start-guide-sources">
           <div><strong>QQ</strong><small id="guide-qq-status" aria-live="polite">待检测</small><button class="btn guide-config" type="button" data-guide-panel="qq" aria-label="配置 QQ" aria-expanded="false" aria-controls="guide-qq-panel">配置</button></div>
           <div><strong>微信</strong><small id="guide-wechat-status" aria-live="polite">待配置</small><button class="btn guide-config" type="button" data-guide-panel="wechat" aria-label="配置微信" aria-expanded="false" aria-controls="guide-wechat-panel">配置</button></div>
@@ -1794,8 +1886,8 @@ html[data-theme=dark] :is(#tab-settings,#tab-inbox,#tab-tasks){color:var(--ink);
         </section>
       </li>
       <li>
-        <div class="start-guide-row"><div><h3>消息包粗筛规则</h3><p>为已监听的 QQ 群选择发送者和关键词。</p></div><button class="btn guide-config" type="button" data-guide-panel="rule" aria-label="配置消息包粗筛规则" aria-expanded="false" aria-controls="guide-rule-panel">配置</button></div>
-        <section id="guide-rule-panel" class="start-guide-panel" aria-label="粗筛规则配置" hidden>
+        <div class="start-guide-row"><div><h3>设置消息筛选</h3><p>指定 QQ 群中由谁发送、包含哪些关键词的消息才会被收录。</p></div><button class="btn guide-config" type="button" data-guide-panel="rule" aria-label="设置消息筛选" aria-expanded="false" aria-controls="guide-rule-panel">配置</button></div>
+        <section id="guide-rule-panel" class="start-guide-panel" aria-label="消息筛选" hidden>
           <p id="guide-rule-status" role="status"></p>
           <fieldset id="guide-rule-fields" class="start-guide-rule-fields" disabled>
             <legend>QQ 群触发条件</legend><button type="button" class="btn" data-select-list="#guide-rule-fields">全选</button>
@@ -1815,20 +1907,20 @@ html[data-theme=dark] :is(#tab-settings,#tab-inbox,#tab-tasks){color:var(--ink);
         </section>
       </li>
       <li>
-        <details><summary>配置工单模型（可稍后）</summary>
+        <h3>配置工单模型</h3>
+        <p>填写 DeepSeek API Key。未填写时，工单无法阅读消息，也无法写出结果。</p>
         <div class="start-guide-model">
           <label class="sr-only" for="guide-api-key">工单模型 API Key</label>
-          <input id="guide-api-key" type="password" autocomplete="new-password" spellcheck="false" placeholder="粘贴 DeepSeek API Key" aria-describedby="guide-model-hint guide-model-status">
-          <p id="guide-model-hint">推荐 DeepSeek V4.1 Flash · <a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener noreferrer">申请 API Key ↗</a> · <a href="https://api-docs.deepseek.com/" target="_blank" rel="noopener noreferrer">DeepSeek API ↗</a></p>
+          <input id="guide-api-key" type="password" autocomplete="new-password" spellcheck="false" placeholder="DeepSeek API Key" aria-describedby="guide-model-hint guide-model-status">
+          <p id="guide-model-hint"><a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener noreferrer">申请 API Key</a></p>
           <small id="guide-model-status" hidden>已保存 API Key，留空保留现有配置。</small>
         </div>
-        </details>
       </li>
     </ol>
     </div>
   </div>
   <footer class="start-guide-footer">
-    <div><p>可以稍后补填。设置里可以重新打开新手指南。</p><p id="guide-save-status" role="status" hidden></p></div>
+    <div><p>关闭后可在设置中再次打开。已经保存的配置会保留。</p><p id="guide-save-status" role="status" hidden></p></div>
     <button id="onboarding-accept" class="btn primary" type="button"><span>保存并继续</span><span aria-hidden="true">→</span></button>
   </footer>
 </dialog>
@@ -1962,6 +2054,18 @@ html[data-theme=dark] :is(#tab-settings,#tab-inbox,#tab-tasks){color:var(--ink);
           <div class="history-actions"><button class="btn primary" type="submit">保存消息</button><button id="inbox-add-cancel" class="btn" type="button">取消</button></div>
           <p id="inbox-add-status" role="status"></p>
         </form>
+          <nav id="inbox-dates" class="inbox-dates" aria-label="按日期筛选">
+            <div id="inbox-calendar" class="inbox-month-strip">
+              <div class="month-pickers">
+                <button id="inbox-calendar-prev" aria-label="上个月">‹</button>
+                <select id="inbox-calendar-year" aria-label="年份"></select>
+                <select id="inbox-calendar-month" aria-label="月份"></select>
+                <button id="inbox-calendar-next" aria-label="下个月">›</button>
+              </div>
+              <div id="inbox-calendar-grid" role="group" aria-label="日期"></div>
+              <button id="inbox-month-toggle" aria-controls="inbox-calendar-grid" aria-expanded="false" aria-label="展开月历">⌄</button>
+            </div>
+          </nav>
         <div class="inbox-layout">
           <aside class="inbox-channel-panel" aria-label="渠道筛选">
             <h2>消息来源</h2>
@@ -1975,28 +2079,6 @@ html[data-theme=dark] :is(#tab-settings,#tab-inbox,#tab-tasks){color:var(--ink);
             </div>
           </aside>
         <section class="surface inbox-list-panel" aria-label="消息列表">
-          <nav id="inbox-dates" class="inbox-dates" aria-label="按日期筛选">
-            <div id="inbox-date-shortcuts" class="inbox-date-shortcuts"></div>
-            <div id="inbox-date-links" class="inbox-date-links" role="group" aria-label="本周日期"></div>
-            <details id="inbox-calendar" class="inbox-calendar">
-              <summary>
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18"/></svg>
-                <span id="inbox-calendar-label">日历</span>
-              </summary>
-              <div class="inbox-calendar-panel">
-                <div class="inbox-calendar-nav">
-                  <button id="inbox-calendar-prev" type="button" aria-label="上个月">‹</button>
-                  <strong id="inbox-calendar-title">日历</strong>
-                  <button id="inbox-calendar-next" type="button" aria-label="下个月">›</button>
-                </div>
-                <div class="inbox-calendar-fields">
-                  <input id="inbox-calendar-year" type="number" min="1" max="9999" step="1" aria-label="年份">
-                  <select id="inbox-calendar-month" aria-label="月份"></select>
-                </div>
-                <div id="inbox-calendar-grid" class="inbox-calendar-grid" role="group" aria-label="日期"></div>
-              </div>
-            </details>
-          </nav>
           <div class="inbox-filter-bar">
             <form id="inbox-filter" class="inbox-filter" role="search">
               <label class="sr-only" for="inbox-search">搜索消息包</label>
@@ -2007,11 +2089,14 @@ html[data-theme=dark] :is(#tab-settings,#tab-inbox,#tab-tasks){color:var(--ink);
           <div id="inbox-entry-view" class="inbox-filter-bar" hidden><button type="button" class="btn" id="inbox-entry-back">返回消息列表</button></div>
           <img id="inbox-whale" src="/whale/hello.png" width="80" height="80" alt="" hidden>
           <p id="inbox-message" class="inbox-empty" role="status" aria-live="polite">正在读取通知…</p>
+          <div class="inbox-section-head"><h2 id="inbox-results-heading">全部消息</h2><div id="inbox-date-shortcuts"></div></div>
+          <div class="inbox-mailbox">
           <div id="inbox-bulk" class="wb-actions" hidden>
             <label><input id="inbox-select-all" type="checkbox"> 全选</label>
             <button id="inbox-archive-selected" class="btn" type="button" disabled>归档所选</button>
           </div>
           <ul id="inbox-items" class="inbox-items"></ul>
+          </div>
           <div class="inbox-pagination"><button id="inbox-more" class="btn" type="button" hidden>加载更多</button></div>
         </section>
         </div>
@@ -2044,19 +2129,17 @@ html[data-theme=dark] :is(#tab-settings,#tab-inbox,#tab-tasks){color:var(--ink);
           <details open><summary class="grp">AI API Key 配置</summary><nav>
             <button type="button" data-goto="llm">模型与 API Key</button>
           </nav></details>
-          <details><summary class="grp">渠道接入</summary><nav>
-            <button type="button" data-goto="qq">QQ 接入</button>
-            <button type="button" data-goto="wechat">微信</button>
-            <button type="button" data-goto="dingtalk">钉钉</button>
-            <button type="button" data-goto="chaoxing">学习通</button>
-            <button type="button" data-goto="setup">首次配置</button>
-          </nav></details>
-          <details open><summary class="grp">监听范围与规则</summary><nav>
+          <details open><summary class="grp">渠道与规则</summary><nav>
             <button type="button" data-goto="rules">通用封包与关键词</button>
+            <button type="button" data-goto="qq">QQ 接入</button>
             <button type="button" data-goto="groups">QQ 监听与规则</button>
+            <button type="button" data-goto="wechat">微信</button>
             <button type="button" data-goto="wechat-subscriptions">微信监听与规则</button>
+            <button type="button" data-goto="dingtalk">钉钉</button>
             <button type="button" data-goto="dingtalk-subscriptions">钉钉监听与规则</button>
+            <button type="button" data-goto="chaoxing">学习通</button>
             <button type="button" data-goto="chaoxing-subscriptions">学习通监听与规则</button>
+            <button type="button" data-goto="setup">首次配置</button>
           </nav></details>
           <details><summary class="grp">手机通知设置</summary><nav>
             <button type="button" data-goto="push">手机接收工单提醒</button>
@@ -2184,8 +2267,7 @@ function scrollTargetIntoView(target, behavior) {
   // 「托管状态」是实时摘要而不是设置项，它没有导航项也不进组，留在最上面。
   var SETTINGS_GROUPS = [
     {key: "ai", title: "AI API Key 配置", anchors: ["llm"], open: true},
-    {key: "channels", title: "渠道接入", anchors: ["qq","wechat","dingtalk","chaoxing","setup"]},
-    {key: "rules", title: "监听范围与规则", open: true, anchors: ["rules","groups","wechat-subscriptions","dingtalk-subscriptions","chaoxing-subscriptions"]},
+    {key: "channels", title: "渠道与规则", open: true, anchors: ["rules","qq","groups","wechat","wechat-subscriptions","dingtalk","dingtalk-subscriptions","chaoxing","chaoxing-subscriptions","setup"]},
     {key: "push", title: "手机通知设置", anchors: ["push","calendar","mobile"]},
     {key: "appearance", title: "外观设置", anchors: ["appearance"]},
     {key: "system", title: "系统设置", anchors: ["onboarding","health","backup","hosting"]},
@@ -3156,96 +3238,76 @@ function inboxDateButton(label, day, caption) {
 (function wireInboxDates() {
   var bar = document.getElementById('inbox-dates');
   var shortcuts = document.getElementById('inbox-date-shortcuts');
-  var week = document.getElementById('inbox-date-links');
-  var calendar = document.getElementById('inbox-calendar');
-  var summary = calendar.querySelector('summary');
-  var calendarLabel = document.getElementById('inbox-calendar-label');
-  var yearInput = document.getElementById('inbox-calendar-year');
-  var monthSelect = document.getElementById('inbox-calendar-month');
-  var grid = document.getElementById('inbox-calendar-grid');
-  var weekdays = ['一', '二', '三', '四', '五', '六', '日'];
-  var today = new Date();
-  var todayKey = localDateStamp(today);
-  shortcuts.appendChild(inboxDateButton('全部日期', ''));
-  shortcuts.appendChild(inboxDateButton('今天', todayKey, String(today.getDate())));
-  var monday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - (today.getDay() + 6) % 7);
-  weekdays.forEach(function (weekday, index) {
-    var date = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + index);
-    var day = localDateStamp(date);
-    if (day !== todayKey) {
-      var button = inboxDateButton(String(date.getDate()), day, '周' + weekday);
-      button.setAttribute('aria-label', day + ' 周' + weekday);
-      week.appendChild(button);
-    }
-  });
-  for (var month = 0; month < 12; month++) {
-    var option = el('option', '', (month + 1) + '月');
-    option.value = String(month);
-    monthSelect.appendChild(option);
+  const calendar = document.getElementById('inbox-calendar');
+  const grid = document.getElementById('inbox-calendar-grid');
+  const years = document.getElementById('inbox-calendar-year');
+  const months = document.getElementById('inbox-calendar-month');
+  const toggle = document.getElementById('inbox-month-toggle');
+  const prev = document.getElementById('inbox-calendar-prev');
+  const next = document.getElementById('inbox-calendar-next');
+  const today = new Date();
+  const todayKey = localDateStamp(today);
+  const all = inboxDateButton('全部日期', '');
+  shortcuts.appendChild(all);
+  for (let year = 2000; year <= today.getFullYear(); year++) years.add(new Option(year + '年', year));
+  for (let month = 0; month < 12; month++) months.add(new Option(month + 1 + '月', month));
+  function showMonth(date) {
+    years.value = date.getFullYear();
+    months.value = date.getMonth();
+    renderMonth();
   }
-
   function renderMonth() {
+    const year = Number(years.value), month = Number(months.value);
+    const first = new Date(year, month, 1);
+    const prefix = localDateStamp(first).slice(0, 7);
+    const anchor = [inboxState.day, todayKey].find(day => day.startsWith(prefix));
+    const offset = (first.getDay() + 6) % 7;
+    const week = Math.floor((offset + Number(anchor ? anchor.slice(-2) : 1) - 1) / 7);
+    const expanded = toggle.getAttribute('aria-expanded') === 'true';
+    const start = expanded ? 0 : week * 7;
+    const count = expanded ? Math.ceil((offset + new Date(year, month + 1, 0).getDate()) / 7) * 7 : 7;
     grid.replaceChildren();
-    if (!yearInput.value || !yearInput.validity.valid) return;
-    var year = Number(yearInput.value);
-    var month = Number(monthSelect.value);
-    var first = new Date(2000, 0, 1);
-    first.setFullYear(year, month, 1);
-    var last = new Date(first);
-    last.setMonth(month + 1, 0);
-    weekdays.forEach(function (day) { grid.appendChild(el('span', '', day)); });
-    for (var blank = 0; blank < (first.getDay() + 6) % 7; blank++) {
-      grid.appendChild(el('span'));
-    }
-    for (var day = 1; day <= last.getDate(); day++) {
-      first.setDate(day);
-      var stamp = localDateStamp(first);
-      var button = inboxDateButton(String(day), stamp);
+    if (expanded) for (const label of '一二三四五六日') grid.appendChild(el('span', '', label));
+    for (let i = start; i < start + count; i++) {
+      const date = new Date(year, month, i - offset + 1);
+      const stamp = localDateStamp(date);
+      const button = inboxDateButton(String(date.getDate()), stamp);
       button.setAttribute('aria-label', stamp);
+      button.disabled = date.getFullYear() > today.getFullYear() || date.getFullYear() < 2000;
+      button.classList.toggle('adjacent', date.getMonth() !== month);
       if (stamp === todayKey) button.setAttribute('aria-current', 'date');
       grid.appendChild(button);
     }
+    all.hidden = !inboxState.day;
+    all.setAttribute('aria-pressed', String(!inboxState.day));
+    prev.disabled = year === 2000 && month === 0;
+    next.disabled = year === today.getFullYear() && month === 11;
+    calendar.classList.toggle('expanded', expanded);
+    toggle.textContent = expanded ? '⌃' : '⌄';
+    toggle.setAttribute('aria-label', expanded ? '收起月历' : '展开月历');
   }
-
-  yearInput.addEventListener('input', renderMonth);
-  monthSelect.addEventListener('change', renderMonth);
-  summary.addEventListener('click', function () {
-    if (calendar.open) return;
-    var selected = (inboxState.day || localDateStamp(new Date())).split('-');
-    yearInput.value = Number(selected[0]);
-    monthSelect.value = Number(selected[1]) - 1;
+  prev.onclick = () => showMonth(new Date(Number(years.value), Number(months.value) - 1, 1));
+  next.onclick = () => showMonth(new Date(Number(years.value), Number(months.value) + 1, 1));
+  years.onchange = months.onchange = renderMonth;
+  toggle.onclick = () => {
+    toggle.setAttribute('aria-expanded', String(toggle.getAttribute('aria-expanded') !== 'true'));
     renderMonth();
-  });
-  bar.addEventListener('click', function (event) {
-    var button = event.target.closest('button[data-day]');
-    if (!button) return;
-    var day = button.dataset.day;
-    if (calendar.open) {
-      calendar.open = false;
-      if (grid.contains(button)) summary.focus();
-    }
-    if (day === inboxState.day) return;
+  };
+  function selectDay(event) {
+    const button = event.target.closest('button[data-day]');
+    if (!button || button.disabled) return;
+    const day = button.dataset.day;
+    const changed = inboxState.day !== day;
     inboxState.day = day;
-    var isShortcut = false;
-    bar.querySelectorAll('button[data-day]').forEach(function (choice) {
-      var selected = choice.dataset.day === day;
-      choice.setAttribute('aria-pressed', String(selected));
-      if (selected && !grid.contains(choice)) isShortcut = true;
-    });
-    summary.dataset.selected = String(!isShortcut);
-    calendarLabel.textContent = isShortcut ? '日历' : day;
-    document.getElementById('inbox-items').replaceChildren();
-    loadInbox(false);
-  });
-  document.addEventListener('click', function (event) {
-    if (calendar.open && !calendar.contains(event.target)) calendar.open = false;
-  });
-  calendar.addEventListener('keydown', function (event) {
-    if (event.key === 'Escape' && calendar.open) {
-      calendar.open = false;
-      summary.focus();
-    }
-  });
+    if (day) {
+      showMonth(new Date(day + 'T12:00:00'));
+      grid.querySelector('[aria-pressed="true"]').focus();
+    } else showMonth(today);
+    if (changed) loadInbox(false);
+  }
+  bar.addEventListener('click', selectDay);
+  all.addEventListener('click', selectDay);
+  showMonth(today);
 })();
 
 function renderHistoryGroups(groups) {
@@ -3386,6 +3448,17 @@ function startHistoryJob() {
   });
 }
 
+function inboxHitSender(item) {
+  var messages = (item.context || []).concat(item.messages || []);
+  var hit = null;
+  if (item.trigger_msg_id) {
+    hit = messages.filter(function (message) { return message.msg_id === item.trigger_msg_id; })[0] || null;
+  }
+  if (!hit) hit = (item.messages || [])[0] || messages[0] || null;
+  if (!hit) return '未知发送者';
+  return hit.sender_name || hit.sender_id || '未知发送者';
+}
+
 function inboxField(fields, label, value, extra) {
   var field = el('div', extra ? 'inbox-field ' + extra : 'inbox-field');
   field.appendChild(el('dt', '', label));
@@ -3403,7 +3476,7 @@ function renderInboxTicketLinks(host, fallback) {
   }
   host.replaceChildren();
   linked.forEach(function (ticket) {
-    var link = el('button', 'inbox-ticket-link', ticket.title);
+    var link = el('button', 'inbox-ticket-link', '对应工单：' + ticket.title);
     link.type = 'button';
     link.onclick = function () {
       document.getElementById('tab-tasks-button').click();
@@ -3479,16 +3552,6 @@ document.getElementById('inbox-archive-view').onclick = function () {
   loadInbox(false);
 };
 
-function inboxHitSender(item) {
-  var messages = (item.context || []).concat(item.messages || []);
-  var hit = null;
-  if (item.trigger_msg_id) {
-    hit = messages.filter(function (message) { return message.msg_id === item.trigger_msg_id; })[0] || null;
-  }
-  if (!hit) hit = (item.messages || [])[0] || messages[0] || null;
-  if (!hit) return '未知发送者';
-  return hit.sender_name || hit.sender_id || '未知发送者';
-}
 function renderInboxItem(item) {
   var row = el('li', 'inbox-item');
   var heading = el('div', 'inbox-card-heading');
@@ -3539,9 +3602,9 @@ function renderInboxItem(item) {
   var conversation = window.superdotWorkbench.conversationLabel(item.group_name, item.group_id);
   var recorded = (item.started_at || '').replace('T', ' ');
   var recordedClock = (recorded.match(/(\d{2}:\d{2})/) || [])[1] || recorded;
-  inboxField(fields, '发件人', inboxHitSender(item), 'inbox-field-sender');
   inboxField(fields, '来源', source);
   inboxField(fields, '会话', conversation);
+  inboxField(fields, '发件人', inboxHitSender(item), 'inbox-field-sender');
   inboxField(fields, '收录时间', recordedClock);
   var workOrder = null;
   if (item.package_id || item.task_id) {
@@ -3550,8 +3613,13 @@ function renderInboxItem(item) {
     if (item.task_id) workOrder.dataset.fallbackTicket = item.task_id;
     renderInboxTicketLinks(workOrder, item.task_id);
   }
-  if (workOrder) inboxField(fields, '关联工单', workOrder);
-  row.appendChild(fields);
+
+  var body = el('div', 'inbox-row-body');
+  heading.insertBefore(body, title);
+  fields.classList.add('inbox-row-meta');
+  body.appendChild(fields);
+  body.appendChild(title);
+  if (workOrder) body.appendChild(workOrder);
 
   var panel = el('div', 'inbox-card-panel');
   var details = el('details', 'inbox-content');
@@ -3590,6 +3658,10 @@ function renderInboxItem(item) {
     block.appendChild(original);
   });
   details.appendChild(block);
+  var payload = el('details', 'inbox-package-fields');
+  payload.appendChild(el('summary', '', '全部字段'));
+  payload.appendChild(el('pre', 'inbox-package-json', JSON.stringify(item, null, 2)));
+  details.appendChild(payload);
   panel.appendChild(details);
   row.appendChild(panel);
   // 缩略图在折叠时仍可见，展开时与原文共享滚动区。
@@ -3691,6 +3763,9 @@ function loadInbox(append, entry) {
       }
     });
     inboxState.offset = offset + data.items.length;
+    document.getElementById('inbox-results-heading').textContent =
+      (entry ? '原始消息' : inboxState.day || (inboxArchived ? '已归档' : '全部消息')) +
+      ' · ' + inboxState.offset + (data.has_more ? '+' : '') + ' 条';
     more.hidden = !data.has_more;
     whale.hidden = Boolean(inboxState.offset || entry || inboxState.day || inboxState.q || inboxState.source);
     message.textContent = inboxState.offset ? '' : (entry ? '找不到这条原始消息或消息包。' : inboxState.day ? '当天暂无符合条件的消息。' : '暂无符合条件的消息。');
@@ -3717,7 +3792,7 @@ function openDesktopPetTicket() {
   if (['#settings?subscriptions', '#settings?rules'].includes(location.hash)) {
     document.getElementById('tab-settings-button').click();
     const reveal = () => {
-      const card = document.querySelector('#tab-settings .settings-group[data-group="rules"]');
+      const card = document.querySelector('#tab-settings .settings-group[data-group="channels"]');
       if (!card) return false;
       card.open = true;
       if (location.hash === '#settings?rules') {

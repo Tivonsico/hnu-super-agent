@@ -1392,15 +1392,6 @@ document.getElementById('wx-save').onclick=function(){var boxes=document.querySe
       panel.querySelectorAll('input,button').forEach(control => control.setAttribute('form', 'channel-screening'));
       host.append(panel);
     });
-    ['wechat', 'dingtalk', 'chaoxing'].forEach(function (channel) {
-      var card = channel === 'wechat' ? wxBox : channel === 'dingtalk' ? dtBox : cxBox;
-      var button = el('button', 'btn', channel === 'wechat' ? '选择微信会话' : channel === 'dingtalk' ? '选择钉钉群聊' : '选择学习通课程');
-      button.type = 'button';
-      button.onclick = function () {
-        document.querySelector('#tab-settings [data-goto="' + channel + '-subscriptions"]').click();
-      };
-      card.append(button);
-    });
 
    root.appendChild(pairCard());
   setupPairCard();

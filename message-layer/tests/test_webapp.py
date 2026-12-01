@@ -428,17 +428,19 @@ class PageStructureTest(unittest.TestCase):
         self.assertIn("var SETTINGS_GROUPS = [", PAGE_HTML)
         groups_block = PAGE_HTML.split("var SETTINGS_GROUPS = [", 1)[1].split("];", 1)[0]
         keys = re.findall(r'key: "([a-z]+)"', groups_block)
-        self.assertEqual(keys, ["ai", "channels", "rules", "push", "appearance", "system"])
+        self.assertEqual(keys, ["ai", "channels", "push", "appearance", "system"])
         sections = [re.findall(r'"([a-z-]+)"', chunk) for chunk in re.findall(r"anchors: \[([^\]]*)\]", groups_block)]
-        self.assertEqual(sections[1], ["qq", "dingtalk", "wechat", "chaoxing", "setup"])
-        self.assertEqual(sections[2], ["rules", "groups", "wechat-subscriptions", "dingtalk-subscriptions", "chaoxing-subscriptions"])
-        self.assertEqual(sections[3], ["push", "calendar", "mobile"])
-        self.assertEqual(sections[4], ["appearance"])
-        self.assertEqual(sections[-1], ["reminders", "health", "backup", "hosting"])
+        self.assertEqual(sections[1], [
+            "rules", "qq", "groups", "wechat", "wechat-subscriptions",
+            "dingtalk", "dingtalk-subscriptions", "chaoxing", "chaoxing-subscriptions", "setup",
+        ])
+        self.assertEqual(sections[2], ["push", "calendar", "mobile"])
+        self.assertEqual(sections[3], ["appearance"])
+        self.assertEqual(sections[-1], ["onboarding", "health", "backup", "hosting"])
         nav_groups = re.findall(r'<details(?: open)?><summary class="grp">([^<]+)</summary><nav>(.*?)</nav></details>', PAGE_HTML, re.S)
         for title, expected in (
-            ("粗筛规则", sections[2]), ("手机通知设置", sections[3]),
-            ("外观设置", sections[4]), ("系统设置", ["health", "backup", "hosting"]),
+            ("渠道与规则", sections[1]), ("手机通知设置", sections[2]),
+            ("外观设置", sections[3]), ("系统设置", ["health", "backup", "hosting"]),
         ):
             matches = [markup for label, markup in nav_groups if label == title]
             self.assertEqual(len(matches), 1)
