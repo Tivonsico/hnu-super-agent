@@ -285,6 +285,17 @@ class AbilityCorrectionProxyTests(unittest.TestCase):
         read_body.assert_not_called()
 
 
+class WorkerActionProxyTests(unittest.TestCase):
+    def test_worker_writes_have_a_separate_timeout(self):
+        execution = ExecutionHost("http://127.0.0.1:1")
+        with patch.object(execution.opener, "open", side_effect=TimeoutError) as send:
+            execution.request("/api/tickets")
+            read_timeout = send.call_args.kwargs["timeout"]
+            for path in ("/api/tickets/actions", "/api/notifications/example/handle"):
+                execution.request(path, {})
+                self.assertGreater(send.call_args.kwargs["timeout"], read_timeout)
+
+
 class MemoryReadProxyTests(unittest.TestCase):
     def test_memory_read_accepts_markdown_and_exceptions_with_separate_budgets(self) -> None:
         body = {"code": "OK", "markdown": "x" * 95, "exceptions": [{"entry_id": "example"}]}

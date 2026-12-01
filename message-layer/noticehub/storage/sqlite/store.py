@@ -790,16 +790,19 @@ class Store(WorkOrderRepository):
                 parameters = ",".join("?" for _ in batch)
                 rows = connection.execute(
                     "SELECT p.package_id, p.group_id, COALESCE(NULLIF(g.name, ''), p.group_name) AS name,"
+                    " COALESCE(NULLIF(m.sender_name,''),m.sender_id,'') AS sender, COALESCE(m.ts,'') AS sent_at,"
                     " CASE p.source WHEN 'onebot' THEN 'qq' ELSE p.source END AS source FROM message_packages AS p"
+                    " LEFT JOIN messages AS m ON m.msg_id=p.trigger_msg_id"
                     " LEFT JOIN group_names AS g ON p.source='onebot' AND g.group_id=p.group_id"
                     f" WHERE p.sealed_at IS NOT NULL AND p.package_id IN ({parameters})"
-                    " UNION ALL SELECT package_id, '', '', 'frontend' FROM frontend_packages"
+                    " UNION ALL SELECT package_id, '', '', '', created_at, 'frontend' FROM frontend_packages"
                     f" WHERE package_id IN ({parameters})",
                     (*batch, *batch),
                 )
                 for row in rows:
                     conversations[row["package_id"]] = {
                         "source": row["source"], "id": row["group_id"], "name": row["name"],
+                        "sender": row["sender"], "sent_at": row["sent_at"],
                     }
         return conversations
 

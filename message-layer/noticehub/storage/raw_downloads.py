@@ -8,13 +8,15 @@ import logging
 import sqlite3
 import threading
 from pathlib import Path
+from urllib.parse import urlsplit
 from typing import Any, Callable
 
 from noticehub.storage.sqlite.raw_records import valid_id
-from noticehub.storage.attachment_files import AttachmentError, AttachmentHTTPError, download, sanitize_name
+from noticehub.storage.attachment_files import AttachmentError, AttachmentHTTPError, _read_into, download, sanitize_name
 from noticehub.receivers.qq.history_client import NapCatError
 
 LOGGER = logging.getLogger(__name__)
+ON_DEMAND_MAX_BYTES = 1024 * 1024 * 1024
 _LOCKS = tuple(threading.Lock() for _ in range(32))
 
 
@@ -42,9 +44,7 @@ def _source_url(row: sqlite3.Row, locator: dict, napcat_call: Callable | None) -
     try:
         response = napcat_call("get_group_file_url", payload)
     except NapCatError:
-        if url:
-            return url
-        raise
+        return url
     return str((response.get("data") or {}).get("url") or url)
 
 
@@ -58,7 +58,7 @@ def _save_state(store: Any, raw_id: str, state: str, path: str | None = None) ->
 
 
 def ask_download_file(
-    store: Any, raw_id: str, *, authorized: bool, settings: Any, napcat_call: Callable | None,
+    store: Any, raw_id: str, *, authorized: bool, settings: Any, napcat_call: Callable | None, prefetch: bool = False,
 ) -> str | dict:
     if not valid_id(raw_id):
         return {"code": "INVALID_INPUT"}
@@ -78,21 +78,38 @@ def ask_download_file(
                 return {"code": "AUTHORIZATION_REQUIRED"}
 
             locator = json.loads(row["locator"] or "{}")
-            url = _source_url(row, locator, napcat_call)
-            if not url:
-                _save_state(store, raw_id, "UNAVAILABLE")
+            threshold = max(1, settings.attachment_max_mb) * 1024 * 1024
+            size = str(locator.get("size") or "")
+            expected = int(size) if size.isascii() and size.isdecimal() else 0
+            max_bytes = threshold if prefetch else ON_DEMAND_MAX_BYTES
+            if expected > max_bytes:
                 return {"code": "CONFLICT"}
-
             destination = (
                 store.path.parent.resolve() / "downloads" / hashlib.sha256(raw_id.encode()).hexdigest()
                 / sanitize_name(row["content"])
             )
             if not _readable(destination):
                 try:
-                    download(
-                        url, destination, max(1, settings.attachment_max_mb) * 1024 * 1024,
-                        timeout=max(20, settings.http_timeout * 2),
-                    )
+                    url = _source_url(row, locator, napcat_call)
+                    if url:
+                        download(url, destination, max_bytes, timeout=max(20, settings.http_timeout * 2))
+                    elif locator.get("file_id") and napcat_call and row["source"] == "qq":
+                        data = napcat_call("get_file", {"file_id": locator["file_id"]}).get("data") or {}
+                        if data.get("url") and urlsplit(data["url"]).scheme in {"http", "https"}:
+                            download(data["url"], destination, max_bytes, timeout=max(20, settings.http_timeout * 2))
+                        else:
+                            local = Path(data.get("file") or "")
+                            endpoint = urlsplit(getattr(settings, "napcat_api_url", ""))
+                            root = Path.home() / "Library/Containers/com.tencent.qq/Data/Downloads"
+                            if (endpoint.hostname not in {"localhost", "127.0.0.1", "::1"}
+                                    or not local.resolve().is_relative_to(root.resolve())
+                                    or local.name != row["content"] or not _readable(local)):
+                                return {"code": "STORE_UNAVAILABLE"}
+                            with local.open("rb") as source:
+                                _read_into(source, destination, max_bytes, expected)
+                    else:
+                        _save_state(store, raw_id, "UNAVAILABLE")
+                        return {"code": "CONFLICT"}
                 except AttachmentHTTPError as error:
                     if error.status not in {404, 410}:
                         raise
@@ -105,5 +122,37 @@ def ask_download_file(
                 return {"code": "REF_NOT_FOUND"}
             return str(destination)
         except (AttachmentError, NapCatError, OSError, ValueError, sqlite3.Error) as error:
-            LOGGER.warning("读取或下载消息原件失败（%s）", type(error).__name__)
+            LOGGER.warning("读取或下载消息原件失败 raw_id=%s（%s）", raw_id, type(error).__name__)
             return {"code": "STORE_UNAVAILABLE"}
+
+
+def prefetch_small_files(store: Any, settings: Any, napcat_call: Callable, stopped: threading.Event) -> None:
+    """Walk persisted raw records so catch-up, live events and pre-existing rows share a cache."""
+    # Prioritize documents over QQ media URLs, which can take a full timeout each.
+    # Each pass advances independently to avoid starving media in a busy group.
+    cursors = {"file": 0, "media": 0}
+    while not stopped.is_set():
+        try:
+            found = False
+            for lane in cursors:
+                with store._connect() as connection:
+                    rows = connection.execute(
+                        "SELECT rowid,raw_id FROM raw_records WHERE rowid>? AND source='qq' AND kind='file'"
+                        " AND (json_extract(locator,'$.kind')='file')=? AND download_state='NOT_DOWNLOADED'"
+                        " AND CAST(json_extract(locator,'$.size') AS INTEGER) BETWEEN 1 AND ?"
+                        " ORDER BY rowid LIMIT 4",
+                        (cursors[lane], lane == "file", max(1, settings.attachment_max_mb) * 1024 * 1024),
+                    ).fetchall()
+                for row in rows:
+                    if stopped.is_set():
+                        return
+                    found = True
+                    cursors[lane] = row["rowid"]
+                    ask_download_file(store, row["raw_id"], settings=settings, authorized=True,
+                                      napcat_call=napcat_call, prefetch=True)
+            if found:
+                continue
+            cursors = dict.fromkeys(cursors, 0)
+        except sqlite3.Error:
+            LOGGER.exception("扫描待下载附件失败")
+        stopped.wait(15)

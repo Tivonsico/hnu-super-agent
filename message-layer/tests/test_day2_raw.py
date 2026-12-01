@@ -95,12 +95,36 @@ class RawRecordsTest(unittest.TestCase):
         self.assertEqual(fetch.call_count, 2)
         self.assertEqual(self.store.read_raw_in_batch(["file"])["records"][0]["download_state"], "UNAVAILABLE")
 
-    def _source_file(self, key):
+    def test_prefetch_only_small_files_and_allow_large_download_on_demand(self):
+        from threading import Event
+        from noticehub.storage.raw_downloads import prefetch_small_files
+
+        for key, size in (("small", 20), ("large", 12 * 1024 * 1024)):
+            self._source_file(key, size=size)
+        client = Mock(return_value={"data": {"url": "https://example.test/file"}})
+        stopped = Event()
+        def stop_after_scan(seconds):
+            stopped.set()
+        with patch.object(stopped, "wait", side_effect=stop_after_scan), patch(
+            "noticehub.storage.raw_downloads.download", side_effect=self._write_copy
+        ) as fetch:
+            prefetch_small_files(self.store, self.settings, client, stopped)
+            self.assertEqual(fetch.call_count, 1)
+            states = self.store.read_raw_in_batch(["small", "large"])["records"]
+            self.assertEqual([r["download_state"] for r in states], ["DOWNLOADED", "NOT_DOWNLOADED"])
+            self.assertIsInstance(self._download("large", True, client), str)
+            from noticehub.storage.raw_downloads import ON_DEMAND_MAX_BYTES
+            self.assertEqual(fetch.call_args.args[2], ON_DEMAND_MAX_BYTES)
+            self._source_file("unknown")
+            self.assertIsInstance(self._download("unknown", True, client), str)
+            self.assertEqual(fetch.call_args.args[2], ON_DEMAND_MAX_BYTES)
+
+    def _source_file(self, key, size=0):
         self.store.insert_message(
             msg_id=key, group_id="12345", account_id="83001", sender_id="24681",
             content="[文件]名单.xlsx", source="onebot", message_kind="file",
             raw_metadata={"text": "", "files": [
-                {"name": "名单.xlsx", "kind": "file", "file_id": "qq-1", "busid": "4"},
+                {"name": "名单.xlsx", "kind": "file", "file_id": "qq-1", "busid": "4", "size": str(size)},
             ]},
         )
 

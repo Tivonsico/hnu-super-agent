@@ -222,11 +222,7 @@ except Exception as exc:  # noqa: BLE001
     napcat_admin = None  # type: ignore[assignment]
     logging.getLogger(__name__).warning("模块 %s 不可用：%s", "napcat_admin", exc)
 
-try:
-    from noticehub.receivers import browser_cookie
-except Exception as exc:  # noqa: BLE001
-    browser_cookie = None  # type: ignore[assignment]
-    logging.getLogger(__name__).warning("模块 %s 不可用：%s", "browser_cookie", exc)
+from noticehub.receivers import chaoxing_login
 
 LOGGER = logging.getLogger(__name__)
 
@@ -2035,20 +2031,10 @@ class _Handler(
         }
 
     def _chaoxing_status_payload(self) -> dict[str, Any]:
-        # Windows 走 DPAPI + GCM，macOS 走钥匙串 + AES-CBC；两者都由 browser_cookie 实现。
-        platform_ready = browser_cookie is not None and browser_cookie.browser_cookie_supported()
-        supported = bool(platform_ready)
-        if supported:
-            reason = ""
-        elif browser_cookie is None:
-            reason = "unavailable"
-        else:
-            reason = "unsupported_platform"
         return {
             **chaoxing_status(self.server.settings, self.store),
-            "auto_cookie_supported": supported,
-            "auto_cookie_reason": reason,
-            "auto_cookie_platform": browser_cookie.platform_kind() if browser_cookie is not None else "unsupported",
+            "official_login_supported": chaoxing_login.supported(),
+            "validation": self._chaoxing_cookie_validation_payload()["result"],
         }
 
     def _chaoxing_cookie_validation_payload(self) -> dict[str, Any]:
@@ -3462,106 +3448,18 @@ class _Handler(
 
     # POST /api/chaoxing/auto_cookie
     def _route_post_api_chaoxing_auto_cookie(self, path: str) -> None:  # noqa: N802 - 路由处理
-        if browser_cookie is None:
-            self._json(200, {
-                "ok": False,
-                "source": "",
-                "category": "browser_unavailable",
-                "error": "自动读取浏览器登录信息的功能不可用",
-                "detail": "浏览器登录信息读取模块未加载",
-                "next_step": "请在托盘菜单里重新读取一次学习通登录信息，或在浏览器里登录学习通后重新打开设置页。",
-                "attempts": [],
-            })
+        settings = self.server.settings
+        if not self._is_local_framework_request(settings):
+            self._json(403, {"ok": False, "error": "请在运行 SuperDot 的电脑上发起学习通登录。"})
             return
         try:
-            result = browser_cookie.read_chaoxing_cookie()
-        except Exception as error:  # noqa: BLE001
-            result = {
-                "ok": False,
-                "cookie": "",
-                "source": "",
-                "category": "decrypt_failed",
-                "error": "浏览器登录信息读取模块运行失败",
-                "detail": type(error).__name__,
-                "next_step": "请改用另一个浏览器重试，或右键托盘图标重新读取一次学习通登录信息。",
-                "attempts": [],
-            }
-        if not isinstance(result, dict):
-            result = {
-                "ok": False,
-                "cookie": "",
-                "source": "",
-                "category": "browser_unavailable",
-                "error": "浏览器登录信息读取结果无效",
-                "detail": "返回值不是对象",
-                "next_step": "请右键托盘图标重新读取一次学习通登录信息。",
-                "attempts": [],
-            }
-        raw_attempts = result.get("attempts")
-        attempts = [
-            {**attempt, "cookie": ""} if "cookie" in attempt else attempt
-            for attempt in raw_attempts if isinstance(attempt, dict)
-        ] if isinstance(raw_attempts, list) else []
-        if not result.get("ok") or not str(result.get("cookie") or "").strip():
-            category = str(result.get("category") or "browser_unavailable")
-            if category not in {"unsupported_platform", "browser_unavailable", "browser_locked", "no_chaoxing_cookie", "decrypt_failed", "keychain_denied"}:
-                category = "browser_unavailable"
-            self._json(200, {
-                "ok": False,
-                "source": str(result.get("source") or ""),
-                "category": category,
-                "error": str(result.get("error") or "没有读取到学习通登录信息"),
-                "detail": str(result.get("detail") or ""),
-                "next_step": str(result.get("next_step") or "请在学习通卡片重新检测，或手动导入已有凭证。"),
-                "attempts": attempts,
-            })
-            return
-        cookie = str(result.get("cookie") or "").strip()
-        source = str(result.get("source") or "")
-        try:
-            courses = ChaoxingClient(cookie, timeout=self.server.settings.http_timeout, logger=LOGGER).my_courses()  # type: ignore[attr-defined]
-        except Exception as error:  # noqa: BLE001
-            self._json(200, {
-                "ok": False,
-                "source": source,
-                "category": "no_chaoxing_cookie",
-                "error": "浏览器中的学习通登录态已失效",
-                "detail": type(error).__name__,
-                "next_step": "请在受支持的浏览器重新登录学习通，再检测登录状态。",
-                "attempts": attempts,
-            })
-            return
-        settings = self.server.settings  # type: ignore[attr-defined]
-        cookie_path = Path(settings.data_dir) / "chaoxing.cookie"
-        try:
-            cookie_path.parent.mkdir(parents=True, exist_ok=True)
-            cookie_path.write_text(cookie, encoding="utf-8")
-            settings.chaoxing_cookie = cookie
-            settings.chaoxing_enabled = True
-            self._record_chaoxing_cookie_validation(cookie, "有效")
-            self._reset_chaoxing_sync_error()
-            reload_reader = getattr(self.server, "reload_chaoxing", None)
-            if callable(reload_reader): reload_reader()
-        except OSError as error:
-            self._json(200, {
-                "ok": False,
-                "source": source,
-                "category": "browser_unavailable",
-                "error": "登录信息保存失败",
-                "detail": type(error).__name__,
-                "next_step": "看下SuperDot的数据目录能不能写，再重试一次。",
-                "attempts": attempts,
-            })
-            return
-        self._json(200, {
-            "ok": True,
-            "saved": True,
-            "source": source,
-            "courses": len(courses),
-            "course_items": courses,
-            "attempts": attempts,
-        })
-        return
+            cookie = chaoxing_login.connect()
+            self._save_chaoxing_settings({"chaoxing_cookie": cookie, "chaoxing_verify_cookie": True,
+                                         "chaoxing_enabled": True})
+        except ValueError as error:
+            self._json(200, {"ok": False, "error": str(error)})
+        except OSError:
+            self._json(200, {"ok": False, "error": "学习通登录窗口或本机保存失败，请重试。"})
 
     # POST /api/dingtalk/scan / /api/wechat/scan
     def _route_post_api_dingtalk_scan(self, path: str) -> None:  # noqa: N802 - 路由处理

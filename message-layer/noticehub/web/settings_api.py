@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import sys
+import tempfile
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -527,7 +528,15 @@ class SettingsPostMixin:
             cookie_path.unlink(missing_ok=True); settings.chaoxing_cookie = ""
         elif cleaned_cookie:
             cookie_path.parent.mkdir(parents=True, exist_ok=True)
-            cookie_path.write_text(cleaned_cookie, encoding="utf-8")
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=cookie_path.parent,
+                                             delete=False) as private_file:
+                temporary = Path(private_file.name)
+                try:
+                    private_file.write(cleaned_cookie)
+                    private_file.close()
+                    os.replace(temporary, cookie_path)
+                finally:
+                    temporary.unlink(missing_ok=True)
             settings.chaoxing_cookie = cleaned_cookie
         if courses is not None:
             self._record_chaoxing_cookie_validation(cleaned_cookie, "有效")

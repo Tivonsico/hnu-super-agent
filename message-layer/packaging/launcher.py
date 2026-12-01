@@ -1289,7 +1289,7 @@ class TrayHost:
                 method="POST",
             )
             try:
-                with urllib.request.urlopen(request, timeout=45) as response:
+                with urllib.request.urlopen(request, timeout=240) as response:
                     result = json.loads(response.read().decode("utf-8"))
             except (OSError, ValueError):
                 self._notify("SuperDot服务没有响应，请确认它在运行")
@@ -1298,11 +1298,9 @@ class TrayHost:
                 self._notify("SuperDot服务没有响应，请确认它在运行")
                 return
             if result.get("ok") is True:
-                self._notify("已读取学习通 Cookie，并自动启用学习通")
-            elif result.get("category") == "browser_locked":
-                self._notify("浏览器还在运行：请完全退出 Edge/Chrome（含托盘图标和后台进程）后再点一次")
+                self._notify("学习通已连接，课程可供选择")
             else:
-                self._notify("自动读取学习通 Cookie 失败：%s" % str(result.get("error") or "请稍后重试"))
+                self._notify("学习通连接失败：%s" % str(result.get("error") or "请稍后重试"))
         finally:
             self._cookie_read_busy = False
 
@@ -1613,7 +1611,7 @@ class TrayHost:
             # pystray 会在菜单显示时调用 callable 文案；此时读取 pending.json，
             # 让启动后下载的更新也能显示「重启并更新」，同时保留 enabled 动态判断。
             pystray.MenuItem(self._restart_title, self.on_restart, enabled=lambda item: not self.is_busy()),
-            pystray.MenuItem("读取学习通 Cookie", self.on_read_chaoxing_cookie, enabled=lambda item: not self.is_busy() and not self._cookie_read_busy and not self._clipboard_cookie_busy),
+            pystray.MenuItem("连接学习通", self.on_read_chaoxing_cookie, enabled=lambda item: not self.is_busy() and not self._cookie_read_busy and not self._clipboard_cookie_busy),
             pystray.MenuItem("从剪贴板导入学习通 Cookie", self.on_import_clipboard_cookie, enabled=lambda item: not self.is_busy() and not self._cookie_read_busy and not self._clipboard_cookie_busy),
         ]
         # 浮球开关关着时这一项不摆出来（置灰也还是名不副实）。

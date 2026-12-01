@@ -1,4 +1,4 @@
-#workbench { --wb-edge: var(--line, #dce3ee); --wb-blue: #2453c3; --wb-clue: var(--muted, #536177); max-width: 1260px; margin: 0 auto 42px; }
+#workbench { --wb-edge: var(--line, #dce3ee); --wb-blue: var(--accent-strong); --wb-clue: var(--muted, #536177); max-width: 1260px; margin: 0 auto 42px; }
 .wb-heading, .wb-title-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
 .wb-heading { margin: 24px 0 18px; flex-wrap: wrap; }
 .wb-heading h1 { margin: 0; font-size: clamp(26px, 3vw, 33px); line-height: 1.2; letter-spacing: -.045em; }
@@ -55,7 +55,7 @@
 .wb-blocker { margin-bottom: 12px; background: #fff7e9; color: #674617; border-color: #ecdcbf; }
 .wb-approval { display: grid; justify-items: start; gap: 10px; margin-top: 12px; }
 .wb-approval label { display: grid; gap: 4px; width: 100%; font-size: 13px; font-weight: 600; }
-.wb-approval :is(select, textarea) { width: 100%; padding: 7px 9px; border: 1px solid var(--wb-edge); border-radius: 6px; background: var(--paper-raise, #fff); color: var(--ink); font: inherit; font-weight: 400; }
+.wb-approval :is(select, textarea) { width: 100%; padding: 7px 14px; border: 1px solid var(--wb-edge); border-radius: 6px; background: var(--paper-raise, #fff); color: var(--ink); font: inherit; font-weight: 400; }
 .wb-approval textarea { resize: vertical; }
 .wb-activity { display: grid; gap: 5px; margin-top: 17px; }
 .wb-activity p { color: var(--wb-clue); font-size: 13px; }
@@ -130,7 +130,7 @@ html[data-theme=dark] #workbench { --wb-blue: #a9c0ff; }
 .wb-notices:not([hidden]) { display: grid; gap: 10px; max-width: 680px; margin-block-end: 16px; }
 .wb-notices h2 { margin: 0; font-size: 16px; }
 .wb-notices .wb-box > .wb-meta { margin-block: 5px; }
-.wb-fields :is(textarea, select) { width: 100%; font: inherit; color: inherit; background: var(--paper-raise, #fff); border: 1px solid var(--wb-edge); border-radius: 6px; padding: 7px 8px; }
+.wb-fields :is(textarea, select) { width: 100%; font: inherit; color: inherit; background: var(--paper-raise, #fff); border: 1px solid var(--wb-edge); border-radius: 6px; padding: 7px 14px; }
 .wb-fields textarea { resize: vertical; }
 .wb-evidence { margin-block-start: 8px; padding: 8px 9px; border: 1px solid var(--wb-edge); border-radius: 6px; }
 .wb-evidence summary { cursor: pointer; overflow-wrap: anywhere; }
@@ -155,7 +155,7 @@ html[data-theme=dark] #workbench { --wb-blue: #a9c0ff; }
 .wb-section > summary { cursor: pointer; font-size: 13px; font-weight: 600; }
 .wb-section[open] > summary { margin-block-end: 8px; }
 .wb-section .wb-copy, .wb-section h4 { margin: 6px 0; overflow-wrap: anywhere; white-space: pre-wrap; }
-.wb-stage-result { background: var(--paper, white); border-inline-start: 3px solid var(--accent, #3865a1); }
+.wb-stage-result { background: var(--paper, white); border: 1px solid var(--wb-edge); }
 .wb-ticket-tasks:empty { display: none; }
 #workbench a.wb-file-button:any-link { text-decoration: none; }
 .wb-stage-result h3 { display: flex; align-items: baseline; flex-wrap: wrap; gap: 5px 8px; }
@@ -182,3 +182,22 @@ html[data-theme=dark] #workbench { --wb-blue: #a9c0ff; }
 .wb-node-heading a.wb-original-button:hover { background: #151c26; }
 
 .wb-row > strong { display:block; white-space:nowrap; text-overflow:ellipsis; }
+
+#workbench .wb-detail-head {
+  background: var(--layer-subtle);
+}
+#workbench .wb-queue { background: color-mix(in srgb, var(--accent) 3%, var(--paper)); }
+#workbench .wb-row[aria-current=true] {
+  background: color-mix(in srgb, var(--accent) 14%, var(--paper));
+}
+#workbench .wb-stage-result { background: color-mix(in srgb, var(--accent) 3%, var(--paper)); }
+.wb-file-actions { display: inline-flex; flex-wrap: wrap; gap: .4rem; }
+.wb-file-preview { width: min(44rem, 90vw); max-height: 78vh; background: var(--paper); color: var(--ink); border: 1px solid var(--line); border-radius: 14px; padding: 1.3rem; }
+.wb-file-preview h3 { display: inline-block; margin: 0 1rem .8rem 0; overflow-wrap: anywhere; }
+.wb-file-preview pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.65; }
+.wb-file-preview::backdrop { background: rgb(18 29 48 / .42); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .wb-count-new { animation: wb-count-bump .45s ease-out; }
+  @keyframes wb-count-bump { 45% { transform: translateY(-3px); color: var(--accent-strong); } }
+}

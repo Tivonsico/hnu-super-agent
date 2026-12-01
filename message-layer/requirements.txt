@@ -4,3 +4,4 @@ pillow>=10,<13
 pystray==0.19.5
 pypdf>=5,<7
 pypdfium2>=5,<6
+pywebview>=6.2,<7; sys_platform == "darwin" or sys_platform == "win32"

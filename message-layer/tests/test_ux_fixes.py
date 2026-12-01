@@ -356,19 +356,21 @@ class UxFixWiringTest(unittest.TestCase):
     def test_theme_defaults_to_following_the_system_until_the_user_picks(self) -> None:
         head = self.page.split("<head>", 1)[1].split("</head>", 1)[0]
         first_script = head.split("<script>", 1)[1].split("</script>", 1)[0]
-        # 没选过（或选了 auto）→ 跟随系统；首屏同时把 theme-color 设对（深 #23231B / 浅 #EDE7D6）。
+        # 没选过（或选了 auto）→ 跟随系统；首屏同时把 theme-color 设对（深 #111318 / 浅 #F7F8FA）。
         self.assertIn("var auto=(t===null||t===''||t==='auto')", first_script)
         self.assertIn("prefers-color-scheme:dark", first_script)
         self.assertIn("dark?'dark':'light'", first_script)
-        self.assertIn("m.setAttribute('content',dark?'#23231B':'#EDE7D6')", first_script)
+        self.assertIn("m.setAttribute('content',dark?'#111318':'#F7F8FA')", first_script)
         # 强调色与通知色也要在首帧之前恢复，不然会先闪一下默认色再跳。
         self.assertIn("localStorage.getItem('nh_accent')", first_script)
         self.assertIn("localStorage.getItem('nh_notice_tint')", first_script)
+        self.assertIn("setProperty('--user-accent',pa.a)", first_script)
+        self.assertIn("setProperty('--user-accent', accent)", self.page)
         # 三档：跟随系统 / 浅色 / 深色（设置 → 外观）。
         for value in ('value="auto"', 'value="light"', 'value="dark"'):
             self.assertIn(value, self.settings)
         # 选过之后地址栏底色跟着页面走，提示文案报当前选择。
-        self.assertIn("themeMeta.setAttribute('content', dark ? '#23231B' : '#EDE7D6')", self.page)
+        self.assertIn("themeMeta.setAttribute('content', dark ? '#111318' : '#F7F8FA')", self.page)
         self.assertIn("'当前：' + label + '（仅保存在此浏览器）'", self.page)
 
     def test_install_progress_wiring(self) -> None:

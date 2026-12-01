@@ -1154,7 +1154,7 @@ class QrViewportBrowserTest(unittest.TestCase):
                             if route.request.method == "GET":
                                 route.fulfill(json={
                                     "ok": True, "chaoxing_enabled": False, "chaoxing_group_whitelist": ["old-course"],
-                                    "chaoxing_status": {"auto_cookie_supported": automatic, "has_cookie": False,
+                                    "chaoxing_status": {"official_login_supported": automatic, "has_cookie": False,
                                                         "auto_cookie_reason": "" if automatic else "unsupported_platform"},
                                 })
                                 return
@@ -1171,26 +1171,28 @@ class QrViewportBrowserTest(unittest.TestCase):
                         def detect_login(route):
                             attempts.append(route.request.url)
                             if len(attempts) == 1:
-                                route.fulfill(json={"ok": False, "category": "browser_locked"})
+                                route.fulfill(json={"ok": False, "error": "已关闭登录窗口，可重新连接。"})
                             else:
                                 route.fulfill(json={"ok": True, "course_items": rows})
 
                         page.route("**/api/chaoxing/auto_cookie", detect_login)
                         self._open_settings(context, page)
-                        page.locator('.settings-group[data-group="channels"] > summary').click()
+                        channels = page.locator('.settings-group[data-group="channels"]')
+                        if channels.get_attribute("open") is None:
+                            channels.locator(":scope > summary").click()
                         card = page.locator("#chaoxing-settings-card")
                         card.locator("details.settings-card > summary").click()
                         expect(card.get_by_role("button", name="保存课程订阅")).to_be_hidden()
-                        detect = card.get_by_role("button", name="自动连接")
+                        detect = card.get_by_role("button", name="连接学习通")
                         if automatic:
                             detect.click()
-                            expect(card.get_by_text("浏览器的 Cookie 库正被占用", exact=False)).to_be_visible()
+                            expect(card.get_by_text("已关闭登录窗口，可重新连接。", exact=False)).to_be_visible()
                             expect(detect).to_be_enabled()
                             detect.click()
                         else:
                             expect(detect).to_be_hidden()
-                            expect(card.get_by_text("这台电脑不能自动读取浏览器登录凭证", exact=False)).to_be_visible()
-                            card.locator("summary", has_text="其他接入方式").click()
+                            expect(card.get_by_text("当前安装缺少官方登录窗口", exact=False)).to_be_visible()
+                            card.locator("summary", has_text="高级接入").click()
                             credential = card.get_by_label("粘贴登录凭证（Cookie 或 cURL）")
                             import_button = card.get_by_role("button", name="验证并读取课程")
                             credential.fill("sid=invalid-fixture")
@@ -1204,10 +1206,11 @@ class QrViewportBrowserTest(unittest.TestCase):
                                 "chaoxing_cookie": "sid=valid-fixture", "chaoxing_verify_cookie": True,
                             })
                         expect(card.locator("#cx-status")).to_have_text("已连接")
+                        card = page.locator('[data-setting-anchor="chaoxing-subscriptions"]')
                         card.get_by_label("测试课程").check()
                         card.get_by_role("button", name="保存课程订阅").click()
                         expect(card.get_by_text("课程订阅已保存。")).to_be_visible()
-                        self.assertEqual(writes[-1], {"chaoxing_enabled": True, "chaoxing_group_whitelist": ["c1"]})
+                        self.assertEqual(writes[-1], {"chaoxing_enabled": True, "chaoxing_group_whitelist": ["old-course", "c1"]})
                         safe_close(context)
             finally:
                 browser.close()
@@ -2312,7 +2315,9 @@ class QrViewportBrowserTest(unittest.TestCase):
                 open_authed_page(context, page, self.base, TOKEN)
                 page.get_by_role("tab", name="收件箱").click()
                 package = page.locator("#inbox-items .inbox-item").filter(has_text="请准备实验报告")
-                expect(package.locator(".inbox-fields").first).to_contain_text("3 条")
+                expect(package.locator(".inbox-fields").first).to_contain_text("发件人")
+                expect(package.locator(".inbox-fields").first).to_contain_text("24681")
+                expect(package.locator(".inbox-fields").first).not_to_contain_text("条")
                 expect(package.get_by_text("课程群", exact=True)).to_be_visible()
                 expect(page.locator(".inbox-item").filter(has_text="简短消息").get_by_text(
                     "未知", exact=True)).to_be_visible()
@@ -2366,29 +2371,33 @@ class QrViewportBrowserTest(unittest.TestCase):
                 page.get_by_role("tab", name="收件箱").click()
                 days = page.locator("#inbox-items .inbox-day")
                 items = page.locator("#inbox-items .inbox-item")
-                calendar = page.locator("#inbox-calendar > summary")
-                all_dates = page.get_by_role("button", name="全部日期", exact=True)
+                calendar = page.locator("#inbox-month-toggle")
+                all_dates = page.locator("#inbox-date-shortcuts button")
                 expect(items).to_have_count(50)
-                expect(all_dates).to_be_visible()
+                expect(all_dates).to_be_hidden()
                 expect(all_dates).to_have_attribute("aria-pressed", "true")
-                expect(page.locator("#inbox-date-links button")).to_have_count(6)
-                page.locator("#inbox-date-links").get_by_role("button", name="2026-11-24 周二").click()
+                expect(page.locator("#inbox-calendar-grid button")).to_have_count(7)
+                page.get_by_role("button", name="2026-11-24", exact=True).click()
                 expect(items).to_have_count(1)
                 expect(items.first.locator(".inbox-title")).to_have_text("测试消息 51")
                 calendar.click()
-                page.get_by_role("spinbutton", name="年份").fill("2024")
+                page.get_by_role("combobox", name="年份").select_option("2024")
                 page.get_by_role("combobox", name="月份").select_option("1")
                 page.get_by_role("button", name="2024-02-29").click()
                 expect(items).to_have_count(1)
                 expect(items.first.locator(".inbox-title")).to_have_text("测试消息 52")
-                expect(calendar).to_have_text("2024-02-29")
-                expect(calendar).to_be_focused()
+                expect(page.get_by_role("button", name="2024-02-29")).to_be_focused()
+                calendar.click()
+                expect(page.locator("#inbox-calendar-grid button")).to_have_count(7)
                 items.first.get_by_text("查看原文", exact=True).click()
                 expect(items.first).to_contain_text("已收录")
                 expect(items.first.locator(".inbox-original-body")).to_have_text("测试消息 52")
                 expect(items.first.get_by_role("button", name="抽日程")).to_have_count(0)
                 expect(items.first.get_by_role("button", name="删除")).to_have_count(0)
-                page.locator("#inbox-date-links").get_by_role("button", name="2026-11-25 周三").click()
+                items.first.get_by_text("全部字段", exact=True).click()
+                expect(items.first.locator(".inbox-package-json")).to_contain_text("msg_id")
+                all_dates.click()
+                page.get_by_role("button", name="2026-11-25", exact=True).click()
                 expect(items).to_have_count(0)
                 expect(page.locator("#inbox-message")).to_contain_text("当天暂无")
                 all_dates.click()
@@ -2518,7 +2527,7 @@ class QrViewportBrowserTest(unittest.TestCase):
     }"""
 
     def _detect_wechat_in_settings(self, page) -> None:
-        group = page.locator('.settings-group[data-group="rules"]')
+        group = page.locator('.settings-group[data-group="channels"]')
         if group.get_attribute("open") is None:
             group.locator(":scope > summary").click()
         card = page.locator('[data-setting-anchor="wechat-subscriptions"] > details.settings-card')

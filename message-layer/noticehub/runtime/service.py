@@ -134,6 +134,7 @@ class DigestService:
         self._chaoxing_reader: ChaoxingReader | None = None
 
         self._stop_event = threading.Event()
+        self._raw_prefetch: threading.Thread | None = None
         self._supervisor: threading.Thread | None = None
         self._catchup_thread: threading.Thread | None = None
         self._catchup_failures = 0
@@ -340,6 +341,12 @@ class DigestService:
         self._start_attachments()
         self._start_web()
         self.package_watchdog.start()
+        if self.settings.attachments_enabled and not (self._raw_prefetch and self._raw_prefetch.is_alive()):
+            from noticehub.storage.raw_downloads import prefetch_small_files
+            self._raw_prefetch = threading.Thread(target=prefetch_small_files,
+                args=(self.store, self.settings, self._napcat_call, self._stop_event),
+                name="raw-file-prefetch", daemon=True)
+            self._raw_prefetch.start()
         if self.settings.catchup_enabled:
             self._maybe_catchup(self.now())
         self._start_supervisor()
