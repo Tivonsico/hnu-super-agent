@@ -42,7 +42,8 @@ from noticehub.receivers.wechat_receiver import scan_error_hint as wechat_scan_e
 from noticehub.receivers.wechat_receiver import last_key_failure as wechat_last_key_failure
 from noticehub.receivers.wechat_receiver import legacy_client_running as wechat_legacy_client_running
 from noticehub.receivers.wechat_receiver import manual_key as wechat_manual_key
-from noticehub.receivers.wechat_receiver import resolve_key as wechat_resolve_key
+from noticehub.receivers.wechat_receiver import resolve_account_key as wechat_resolve_account_key
+from noticehub.receivers.wechat_receiver import saved_key as wechat_saved_key
 from noticehub.receivers.wechat_receiver import READER_PLATFORMS as WECHAT_READER_PLATFORMS
 from noticehub.receivers.wechat_receiver import reader_platform as wechat_reader_platform
 from noticehub.receivers.wechat_receiver import clear_storage_cache as wechat_clear_storage_cache
@@ -2015,6 +2016,8 @@ class _Handler(
             "error_category": error_category,
             "error_hint": wechat_scan_error_hint(error_category),
             "manual_key": bool(str(getattr(settings, "wechat_key", "") or "").strip()),
+            # 连接时自动取到并保存在本机的密钥：同样只回有没有，不带原文。
+            "saved_key": wechat_saved_key() is not None,
             "state": state,
             "hint": "" if available or not supported else "请打开并登录桌面微信，再重新检测。",
             # macOS 没授权时给一条能自己跑的命令：弹窗不灵时不至于卡死。
@@ -3090,8 +3093,9 @@ class _Handler(
             if not category and not key:
                 # 没手填密钥就自己读：Windows 扫微信进程内存，macOS 走 Mach 扫描
                 #（读别的进程要一次管理员授权，权限不足会带着 needs_admin 回到这里）。
+                # 拿账号级密钥而不是某一个库的密钥：会话库和消息库各带各的盐，要按它分别派生。
                 try:
-                    key = wechat_resolve_key(storage)
+                    key = wechat_resolve_account_key(storage)
                     auto_scanned = bool(key)
                 except WechatScanError as error:
                     # 真实原因（比如「授权没走通（…）」+ 诊断日志路径）优先；

@@ -66,6 +66,7 @@ def command_run(args: argparse.Namespace) -> int:
 
             ensure_execution_runtime(
                 message_url=f"http://127.0.0.1:{settings.web_port}",
+                model_env_file=settings.env_file,
                 execution_token=settings.execution_token,
                 web_token=TaskWebServer.resolve_token(settings, service.store),
             )

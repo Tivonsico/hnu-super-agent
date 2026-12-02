@@ -157,13 +157,15 @@ def _llm_setting_updates(payload: dict[str, Any], settings: Settings) -> tuple[d
     api_key = str(raw_key or "").strip()
     if provider_id == "off":
         return {"NOTICEHUB_LLM": "0"}, {"llm_enabled": False}
-    if provider.get("needs_key") and not (api_key or str(settings.dashscope_api_key or "").strip()):
+    if provider.get("needs_key") and not api_key:
         raise ValueError("请填写所选服务商的 API Key")
     endpoint = str(payload.get("llm_endpoint") or provider.get("endpoint") or "").strip()
     if not endpoint.lower().startswith(("http://", "https://")):
         raise ValueError("接口地址要以 http:// 或 https:// 开头")
     models = provider.get("models") or []
     model = str(payload.get("llm_model") or next(iter(models), "")).strip()
+    if any(c in value for value in (model, endpoint, api_key) for c in "\r\n\x00"):
+        raise ValueError("模型配置只能填写单行文本")
     if not model:
         raise ValueError("请选择模型或填写模型 ID")
     vision_model = str(provider.get("vision_model") or "")
@@ -179,9 +181,9 @@ def _llm_setting_updates(payload: dict[str, Any], settings: Settings) -> tuple[d
         "dashscope_model": model,
         "vision_model": vision_model or DEFAULT_VISION_MODEL,
     }
-    if api_key:
-        updates["NOTICEHUB_LLM_API_KEY"] = api_key
-        applied["dashscope_api_key"] = api_key
+    current_key = api_key if provider.get("needs_key") else ""
+    updates["NOTICEHUB_LLM_API_KEY"] = current_key
+    applied["dashscope_api_key"] = current_key
     return updates, applied
 
 
