@@ -30,6 +30,10 @@ LOGGER = logging.getLogger(__name__)
 PREFIX = "/dsh-pet-7340"
 MENU = "打开 SuperDot 工单"
 PREFERENCE = "desktop_pet_enabled"
+# Keep transient reminders available across the desktop pet’s 20-second poll.
+TRANSIENT_REMINDER_SECONDS = 35
+IDLE_ACTION_MINUTES = "desktop_pet_idle_action_minutes"
+DEFAULT_IDLE_ACTION_MINUTES = 5
 DEFAULTS = {"created": True, "action": True, "result": True, "problem": True, "speech": False}
 ACTION_CODES = {"APPROVAL_REQUIRED", "APPROVAL_NEEDED", "INPUT_NEEDED", "ROUTE_REVIEW"}
 
@@ -203,11 +207,31 @@ class DesktopPet:
         return {key: saved.get(key, default) if isinstance(saved, dict) else default
                 for key, default in DEFAULTS.items()}
 
+    def idle_action_minutes(self) -> int:
+        saved = self.store.meta_get(IDLE_ACTION_MINUTES, str(DEFAULT_IDLE_ACTION_MINUTES))
+        if saved.isascii() and saved.isdecimal() and len(saved) <= 2:
+            minutes = int(saved)
+            if 1 <= minutes <= 60:
+                return minutes
+        return DEFAULT_IDLE_ACTION_MINUTES
+
     def status(self) -> dict:
+        native = getattr(self, "_native", {}).copy() if self.connected else {}
+        if self.connected and self.enhanced:
+            native["idleActionMinutes"] = self.idle_action_minutes()
         return {"ok": True, "enabled": self.enabled(), "connected": self.connected,
                 "visible": self.visible, "enhanced": self.enhanced, "system_managed": self.system_managed,
-                "native": getattr(self, "_native", {}).copy() if self.connected else {},
+                "native": native,
                 "preferences": self.preferences(), "message": self.message}
+
+    def set_palette(self, palette):
+        if not isinstance(palette, dict) or set(palette) != {"surface", "base", "ink", "accent"} or not all(
+            isinstance(value, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", value) for value in palette.values()
+        ):
+            raise ValueError("桌宠主题颜色无效")
+        value = json.dumps(palette, sort_keys=True)
+        if self.store.meta_get("desktop_pet_palette") != value:
+            self.store.meta_set("desktop_pet_palette", value)
 
     def snapshot(self) -> dict:
         active = self.enabled()
@@ -216,7 +240,8 @@ class DesktopPet:
                                     if expiry > now and (not self.notice_unavailable or item["id"].startswith("preview:"))]
         return {"ok": True, "active": active or any(item["id"].startswith("preview:") for item in bubbles),
                 "connected": self.connected, "pendingCount": self.pending_count,
-                "bubbles": _ticket_bubbles(bubbles)}
+                "idleActionMinutes": self.idle_action_minutes(), "bubbles": _ticket_bubbles(bubbles),
+                "palette": json.loads(self.store.meta_get("desktop_pet_palette", "{}"))}
 
     def active_notice_id(self) -> str:
         current = self.last
@@ -366,7 +391,7 @@ class DesktopPet:
             self.transient = {key: value for key, value in self.transient.items()
                               if not key.startswith("preview:")}
             key = "preview:" + uuid.uuid4().hex
-            self.transient[key] = (time.monotonic() + 8, {"id": key, "kind": "created",
+            self.transient[key] = (time.monotonic() + TRANSIENT_REMINDER_SECONDS, {"id": key, "kind": "created",
                 "text": _bubble_text("示例工单", "created"), "label": "前往查看", "target": "orders"})
 
     def open_settings(self) -> bool:
@@ -446,6 +471,12 @@ class DesktopPet:
         return main
 
     def set_native(self, key: str, value: object) -> None:
+        if key == "idleActionMinutes":
+            if type(value) is not int or not 1 <= value <= 60:
+                raise ValueError("自动动作间隔须为 1 到 60 分钟。")
+            with self.lock:
+                self.store.meta_set(IDLE_ACTION_MINUTES, str(value))
+            return
         if not isinstance(key, str) or key not in self._pet_keys | self._global_keys | {"visible"}:
             raise ValueError("未知的桌宠设置。")
         if key == "size":
@@ -599,7 +630,7 @@ class DesktopPet:
                     kind = "created"
                 if (kind == "progress" and last.get("kind") == "note") or prefs.get(kind, False):
                     key = "progress:" + ticket_id if kind == "progress" else version
-                    self.transient[key] = (now + 8, {"id": version, "kind": kind, "text": _bubble_text(title, kind),
+                    self.transient[key] = (now + TRANSIENT_REMINDER_SECONDS, {"id": version, "kind": kind, "text": _bubble_text(title, kind),
                         "label": "前往查看", "target": target,
                         "speak": bool(prefs["speech"] and kind == "result")})
             if state == "working" or version in self.transient:

@@ -6226,11 +6226,15 @@ class TaskApiTest(unittest.TestCase):
         self.assertNotIn("sk-test-abcd1234", json.dumps(meta))
         self.assertTrue(any(item["id"] == "deepseek" for item in meta["providers"]))
         self.assertEqual(meta["push_help"]["wxpusher"], "https://wxpusher.zjiecode.com/admin/")
-        # 换一家：留空 key 表示不改，仍沿用原来那把钥匙
-        switched = self._post("/api/settings", {"llm_provider": "zhipu"})
+        for provider in ("deepseek", "zhipu"):
+            status, _, _ = self._raw_request("/api/settings", "POST", {"llm_provider": provider, "llm_model": "new-model"})
+            self.assertEqual(status, 400)
+            self.assertEqual(env_path.read_text(encoding="utf-8"), text)
+        switched = self._post("/api/settings", {"llm_provider": "zhipu", "llm_api_key": "new-key-5678"})
         self.assertTrue(switched["ok"])
         self.assertEqual(switched["llm"]["provider"], "zhipu")
-        self.assertEqual(self.settings.dashscope_api_key, "sk-test-abcd1234")
+        self.assertEqual(self.settings.dashscope_api_key, "new-key-5678")
+        self.assertNotIn("sk-test-abcd1234", env_path.read_text(encoding="utf-8"))
         self.assertEqual(self.settings.dashscope_endpoint, "https://open.bigmodel.cn/api/paas/v4/chat/completions")
         # 关掉 AI：只记原始消息，不再调用模型
         off = self._post("/api/settings", {"llm_provider": "off"})

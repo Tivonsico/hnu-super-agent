@@ -17,6 +17,13 @@
 | `NOTICEHUB_PUSH_OPENIDS` | 空 | 官方 QQ 机器人的推送目标 openid |
 | `NOTICEHUB_OFFICIAL_BOT_ENABLED` | `0` | 是否启用官方 QQ 机器人。主链路走 NapCat，保持 0 |
 | `QQ_BOT_APPID` / `QQ_BOT_SECRET` / `QQ_BOT_SANDBOX` | 空 / `1` | 官方机器人凭据，沙箱填 1 |
+| `NOTICEHUB_WECHAT_ENABLED` | `0` | 是否读取本机微信会话 |
+| `NOTICEHUB_WECHAT_GROUP_WHITELIST` | 空 | 要读取的微信会话 ID（群或私聊），逗号分隔。留空 = 一个都不读 |
+| `NOTICEHUB_WECHAT_GROUP_ALIASES` | 空 | 会话 ID 到中文名的映射，例如 `xxx@chatroom=课程通知群` |
+| `NOTICEHUB_WECHAT_SCAN_INTERVAL_SECONDS` | `300` | 本地库轮询间隔，最小 30 |
+| `NOTICEHUB_WECHAT_DIR` | 空 | 微信数据目录，留空自动查找；一台电脑登过几个账号时取最近登录的 |
+| `NOTICEHUB_WECHAT_KEY` | 空 | 手填的 32 字节 raw key（64 位十六进制）。Windows 上不填会自动读取并存在 `data/wechat_key.json`；填了就只用它 |
+| `NOTICEHUB_WECHAT_TRY_ADMIN` | 空 | 只管 macOS：系统完整性保护开着时默认不弹管理员授权（弹了也读不了），填 `1` 强制试一次 |
 
 ## SuperDot API 配置
 

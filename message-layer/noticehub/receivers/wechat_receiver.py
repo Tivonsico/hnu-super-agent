@@ -5,6 +5,7 @@ import contextlib
 import ctypes
 import hashlib
 import hmac
+import json
 import logging
 import os
 import re
@@ -22,6 +23,8 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Optional
 
 from noticehub.platform import ttl_cache
+from noticehub.receivers import macos_memory
+from noticehub.receivers import wechat_key_candidates as candidate_keys
 from noticehub.receivers.dingtalk_receiver import _BCryptAES, _read_shared
 from noticehub.receivers.qq.messages import WECHAT_DIR_NOT_FOUND
 
@@ -160,6 +163,168 @@ def find_pids() -> list[int]:
             )
         raise RuntimeError("没找到 Weixin.exe 进程：微信 4.x 可能没启动，或已退出登录")
     return pids
+
+
+# Windows 只读内存扫描的原语（自包含移植自 tools/wechat_probe.py：出货包不打包 tools）。
+PROCESS_QUERY_INFORMATION = 0x0400
+PROCESS_VM_READ = 0x0010
+MEM_COMMIT = 0x1000
+PAGE_GUARD = 0x100
+PAGE_NOACCESS = 0x01
+_READABLE_PROTECT = {0x02, 0x04, 0x08, 0x20, 0x40, 0x80}
+_SCAN_BLOCK = 1 << 20
+_SCAN_CARRY = 256
+
+
+class _MemoryBasicInformation(ctypes.Structure):
+    _fields_ = [
+        ("BaseAddress", ctypes.c_void_p),
+        ("AllocationBase", ctypes.c_void_p),
+        ("AllocationProtect", wintypes.DWORD),
+        ("RegionSize", ctypes.c_size_t),
+        ("State", wintypes.DWORD),
+        ("Protect", wintypes.DWORD),
+        ("Type", wintypes.DWORD),
+    ]
+
+
+_KERNEL32: Any = None
+_KERNEL32_READY = False
+
+
+def _kernel32() -> Any:
+    global _KERNEL32, _KERNEL32_READY
+    if not _KERNEL32_READY:
+        _KERNEL32_READY = True
+        if os.name == "nt":
+            kernel32 = ctypes.windll.kernel32
+            kernel32.OpenProcess.restype = wintypes.HANDLE
+            kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            kernel32.VirtualQueryEx.restype = ctypes.c_size_t
+            kernel32.VirtualQueryEx.argtypes = [
+                wintypes.HANDLE, ctypes.c_void_p,
+                ctypes.POINTER(_MemoryBasicInformation), ctypes.c_size_t,
+            ]
+            kernel32.ReadProcessMemory.restype = wintypes.BOOL
+            kernel32.ReadProcessMemory.argtypes = [
+                wintypes.HANDLE, ctypes.c_void_p, ctypes.c_void_p,
+                ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t),
+            ]
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            _KERNEL32 = kernel32
+    return _KERNEL32
+
+
+def _is_readable(protect: int) -> bool:
+    if protect & PAGE_GUARD or (protect & 0xFF) == PAGE_NOACCESS:
+        return False
+    return (protect & 0xFF) in _READABLE_PROTECT
+
+
+class _KeyFound(Exception):
+    """扫描过程中当场命中密钥：立刻收工，别把剩下的内存也读完（少扫一秒少一分风控风险）。"""
+
+    def __init__(self, key: bytes) -> None:
+        super().__init__("key found")
+        self.key = key
+
+
+def _readable_regions(handle: Any, kernel32: Any) -> list[tuple[int, int]]:
+    """列出进程里所有可读内存区（base, size）。"""
+    regions: list[tuple[int, int]] = []
+    info = _MemoryBasicInformation()
+    address = 0
+    limit = 0x7FFFFFFFFFFF
+    while address < limit:
+        if not kernel32.VirtualQueryEx(
+            handle, ctypes.c_void_p(address), ctypes.byref(info), ctypes.sizeof(info)
+        ):
+            break
+        base = info.BaseAddress or 0
+        size = info.RegionSize or 0
+        if size <= 0:
+            break
+        if info.State == MEM_COMMIT and _is_readable(info.Protect):
+            regions.append((base, size))
+        next_address = base + size
+        address = next_address if next_address > address else address + 0x1000
+    return regions
+
+
+def _process_reader(handle: Any, kernel32: Any) -> Callable[[int, int], bytes]:
+    """只读读取器：读不到就给空字节，调用方按长度判断成败。"""
+
+    def read(address: int, size: int) -> bytes:
+        if size <= 0:
+            return b""
+        buffer = ctypes.create_string_buffer(size)
+        got = ctypes.c_size_t(0)
+        if not kernel32.ReadProcessMemory(
+            handle, ctypes.c_void_p(address), buffer, size, ctypes.byref(got)
+        ):
+            return b""
+        return buffer.raw[: got.value]
+
+    return read
+
+
+def scan_process(
+    pid: int,
+    logger: Any = None,
+    progress: Optional[Callable[[int], None]] = None,
+    validator: Optional[Callable[[bytes], bool]] = None,
+    on_denied: Optional[Callable[[int], None]] = None,
+) -> set[bytes]:
+    """只读遍历单个进程的可读内存区，返回候选密钥集合。
+
+    ``validator`` 给定时，每读到一个候选就当场验一次（SQLCipher v4 HMAC），命中即抛
+    ``_KeyFound`` 提前收工——issue #5 的 99.9 秒里有相当一部分是白扫。
+    候选按相位无关的方式找：微信 4.1 起密钥藏在一整段异或过的配置块里，
+    只按块头相位解是解不出来的。
+    ``on_denied``：打不开这个进程（多半是权限不够）时回调一次。没权限和「内存里没有」
+    是两回事，调用方要据此给出不同的下一步。
+    """
+    log = _logger(logger)
+    kernel32 = _kernel32()
+    if kernel32 is None:
+        return set()
+    candidates: set[bytes] = set()
+    handle = kernel32.OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, False, pid)
+    if not handle:
+        log.warning("打不开 PID %s 的进程内存（OpenProcess 失败）", pid)
+        if on_denied is not None:
+            on_denied(pid)
+        return candidates
+    try:
+        read = _process_reader(handle, kernel32)
+        carry = b""
+        bytes_scanned = 0
+        next_progress = 128 * 1024 * 1024
+        for base, size in _readable_regions(handle, kernel32):
+            offset = base
+            end = base + size
+            while offset < end:
+                length = min(_SCAN_BLOCK, end - offset)
+                chunk_bytes = read(offset, length)
+                if chunk_bytes:
+                    bytes_scanned += len(chunk_bytes)
+                    if progress and bytes_scanned >= next_progress:
+                        progress(bytes_scanned)
+                        next_progress = bytes_scanned + 128 * 1024 * 1024
+                    chunk = carry + chunk_bytes
+                    found = candidate_keys.candidates_all_forms(chunk)
+                    if validator is not None:
+                        for candidate in sorted(found):
+                            if validator(candidate):
+                                raise _KeyFound(candidate)
+                    candidates |= found
+                    carry = chunk[-_SCAN_CARRY:]
+                else:
+                    carry = b""
+                offset += length
+    finally:
+        kernel32.CloseHandle(handle)
+    return candidates
 
 
 def _documents_dir() -> Optional[Path]:
@@ -490,36 +655,84 @@ def _storage_root_candidates() -> list[Path]:
     return ordered
 
 
-def _storage_in(base: Path) -> Optional[Path]:
-    """在 base 里找 db_storage：base 本身 / base 的账号子目录 / base 下再一层的 xwechat_files。"""
+# 判断「哪个账号是当前登录的」只看这几个库的修改时间：微信收到消息就会写会话库和联系人库。
+_ACTIVITY_FILES = (
+    "session/session.db", "session/session.db-wal",
+    "contact/contact.db", "contact/contact.db-wal",
+    "message/message_0.db", "message/message_0.db-wal",
+)
+# 密钥验证通过的账号目录不是默认那个时记在这里，这次运行内都用它（见 ``_find_key``）。
+_PREFERRED_STORAGE: Optional[Path] = None
+
+
+def _last_write(storage: Path) -> int:
+    """这个账号目录最近一次写库的时间；一个都读不到按 0。"""
+    newest = 0
+    for relative in _ACTIVITY_FILES:
+        try:
+            newest = max(newest, (storage / relative).stat().st_mtime_ns)
+        except OSError:
+            continue
+    return newest
+
+
+def _storages_in(base: Path) -> list[Path]:
+    """base 下的 db_storage：base 本身 / base 的账号子目录。
+
+    一台电脑登录过几个账号就有几份。账号子目录按最近写库时间排：当前登录的那个微信
+    一直在写，排第一；按名字排序会取到很久没登的账号，拿到的密钥对不上库。
+    """
     if base.name.lower() == "db_storage":
-        return base if base.is_dir() else None
+        return [base] if base.is_dir() else []
+    found: list[Path] = []
     direct = base / "db_storage"
     if direct.is_dir():
-        return direct
+        found.append(direct)
     try:
         children = sorted(base.iterdir())
     except OSError:
-        return None
-    for child in children:
-        candidate = child / "db_storage"
-        if candidate.is_dir():
-            return candidate
-    return None
+        return found
+    accounts = [child / "db_storage" for child in children if (child / "db_storage").is_dir()]
+    accounts.sort(key=_last_write, reverse=True)
+    return found + accounts
 
 
-def _probe_storage(roots: list[Path]) -> tuple[Optional[Path], list[str]]:
+def _storage_in(base: Path) -> Optional[Path]:
+    """在 base 里找 db_storage（见 ``_storages_in``），取最近写的那个账号；找不到返回 None。"""
+    found = _storages_in(base)
+    return found[0] if found else None
+
+
+def _probe_storages(roots: list[Path]) -> tuple[list[Path], list[str]]:
+    """按候选根目录找出所有能用的 db_storage，最近写的排第一；第一个就是默认要用的那个。"""
     tried: list[str] = []
+    found: list[Path] = []
     for root in roots:
         for base in (root, root / "xwechat_files", root / "WeChat Files"):
             text = str(base)
             if text in tried:
                 continue
             tried.append(text)
-            found = _storage_in(base)
-            if found is not None:
+            for storage in _storages_in(base):
+                if storage not in found:
+                    found.append(storage)
+            if found:
                 return found, tried
-    return None, tried
+    return found, tried
+
+
+def _probe_storage(roots: list[Path]) -> tuple[Optional[Path], list[str]]:
+    found, tried = _probe_storages(roots)
+    return (found[0] if found else None), tried
+
+
+def _prefer_storage(storage: Path) -> None:
+    """密钥在别的账号目录上验证通过：这次运行内就认它，定位缓存当场作废。"""
+    global _PREFERRED_STORAGE
+    if _PREFERRED_STORAGE == storage:
+        return
+    _PREFERRED_STORAGE = storage
+    ttl_cache.clear(_LOCATE_CACHE_KEY)
 
 
 _PROBED_LOG_KEY: tuple[str, ...] = ()
@@ -569,11 +782,22 @@ def _locate_storage_uncached(storage_dir: Any = None) -> Optional[Path]:
         # 而消息库在 <账号>\db_storage 下：显式路径也解析一次，解析不到才退回原目录（兼容旧布局）。
         found, _tried = _probe_storage([candidate])
         return found if found is not None else candidate
+    if _PREFERRED_STORAGE is not None and _PREFERRED_STORAGE.is_dir():
+        return _PREFERRED_STORAGE
     found, tried = _probe_storage(_storage_root_candidates())
     if found is not None:
         return found
     _log_probe_once(tuple(tried))
     return None
+
+
+def account_storages() -> list[Path]:
+    """本机各账号的 db_storage（最近写的在前）；一个都定位不到返回空列表。"""
+    try:
+        found, _tried = _probe_storages(_storage_root_candidates())
+    except Exception:  # noqa: BLE001 - 只是给取密钥多试几个目录，坏不了主流程
+        return []
+    return found
 
 
 def clear_storage_cache() -> None:
@@ -866,13 +1090,12 @@ def _cache_key(storage: Path, key: bytes, target_db: Any = None) -> None:
         _KEY_CACHE[_key_cache_id(storage, target_db)] = key
 
 
-def _key_still_valid(storage: Path, key: bytes, target_db: Any = None) -> bool:
+def _target_page(storage: Path, target_db: Any = None) -> Optional[bytes]:
+    """目标库的第一页（开头是盐，结尾是 HMAC）；库不存在或读不到返回 None。"""
     db_path = _target_db(storage, target_db)
-    if db_path is None:
-        return False
-    if not db_path.exists():
+    if db_path is None or not db_path.exists():
         # 目标库都不存在：不是「密钥解不开」，别把手填 key 说成错的（issue 自查发现）。
-        return False
+        return None
     try:
         if reader_platform() == "macos":
             with db_path.open("rb") as handle:
@@ -880,70 +1103,342 @@ def _key_still_valid(storage: Path, key: bytes, target_db: Any = None) -> bool:
         else:
             page = _read_shared(db_path)[:PAGE_SIZE]
     except OSError:
-        return False
-    return _page_key_valid(page, key)
+        return None
+    return page if len(page) == PAGE_SIZE else None
+
+
+def _key_still_valid(storage: Path, key: bytes, target_db: Any = None) -> bool:
+    """这把密钥是不是目标库的 raw key（不经派生直接能解开）。"""
+    page = _target_page(storage, target_db)
+    return page is not None and _page_key_valid(page, key)
 
 
 def _match_configured_key(storage: Path, candidate: bytes, target_db: Any) -> Optional[bytes]:
+    """这把账号密钥能不能打开目标库；能就返回「对目标库有效的那一把」，否则 None。
+
+    微信 4.x 在 Windows 上直接拿 raw key 当库密钥；macOS 的 WCDB 用账号级密钥，
+    每个库文件各带一份盐再派生。所以按 raw → PBKDF2-SHA512 → PBKDF2-SHA1 各试一次：
+    raw 命中就原样返回（它对同账号的其它库也有效），否则返回只对这一个文件有效的派生密钥。
+    """
+    candidate = bytes(candidate)
     if _key_still_valid(storage, candidate, target_db):
         return candidate
-    # macOS WCDB can use an account-level key with a different salt per file.
-    db_path = _target_db(storage, target_db)
-    if reader_platform() != "macos" or db_path is None:
+    page = _target_page(storage, target_db)
+    if page is None or len(candidate) != 32:
+        return None
+    for derived in _derive_keys(candidate, page[:16])[1:]:
+        if _page_key_valid(page, derived):
+            return derived
+    return None
+
+
+# --------------------------------------------------------------------------
+# 密钥保存：连接时取到的账号密钥存进 data 目录，重启后不用再授权
+# --------------------------------------------------------------------------
+KEY_STORE_NAME = "wechat_key.json"
+_KEY_STORE_DIR: Optional[Path] = None
+
+
+def set_key_store(data_dir: Any) -> None:
+    """自动取到的微信密钥存到这个目录（服务启动时按 ``settings.data_dir`` 调一次）。"""
+    global _KEY_STORE_DIR
+    _KEY_STORE_DIR = Path(data_dir) if data_dir else None
+
+
+def _key_store_path() -> Optional[Path]:
+    return _KEY_STORE_DIR / KEY_STORE_NAME if _KEY_STORE_DIR is not None else None
+
+
+def saved_key() -> Optional[bytes]:
+    """上次连接时保存的账号密钥；没设过目录、没存过或文件读不懂都返回 None。"""
+    path = _key_store_path()
+    if path is None:
         return None
     try:
-        with db_path.open("rb") as handle:
-            page = handle.read(PAGE_SIZE)
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return parse_manual_key(data.get("key")) if isinstance(data, dict) else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def clear_saved_key() -> None:
+    path = _key_store_path()
+    if path is not None:
+        with contextlib.suppress(OSError):
+            path.unlink(missing_ok=True)
+
+
+def _save_found_key(key: bytes, storage: Path) -> None:
+    """取到的密钥写进 data 目录：先写临时文件再原子替换，权限只留本机当前用户。"""
+    path = _key_store_path()
+    if path is None or len(key) != 32:
+        return
+    payload = json.dumps({
+        "key": bytes(key).hex(),
+        "storage": str(storage),
+        "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+    })
+    try:
+        _KEY_STORE_DIR.mkdir(parents=True, exist_ok=True)
+        descriptor, temporary = tempfile.mkstemp(prefix="wechat_key-", dir=str(_KEY_STORE_DIR))
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                handle.write(payload)
+            os.replace(temporary, path)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(temporary)
+            raise
     except OSError:
-        return None
-    if len(page) != PAGE_SIZE:
-        return None
-    derived = hashlib.pbkdf2_hmac("sha512", candidate, page[:16], 256_000, 32)
-    return derived if _page_key_valid(page, derived) else None
+        # 存不下不算失败：这次照样能用，只是下次连接要重新授权一次。
+        LOGGER.warning("微信密钥没能保存，下次连接还要重新授权", exc_info=True)
 
 
-def resolve_key(
-    storage: Path, key: Any = None, logger: Any = None, target_db: Any = None,
-    progress: Optional[Callable[[str], None]] = None,
+# --------------------------------------------------------------------------
+# 自动取密钥：扫运行中的微信进程内存（算法同 notice-hub 上游，macOS 走 mach 接口）
+# --------------------------------------------------------------------------
+NEEDS_ADMIN_MESSAGE_WINDOWS = "读取微信进程内存被拒绝：请以管理员身份重新运行 SuperDot，再点「检测本机微信」"
+PROTECTED_MESSAGE = (
+    "这台 Mac 开着系统完整性保护（SIP），微信进程不允许被读取，管理员权限也不行，"
+    "所以没法自动取到密钥。展开「本机连接设置」手填密钥，或在 Windows 电脑上连接（那边点一下就能读取）。"
+)
+# 罕见的系统版本上开着 SIP 管理员也能读：想试一次授权就设这个环境变量（默认不弹，免得白输密码）。
+TRY_ADMIN_ENV = "NOTICEHUB_WECHAT_TRY_ADMIN"
+
+
+def _find_key(
+    storage: Path, logger: Any = None, target_db: Any = None,
+    progress: Optional[Callable[[str], None]] = None, elevate: bool = True,
 ) -> Optional[bytes]:
-    """Use the supplied or configured key for the local database."""
+    """从运行中的微信进程里读出账号密钥：Windows 扫 Weixin.exe，macOS 扫微信主进程。
+
+    返回账号级密钥，也就是能通过 ``_match_configured_key`` 的那一把；各个库文件再按它派生。
+    默认账号目录对不上时，会拿本机其它账号目录的库再验一遍——验得过的才是当前登录的账号。
+    ``elevate=False``（后台读取器用）时 macOS 不弹管理员授权框，权限不够直接报 ``needs_admin``。
+    """
+    log = _logger(logger)
+    platform = reader_platform()
+    if platform not in READER_PLATFORMS:
+        log.warning("微信本地库读取仅支持 Windows 和 macOS")
+        return None
+    target = _target_db(storage, target_db)
+    page = _target_page(storage, target_db)
+    if target is None:
+        log.error("未找到 message/message_*.db（storage=%s）", storage)
+        return None
+    if page is None:
+        log.error("读不到 %s 的第一页", target)
+        return None
+    validator = lambda candidate: _match_configured_key(storage, candidate, target) is not None  # noqa: E731 - 只需一个闭包
+    started = time.monotonic()
+    candidates: set[bytes] = set()
+
+    def accept(key: bytes) -> bytes:
+        log.info("扫描过程中已命中 %s 的密钥，提前结束（用时 %.1f 秒）", target.name, time.monotonic() - started)
+        _record_key_failure("", "")
+        return bytes(key)
+
+    if platform == "windows":
+        try:
+            pids = find_pids()
+        except Exception as exc:
+            message = str(exc) or "没找到运行中的微信：微信 4.x 可能没启动或没登录"
+            _record_key_failure(message, "not_logged_in")
+            raise WechatScanError(message, "not_logged_in") from exc
+        unreadable: list[int] = []
+        log.info("开始扫描 Weixin.exe 内存寻找 %s 的密钥（PID=%s）", target.name, pids)
+        for pid in pids:
+            try:
+                candidates |= scan_process(pid, log, validator=validator, on_denied=unreadable.append)
+            except _KeyFound as hit:
+                return accept(hit.key)
+        if pids and len(unreadable) == len(pids):
+            # 一个进程都打不开：这是权限问题，不是「内存里没有」，别让用户白等。
+            _record_key_failure(NEEDS_ADMIN_MESSAGE_WINDOWS, "needs_admin")
+            raise WechatScanError(NEEDS_ADMIN_MESSAGE_WINDOWS, "needs_admin")
+    else:
+        pids = macos_memory.find_wechat_pids()
+        if not pids:
+            log.warning("未找到微信进程")
+            message = "没找到运行中的微信：微信 4.x 可能没启动或没登录"
+            _record_key_failure(message, "not_logged_in")
+            raise WechatScanError(message, "not_logged_in")
+        log.info("开始扫描微信进程内存寻找 %s 的密钥（PID=%s）", target.name, pids)
+        denied = ""
+        for index, pid in enumerate(pids, 1):
+            try:
+                if progress is None:
+                    candidates |= macos_memory.scan_process(pid, log, validator=validator)
+                else:
+                    def report_progress(byte_count: int, process_index: int = index) -> None:
+                        progress(f"扫描微信进程内存 {process_index}/{len(pids)}，已读 {byte_count // (1024 * 1024)} MB")
+                    candidates |= macos_memory.scan_process(pid, log, report_progress, validator=validator)
+            except (macos_memory.KeyFound, _KeyFound) as hit:
+                return accept(hit.key)
+            except macos_memory.MemoryAccessDenied as exc:
+                # task_for_pid 被系统拒了。先记下来，全部 PID 都拒了再走管理员授权。
+                denied = str(exc) or macos_memory.ELEVATION_MESSAGE
+                log.warning("扫描 PID %s 内存需要管理员授权：%s", pid, exc)
+            except Exception as exc:  # noqa: BLE001 - 单个 PID 失败不影响其它
+                log.warning("扫描 PID %s 内存失败：%s", pid, exc)
+        if denied and not candidates:
+            if not elevate:
+                message = "%s。点「检测本机微信」并输入管理员密码后才能读取" % macos_memory.ELEVATION_MESSAGE
+                _record_key_failure(message, "needs_admin")
+                raise WechatScanError(message, "needs_admin")
+            if macos_memory.system_protection_enabled() and not os.environ.get(TRY_ADMIN_ENV):
+                # 开着 SIP 的 Mac 上管理员也读不了微信进程（实机验证过）：别让人白输一次密码。
+                _record_key_failure(PROTECTED_MESSAGE, "protected_process")
+                raise WechatScanError(PROTECTED_MESSAGE, "protected_process")
+            try:
+                candidates |= macos_memory.scan_process_elevated(pids, log, progress, validator=validator)
+            except (macos_memory.KeyFound, _KeyFound) as hit:
+                return accept(hit.key)
+            except macos_memory.MemoryStillDenied as exc:
+                _record_key_failure(str(exc), "protected_process")
+                raise WechatScanError(str(exc), "protected_process") from exc
+            except macos_memory.MemoryAccessDenied as exc:
+                # 这里不能再加前缀：exc 已经把「要一次管理员授权」和具体原因写全了。
+                message = str(exc) or macos_memory.ELEVATION_MESSAGE
+                if "管理员授权" not in message:
+                    message = "%s：%s" % (macos_memory.ELEVATION_MESSAGE, message)
+                _record_key_failure(message, "needs_admin")
+                raise WechatScanError(message, "needs_admin") from exc
+            except Exception as exc:  # noqa: BLE001 - 管理员子进程出错也要带着原因回去
+                message = "%s：管理员扫描没有完成（%s）" % (macos_memory.ELEVATION_MESSAGE, exc)
+                _record_key_failure(message, "needs_admin")
+                raise WechatScanError(message, "needs_admin") from exc
+    log.info("内存扫描完成：%d 个候选，耗时 %.1f 秒", len(candidates), time.monotonic() - started)
+    owners = [storage] + [other for other in account_storages() if other != storage]
+    for candidate in sorted(candidates):
+        for owner in owners:
+            owner_target = target if owner == storage else _first_message_db(owner)
+            if owner_target is not None and _match_configured_key(owner, candidate, owner_target) is not None:
+                if owner != storage:
+                    # 默认按「最近写库」选的账号不对：密钥在哪个账号目录上验得过，哪个才是当前登录的。
+                    log.info("密钥属于另一个微信账号目录，改用：%s", owner)
+                    _prefer_storage(owner)
+                log.info("已找到可解开 %s 的密钥", owner_target.name)
+                _record_key_failure("", "")
+                return candidate
+    log.warning("内存扫描未找到可解开 %s 的密钥", target.name)
+    if not candidates:
+        message = (
+            "扫完微信进程内存没有找到任何候选密钥：微信可能刚启动、还没写库。"
+            "别关微信，等 3–6 分钟再点「检测本机微信」"
+        )
+        _record_key_failure(message, "no_candidates")
+        raise WechatScanError(message, "no_candidates")
+    message = (
+        "扫到 %d 个候选密钥，但都解不开 %s：当前微信版本可能改了密钥存放方式，"
+        "或密钥属于别的账号" % (len(candidates), target.name)
+    )
+    _record_key_failure(message, "candidates_unmatched")
+    raise WechatScanError(message, "candidates_unmatched")
+
+
+def _require_readable_target(storage: Path, target_db: Any, *, manual: bool) -> Path:
+    """目标库要在、要能读；否则按「目录没找到 / 库被占用」报出去，别算到密钥头上。"""
+    db_path = _target_db(storage, target_db)
+    if db_path is None or not db_path.exists():
+        message = (
+            "还没找到微信数据目录或目标数据库：先确认微信已登录、数据目录能探测到"
+            "（可用 NOTICEHUB_WECHAT_DIR 手动指定）"
+        )
+        message += "，目录就位后手填密钥才会生效" if manual else "；也可以在设置里填写授权密钥"
+        _record_key_failure(message, "no_database")
+        raise WechatScanError(message, "no_database")
+    if _storage_busy_reason(db_path):
+        # 库被微信自己占着时读不到首页，看起来像「密钥不对」，其实用户什么都不用改。
+        _record_key_failure(STORAGE_BUSY_MESSAGE, "storage_busy")
+        raise WechatScanError(STORAGE_BUSY_MESSAGE, "storage_busy")
+    return db_path
+
+
+def _resolve_keys(
+    storage: Path, key: Any, logger: Any, target_db: Any,
+    progress: Optional[Callable[[str], None]], elevate: bool,
+) -> tuple[Optional[bytes], Optional[bytes]]:
+    """(账号级密钥, 能直接解开目标库的密钥)；解不开时两个都是 None。
+
+    顺序：显式 ``key`` → 手填密钥（.env）→ 上次连接保存的 → 扫运行中的微信进程内存。
+    显式 key 和手填密钥解不开时直接报错、不悄悄换一把：用户要立刻知道自己填错了。
+    上次自动保存的那把解不开（重新登录过）就重新扫，扫到后覆盖保存。
+    """
     log = _logger(logger)
     if key:
-        matched = _match_configured_key(storage, bytes(key), target_db)
-        if matched is not None:
+        candidate = bytes(key)
+        usable = _match_configured_key(storage, candidate, target_db)
+        if usable is not None:
             _record_key_failure("", "")
-            return matched
+            return candidate, usable
         db_path = _target_db(storage, target_db)
         if db_path is not None and _storage_busy_reason(db_path):
             _record_key_failure(STORAGE_BUSY_MESSAGE, "storage_busy")
         else:
             _record_key_failure("当前授权密钥无法读取微信数据库。", "bad_manual_key")
-        return None
+        return None, None
     manual = manual_key()
     if manual is not None:
-        matched = _match_configured_key(storage, manual, target_db)
-        if matched is not None:
+        usable = _match_configured_key(storage, manual, target_db)
+        if usable is not None:
             _record_key_failure("", "")
-            _cache_key(storage, matched, target_db)
+            _cache_key(storage, manual, target_db)
             log.info("使用已配置的微信解密密钥")
-            return matched
-        db_path = _target_db(storage, target_db)
-        if db_path is None or not db_path.exists():
-            # 数据目录/目标库还没找到：这不是密钥的错，报目录问题，别误导用户换密钥。
-            message = (
-                "还没找到微信数据目录或目标数据库：先确认微信已登录、数据目录能探测到"
-                "（可用 NOTICEHUB_WECHAT_DIR 手动指定），目录就位后手填密钥才会生效"
-            )
-            _record_key_failure(message, "no_database")
-            raise WechatScanError(message, "no_database")
-        if _storage_busy_reason(db_path):
-            # 库被微信自己占着时读不到首页，看起来像「密钥不对」，其实用户什么都不用改。
-            _record_key_failure(STORAGE_BUSY_MESSAGE, "storage_busy")
-            raise WechatScanError(STORAGE_BUSY_MESSAGE, "storage_busy")
+            return manual, usable
+        _require_readable_target(storage, target_db, manual=True)
         message = "NOTICEHUB_WECHAT_KEY 填的密钥解不开当前微信数据库：确认它是这台机器上当前登录账号的 32 字节 raw key"
         _record_key_failure(message, "bad_manual_key")
         raise ValueError(message)
-    raise WechatScanError("请在设置里填写已授权的微信密钥。", "missing_key")
+    stored = saved_key()
+    if stored is not None:
+        usable = _match_configured_key(storage, stored, target_db)
+        if usable is not None:
+            _record_key_failure("", "")
+            log.info("使用上次连接时保存的微信密钥")
+            return stored, usable
+        log.warning("上次保存的微信密钥已解不开当前数据库（可能重新登录过），重新获取")
+    target = _require_readable_target(storage, target_db, manual=False)
+    cache_id = _key_cache_id(storage, target_db)
+    with _KEY_CACHE_LOCK:
+        cached = _KEY_CACHE.get(cache_id)
+    if cached is not None:
+        usable = _match_configured_key(storage, cached, target_db)
+        if usable is not None:
+            return cached, usable
+    found = _find_key(storage, log, target, progress, elevate=elevate)
+    if found is None:
+        failure = last_key_failure()
+        message = "%s；也可以在设置里填写授权密钥" % (
+            failure.get("message") or "没能自动读到微信密钥"
+        ).rstrip("。")
+        category = failure.get("category") or "missing_key"
+        _record_key_failure(message, category)
+        raise WechatScanError(message, category)
+    usable = _match_configured_key(storage, found, target_db)
+    _cache_key(storage, found, target_db)
+    _save_found_key(found, storage)
+    return found, usable
+
+
+def resolve_account_key(
+    storage: Path, key: Any = None, logger: Any = None, target_db: Any = None,
+    progress: Optional[Callable[[str], None]] = None, elevate: bool = True,
+) -> Optional[bytes]:
+    """返回账号级密钥：同一个账号的各个库文件都能按它派生出自己的密钥。
+
+    读取器要把它留住逐个分片用；只解某一个文件时用 ``resolve_key``。
+    ``elevate=False`` 表示不允许弹管理员授权框（后台线程用）。
+    """
+    return _resolve_keys(storage, key, logger, target_db, progress, elevate)[0]
+
+
+def resolve_key(
+    storage: Path, key: Any = None, logger: Any = None, target_db: Any = None,
+    progress: Optional[Callable[[str], None]] = None, elevate: bool = True,
+) -> Optional[bytes]:
+    """返回能直接解开 ``target_db``（缺省指第一个消息库）的密钥；解不开返回 None。"""
+    return _resolve_keys(storage, key, logger, target_db, progress, elevate)[1]
 
 
 def verify_message_store(storage: Path, key: bytes) -> None:
@@ -1220,38 +1715,80 @@ def _logger(logger: Any) -> Any:
     return logger if logger is not None else LOGGER
 
 
+def _needs_admin_hint() -> str:
+    if reader_platform() == "macos":
+        return ("读取微信进程内存要一次管理员授权：点「检测本机微信」，在系统弹窗里输入本机管理员密码；"
+                "不想授权就在本机连接设置里手填 32 字节 raw key。")
+    return "读取微信进程内存被拒绝：以管理员身份重新运行 SuperDot，再点「检测本机微信」。"
+
+
 SCAN_ERROR_HINTS = {
-    "missing_key": "请在本机连接设置中填写数据库解密密钥。",
-    "bad_manual_key": "当前密钥无法解密数据库，请检查后重新检测。",
+    "missing_key": "没能自动读到微信密钥：点「检测本机微信」再试一次；仍不行再展开「本机连接设置」手填 32 字节 raw key。",
+    "bad_manual_key": "填的密钥解不开当前数据库：清空它改用自动读取，或换成当前登录账号的 32 字节 raw key。",
     "storage_busy": STORAGE_BUSY_MESSAGE,
     "no_database": "请确认微信已登录，或在本机连接设置中指定微信数据目录。",
     "not_logged_in": "没找到运行中的微信：请先登录微信桌面版，再点「检测本机微信」。",
-    "no_candidates": "扫完微信进程内存没找到候选密钥：微信可能刚启动、还没写库。别关微信，等 3–6 分钟再点「立即扫描一次」。",
+    "no_candidates": "扫完微信进程内存没找到候选密钥：微信可能刚启动、还没写库。别关微信，等 3–6 分钟再点「检测本机微信」。",
     "candidates_unmatched": "扫到了候选密钥但都解不开当前数据库：当前微信版本可能未适配，或密钥属于别的账号。",
-    "needs_admin": "读取微信进程内存要一次管理员授权：点「立即扫描一次」，在系统弹窗里输入本机管理员密码；"
-                   "不想授权就在本机连接设置里手填 32 字节 raw key。",
+    "needs_admin": _needs_admin_hint(),
+    "protected_process": "开着系统完整性保护的 Mac 读不了微信进程内存，自动取密钥走不通："
+                         "手填 32 字节 raw key，或改用 Windows 电脑连接。",
     "version_unsupported": "当前微信数据库格式暂不支持：请升级微信到 4.x 后再试。",
     "other": "请重新读取会话；仍失败时在服务自检里查看日志原文。",
 }
 
 
 def clear_elevation_cooldown() -> None:
-    pass
+    """用户主动重试时清掉「上次取消授权」的冷却；非 macOS 上是空操作。"""
+    with contextlib.suppress(Exception):
+        macos_memory.clear_elevation_cooldown()
+
+
+_ELEVATION_COMMAND_CACHE_KEY = "wechat_receiver.elevation_command"
+_ELEVATION_COMMAND_TTL_SECONDS = 30.0
+
+
+def _elevation_command_uncached(pid: Any = None) -> str:
+    if reader_platform() != "macos":
+        return ""
+    try:
+        pids = [int(pid)] if pid else macos_memory.find_wechat_pids()
+    except Exception:  # noqa: BLE001 - 只是给提示文案找 PID，找不到就留占位符
+        pids = []
+    try:
+        return macos_memory.sudo_command(pids)
+    except Exception:  # noqa: BLE001
+        LOGGER.warning("生成微信管理员扫描命令失败", exc_info=True)
+        return ""
 
 
 def elevation_command(pid: Any = None) -> str:
-    return ""
+    """给用户自己跑的命令：管理员弹窗不灵时，在终端里跑这条一样能扫（仅 macOS）。
+
+    状态接口每次刷新都会要这条命令，而找微信 PID 要起一次 ps：结果缓存 30 秒。
+    """
+    if pid:
+        return _elevation_command_uncached(pid)
+    return ttl_cache.get(
+        _ELEVATION_COMMAND_CACHE_KEY, _ELEVATION_COMMAND_TTL_SECONDS,
+        lambda: _elevation_command_uncached(), cache_empty=False,
+    )
 
 
 def scan_error_hint(category: Any) -> str:
     """几类扫描失败各给一句下一步动作，未知类别返回空串（调用方回退旧文案）。"""
-    return SCAN_ERROR_HINTS.get(str(category or ""), "")
+    name = str(category or "")
+    if name == "needs_admin":
+        return _needs_admin_hint()
+    return SCAN_ERROR_HINTS.get(name, "")
 
 
 def classify_scan_error(exc: BaseException) -> str:
     """把扫描异常归到某一类。只看异常类型与已有报错文案，不重跑扫描。"""
     if isinstance(exc, WechatScanError):
         return exc.category
+    if isinstance(exc, macos_memory.MemoryAccessDenied):
+        return "needs_admin"
     if isinstance(exc, sqlite3.Error):
         return "version_unsupported"
     if _is_sharing_error(exc):
@@ -1262,8 +1799,12 @@ def classify_scan_error(exc: BaseException) -> str:
         return "storage_busy"
     if "NOTICEHUB_WECHAT_KEY" in text or "QQ_DIGEST_WECHAT_KEY" in text:
         return "bad_manual_key"
+    if "系统完整性保护" in text or "系统仍然拒绝" in text:
+        return "protected_process"
     if "微信 3.x" in text or "只支持微信 4.0" in text or "数据库分片" in text:
         return "version_unsupported"
+    if "管理员授权" in text or "管理员身份" in text:
+        return "needs_admin"
     if "密钥" in text or "Weixin.exe" in text or "内存扫描" in text:
         return "no_candidates"
     if "未找到微信" in text or "登录" in text:
@@ -1467,10 +2008,11 @@ class WeChatLocalReader:
                 self.logger.info("微信消息分片已重置，回退为时间范围扫描：%s", path.name)
         if self._key is None:
             self._set_scan_stage("正在连接本机微信数据库")
-            checked_key = resolve_key(storage, None, self.logger, progress=self._set_scan_stage)
-            if checked_key is not None:
-                # Preserve the configured account key for databases with different salts.
-                self._key = (manual_key() if reader_platform() == "macos" else None) or checked_key
+            # 后台读取不弹管理员授权框：需要授权时在状态里说清楚，等用户点「检测本机微信」。
+            # 留住的是账号级密钥，各个分片按自己的盐派生。
+            self._key = resolve_account_key(
+                storage, None, self.logger, progress=self._set_scan_stage, elevate=False,
+            )
         if self._key is None:
             raise RuntimeError("无法读取微信数据库，请检查授权配置")
         self._set_scan_stage("读取微信会话名")
@@ -1498,6 +2040,11 @@ class WeChatLocalReader:
         )
         if self._file_signatures(storage) != current_signatures:
             raise RuntimeError("微信数据库扫描期间发生变化，将在下轮重新读取")
+        if changed and len(failed_shards) == len(changed):
+            # 这一轮要读的分片全都解不开，多半是密钥变了（微信重新登录过）：
+            # 丢掉手里的密钥，下一轮重新取，别拿着一把旧密钥永远读下去。
+            self._key = None
+            self.logger.warning("微信分片全部解不开，下一轮重新获取密钥")
         delivered = 0
         newest = self._since
         delivery_failed = False

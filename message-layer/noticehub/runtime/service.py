@@ -42,6 +42,7 @@ from noticehub.platform.timeutil import iso, now_local, parse_iso
 from noticehub.web.webapp import TaskWebServer
 from noticehub.web.weburl import build_web_url
 from noticehub.receivers.wechat_receiver import WeChatLocalReader
+from noticehub.receivers.wechat_receiver import set_key_store as wechat_set_key_store
 
 LOGGER = logging.getLogger(__name__)
 
@@ -108,6 +109,8 @@ class DigestService:
     ) -> None:
         ensure_dirs(settings)
         self.settings = settings
+        # 微信连接时自动取到的密钥存在 data 目录：重启后不用再授权一次。
+        wechat_set_key_store(settings.data_dir)
         self.logger = logger or LOGGER
         self.store = (
             store

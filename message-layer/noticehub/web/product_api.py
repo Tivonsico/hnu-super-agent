@@ -95,9 +95,13 @@ class ProductRequestMixin:
         try:
             payload = self._product_body()
             action = payload.get("action")
-            if action in ("launch", "quit", "native", "preview", "open-settings"):
+            if action in ("launch", "quit", "native", "preview", "open-settings", "appearance"):
                 if not self._desktop_pet_local():
                     self._json(403, {"ok": False, "error": "请在桌宠所在电脑打开 SuperDot。"})
+                    return
+                if action == "appearance":
+                    pet.set_palette(payload.get("palette"))
+                    self._json(200, {"ok": True})
                     return
                 if action == "launch":
                     pet.launch()
