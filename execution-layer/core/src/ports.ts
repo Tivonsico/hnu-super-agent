@@ -1,5 +1,8 @@
 // 执行层依赖的外部能力。MessageStore 由消息层实现，AgentLoop 由 DSH 适配层实现。
+import type { ContextMap, ContextSlot } from "./context.ts"
 import type { EvidenceRef, RawBatch, StoreError } from "./types.ts"
+
+export type { ContextMap, ContextSlot }
 
 export interface MessageStore {
   readPackage(packageId: string): Promise<RawBatch | StoreError<"INVALID_INPUT" | "REF_NOT_FOUND" | "STORE_UNAVAILABLE">>
@@ -16,12 +19,17 @@ export type Tool = {
   execute(args: unknown): Promise<unknown>
 }
 
+export type ContextSlot = "env" | "template" | "skills" | "memory" | "custom"
+
 export type AgentSpec = {
   sessionId: string
   role: "router" | "worker" | "dreamer" | "note"
   cwd: string
   prompt: string
+  context?: ContextMap
   resources?: string
+  guidanceKind?: string
+  guidanceMeta?: string[]
   guidance?: string
   tools: Tool[]
   worker?: AgentSpec

@@ -55,7 +55,8 @@ export function filterCases(cases: BenchCase[], f: FilterOptions = {}): BenchCas
 
 const byName = (tools: Tool[], name: string): Tool => tools.find(t => t.name === name)!
 const currentResources = ({ messages }: GenerateOptions): string =>
-  JSON.stringify(messages.findLast(message => message.role === "user" && message.source.kind === "runtime-context") ?? "")
+  JSON.stringify(messages.filter(message => message.role === "user"
+    && message.source.kind === "hnu-exec" && message.source.form === "context"))
 const REF_KINDS = ["package", "message", "attachment", "artifact", "ticket", "node", "note", "operation", "session"]
 const refsOk = (tk: Ticket): boolean => tk.nodes.every(n => n.refs.every(r => REF_KINDS.includes(r.kind) && typeof r.id === "string"))
 const pkgKeys = (c: BenchCase): string[] => Object.keys(c.input.packages ?? {})

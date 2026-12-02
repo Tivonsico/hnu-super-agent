@@ -93,7 +93,7 @@ test("DSH 新建会话加载整理后的完整记忆，清空后恢复会话也�
   })
   const latest = () => adapter.requests.at(-1)!
   const resources = () => latest().messages.filter(message => message.role === "user"
-    && message.source.kind === "runtime-context").map(messageText).filter(text => text.includes("当前 HNU 资料"))
+    && message.source.kind === "hnu-exec" && message.source.form === "context").map(messageText)
   const initial = new Map<string, GenerateOptions>()
   for (const role of roles) {
     const agent = await loop.create(await spec(role))
@@ -102,13 +102,15 @@ test("DSH 新建会话加载整理后的完整记忆，清空后恢复会话也�
     await agent.dispose()
     initial.set(role, latest())
     const [active] = resources()
+    assert.ok(active.includes(`<hnu-context slot="memory">`))
     assert.ok(active.includes(memory), `${role} 的模型请求未加载用户全文`)
     assert.ok(active.includes(preference), `${role} 的模型请求未加载新整理的偏好`)
     assert.ok(!active.includes(legacy), `${role} 的模型请求读入旧路径的正文`)
     if (role === "worker") {
       assert.ok(active.includes(`exception={"applies_when":"毕业答辩","rule":"global:closing"} -->\n- ${defense}`))
-      assert.ok(active.includes("场景明确匹配时"))
-      assert.ok(active.includes("场景不匹配或无法确认时，采用适用于本单的一般规则"))
+      const sys = messageText(latest().messages[0]!)
+      assert.ok(sys.includes("明确匹配 `applies_when`"))
+      assert.ok(sys.includes("场景不匹配或无法确认时"))
     }
   }
   assert.equal((await files.saveUserMemory(published, "")).code, "OK")
@@ -119,7 +121,7 @@ test("DSH 新建会话加载整理后的完整记忆，清空后恢复会话也�
     assert.equal((await agent.idle()).text, "完成")
     const cleared = latest()
     assertAppendOnly(initial.get(role)!, cleared)
-    assert.match(resources().at(-1)!, /当前没有工单模板、技能索引或用户记忆/)
+    assert.match(resources().at(-1)!, /<hnu-context slot="memory" state="cleared">.*已清空/)
 
     const updated = "新偏好"
     assert.equal((await files.saveUserMemory("", updated)).code, "OK")
@@ -507,12 +509,89 @@ test("DSH 原生上下文剥离、按角色工具筛选与预设注册", async t
     const all = req.messages.map(messageText).join("\n")
     assert.doesNotMatch(all, /DeepSeek Harness|Use the read tool|exit code|Current working directory|subagent-secret/)
   }
-  assert.ok(!dReq.messages.some(m => messageText(m).includes("当前 HNU 资料")), "Dreamer 不注入当前 HNU 资料")
+  assert.ok(!dReq.messages.some(m => messageText(m).includes("<hnu-context")), "Dreamer 不注入上下文槽位")
   const names = (req: GenerateOptions) => (req.tools ?? []).map(tool => tool.name).sort()
   assert.deepEqual(names(rReq), ["attachToTicket", "createTicket", "ignorePackage", "read", "readCandidateTickets", "readPackage", "readRawInBatch", "recordNotification", "skill"].sort())
   assert.ok(names(wReq).includes("bash") && names(wReq).includes("write") && names(wReq).includes("publishConfirmedNote"))
+  const noteSchema = JSON.stringify((wReq.tools ?? []).find(tool => tool.name === "publishConfirmedNote"))
+  assert.doesNotMatch(noteSchema, /当次具体值|筛选过程|旧规则|对照/)
   assert.ok(!names(wReq).includes("present"))
   assert.deepEqual(names(dReq), ["readReviewNote"])
+})
+
+test("按槽位增量追加、空资料零占位、压缩后自愈及 Note 回合最小暴露", async t => {
+  const adapter = new InHistoryAdapter()
+  const { dot, ctx, loop, files } = await openLoop(t, adapter)
+  const emptySpec = await loadRolePrompt(files, "worker")
+  const emptyAgent = await loop.create({ sessionId: "worker-empty", role: "worker", cwd: dot, ...emptySpec, tools: [] })
+  try {
+    await emptyAgent.send("e1", "第一轮无资料", "queue")
+    assert.equal((await emptyAgent.idle()).ok, true)
+    await emptyAgent.send("e2", "第二轮仍无资料", "queue")
+    assert.equal((await emptyAgent.idle()).ok, true)
+  } finally { await emptyAgent.dispose() }
+  assert.equal(adapter.requests.length, 2)
+  assertAppendOnly(adapter.requests[0], adapter.requests[1])
+  for (const req of adapter.requests) {
+    assert.ok(!req.messages.some(m => m.role !== "system" && messageText(m).includes("<hnu-context")), "空资料会话不应注入空占位上下文")
+  }
+
+  const bigMemory = "# 记忆\n\n" + "固定偏好条目。\n".repeat(400)
+  await files.saveUserMemory("", bigMemory)
+  await mkdir(join(dot, "resources", "skills", "doc-style"), { recursive: true })
+  await writeFile(join(dot, "resources", "skills", "doc-style", "SKILL.md"), "---\nname: doc-style\ndescription: 公文格式\n---\n正文。")
+  const sid = "worker-slots"
+  const s1 = await loop.create({ sessionId: sid, role: "worker", cwd: dot, ...await loadRolePrompt(files, "worker"), tools: [] })
+  await s1.send("k1", "首次请求", "queue")
+  assert.equal((await s1.idle()).ok, true)
+  await s1.dispose()
+  const req1 = adapter.requests.at(-1)!
+
+  await mkdir(join(dot, "resources", "skills", "table-check"), { recursive: true })
+  await writeFile(join(dot, "resources", "skills", "table-check", "SKILL.md"), "---\nname: table-check\ndescription: 表格核对\n---\n正文。")
+  const s2 = await loop.resume({ sessionId: sid, role: "worker", cwd: dot, ...await loadRolePrompt(files, "worker"), tools: [] })
+  await s2.send("k2", "仅技能变更", "queue")
+  assert.equal((await s2.idle()).ok, true)
+  const req2 = adapter.requests.at(-1)!
+  assertAppendOnly(req1, req2)
+  const added2 = req2.messages.slice(req1.messages.length).map(messageText).join("\n")
+  assert.ok(added2.includes(`<hnu-context slot="skills">`) && added2.includes("table-check"))
+  assert.ok(!added2.includes("固定偏好条目"), "未变更的 15KB memory 槽位不应被重发")
+
+  // 模拟压缩清除了存活表面上的旧上下文消息后，下一轮自动补回仍有效槽位
+  const liveAgent = ctx.agents.get(sid)!
+  const contextSeqs = liveAgent.session.surface.nodes.filter(seq => {
+    const ev = liveAgent.session.eventAt(seq)
+    return ev?.type === "user/message" && ev.data.source.kind === "hnu-exec" && ev.data.source.form === "context"
+  })
+  assert.ok(contextSeqs.length >= 2)
+  for (const seq of contextSeqs) {
+    liveAgent.session.append("user/message", createUserMessage({ content: [], source: { kind: "hnu-exec", form: "instructions" } }),
+      { surfaceOp: { op: "replace", startSeq: seq, endSeq: seq }, sourceEventSeqs: [seq] })
+  }
+  await s2.send("k3", "压缩后继续", "queue")
+  assert.equal((await s2.idle()).ok, true)
+  await s2.dispose()
+  const req3 = adapter.requests.at(-1)!
+  const added3 = req3.messages.slice(req2.messages.length).map(messageText).join("\n")
+  assert.ok(added3.includes(`<hnu-context slot="memory">`) && added3.includes("固定偏好条目"))
+  assert.ok(added3.includes(`<hnu-context slot="skills">`) && added3.includes("table-check"))
+
+  // nativeWorkerSpec 两次恢复同一工单时，env 槽位不含随机 note_id，不会重复注入上下文
+  const ticketId = "NativeEnv"
+  const now = "2026-12-02T10:00:00+08:00"
+  await files.create({ ticket_id: ticketId, title: "原生会话", description: { text: "测试" }, created_at: now },
+    { node_id: ticketId + "/1", kind: "requirement", text: "测试", refs: [], created_at: now })
+  await files.append(ticketId, { node_id: ticketId + "/session", kind: "session", text: "准备", created_at: now,
+    refs: [{ kind: "session", role: "worker", id: "worker-" + ticketId }] })
+  const orch = new Orchestrator({
+    files, loop, superdot: dot,
+    store: new MessageTools({ readPackage: async () => ({ code: "OK", records: [], missing_refs: [] }), readRawInBatch: async () => ({ code: "OK", records: [], missing_refs: [] }), download: async () => ({ code: "REF_NOT_FOUND" }) }),
+  })
+  const nSpec1 = await orch.nativeWorkerSpec("worker-" + ticketId)
+  const nSpec2 = await orch.nativeWorkerSpec("worker-" + ticketId)
+  assert.ok(nSpec1?.context?.env && nSpec1.context.env === nSpec2?.context?.env)
+  assert.ok(!nSpec1.context.env.includes("note_id"))
 })
 
 test("Skill 渐进式披露按需写入 append-only 轨迹且前缀字节稳定", async t => {

@@ -21,10 +21,10 @@ export type NoteSteer = Omit<Confirmation, "ticket_id"> & {
 
 export const CONFIRMED_NOTE_TOOL = {
   name: "publishConfirmedNote",
-  description: "只在宿主下发成果确认后的 Note 任务时调用。提交 Dreamer 在今后独立任务中可以使用的信息。",
+  description: "仅在宿主下发成果确认后的 Note 筛选回合调用，提交筛选后的长期笔记。",
   parameters: {
     type: "object", additionalProperties: false, required: ["content"],
-    properties: { content: { type: "string", description: "可直接供下个工单使用的正文。只交长期事实、现行规则和适用条件。提交前删掉旧规则、对照和举例、当次具体值以及筛选过程。没有可复用的信息时提交空字符串。" } },
+    properties: { content: { type: "string", description: "按本轮 Note 说明筛选后的正文；无内容可留时传空字符串。" } },
   },
 }
 
