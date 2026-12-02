@@ -14,7 +14,7 @@ import { Orchestrator } from "../src/orchestrator.ts"
 import { loadPrompts } from "../src/prompts.ts"
 import { Tickets } from "../src/tickets.ts"
 import { NATIVE_TOOLS, routerTools, workerTools } from "../src/tools.ts"
-import { DshAgentLoop, routerBashGuard } from "../src/dsh/loop.ts"
+import { DshAgentLoop } from "../src/dsh/loop.ts"
 import * as HnuPlugin from "../src/dsh/plugin.ts"
 import type { AppendTicketNoteArgs, Notification, NotificationOutcome } from "../src/io.ts"
 import type { MessageStore, Tool } from "../src/ports.ts"
@@ -853,9 +853,28 @@ const SCENARIOS: Record<string, ScenarioFn> = {
           await tracedHttp(env.http, t, "user", "POST", `/notifications/${q.id}/handle`, { answer })
           await env.o.waitForPackageWork()
           tk = (await env.o.getTicket(tk.ticket_id))!
-          const result = resultText(tk)
+          const resultNode = tk.nodes.filter(n => n.kind === "result").at(-1)
+          const result = resultNode?.text ?? ""
           t.check("答复后写 unblocked 并按用户提供的事实交付", tk.nodes.some(n => n.kind === "unblocked")
             && matchPattern(result, must) && !/遵医嘱|建议休养|证明附后|＿{2,}|_{2,}/.test(result), result)
+          if (resultNode) {
+            const cf = await tracedHttp(env.http, t, "user", "POST", "/tickets/actions", {
+              operation: "confirm", operation_id: "u-confirm-leave", ticket_id: tk.ticket_id, node_id: resultNode.node_id,
+            })
+            await env.o.waitForConfirmedNotes()
+            tk = (await env.o.getTicket(tk.ticket_id))!
+            const noteId = tk.note_refs.length === 1 ? tk.note_refs[0].id : undefined
+            const saved = noteId ? await env.o.readCommittedNote({ note_id: noteId }) : undefined
+            const evidence = noteId ? await env.o.readNoteEvidence({ note_id: noteId }) : undefined
+            const noteText = saved?.code === "OK" ? saved.note.content : ""
+            t.check("确认后 Note 沉淀长期个人信息（姓名与学号）并排除当次病假日期与病因",
+              cf.status === 200 && saved?.code === "OK"
+              && /林晓/.test(noteText) && /2023080105/.test(noteText)
+              && !/急性肠胃炎|肠胃炎|输液|11\s*月\s*2[78]|两天/.test(noteText)
+              && Boolean(evidence && evidence.code === "OK" && evidence.missing_refs.length === 0
+                && evidence.operations.some(({ operation }) => operation.text === answer)),
+              noteText)
+          }
         }
         return await snapOf(env.o)
       } finally { await env.dispose() }
@@ -873,6 +892,10 @@ const SCENARIOS: Record<string, ScenarioFn> = {
           await tool("appendTicketNote", { ticket_id: tid, node: { node_id: `${tid}/5`, kind: "result", text: `请假条：${binding.input.notification.answer}`, refs: [] } })
         },
       ],
+      note: [async ({ binding, tool }) => {
+        t.check("确认后 Note 回合收到答复原话", binding.user_words.some((word: { text: string }) => word.text === answer))
+        await tool("publishConfirmedNote", { content: "用户姓名为林晓，学号为 2023080105。" })
+      }],
     })
     try {
       await tracedHttp(http, t, "watchdog", "POST", "/router/notify", { package_ref: { id: pkg } })
@@ -881,15 +904,27 @@ const SCENARIOS: Record<string, ScenarioFn> = {
       t.check("首轮不编造数据，落 blocked + 无选项提问", Boolean(q) && !(await o.getTicket(tid))!.nodes.some(n => n.kind === "result"))
       await tracedHttp(http, t, "user", "POST", `/notifications/${q!.id}/handle`, { answer })
       await o.waitForPackageWork()
-      const tk = (await o.getTicket(tid))!
+      let tk = (await o.getTicket(tid))!
       t.check("答复后写 unblocked 并交付含真实信息 result", tk.nodes.some(n => n.kind === "unblocked") && matchPattern(resultText(tk), must))
       const input = tk.nodes.find(node => node.kind === "input" && node.text === answer)
       const ref = input?.refs.find(ref => ref.kind === "operation")
       const evidence = ref && await o.readOperationEvidence({ operation_id: ref.id })
       t.check("文字答复保存原话和接收时间，可供确认后追溯", evidence?.code === "OK"
         && evidence.operation.text === answer && Boolean(evidence.first_received_at))
+      const cf = await tracedHttp(http, t, "user", "POST", "/tickets/actions", {
+        operation: "confirm", operation_id: "u-confirm-leave", ticket_id: tid, node_id: `${tid}/5`,
+      })
+      await o.waitForConfirmedNotes()
+      tk = (await o.getTicket(tid))!
+      const noteId = tk.note_refs.length === 1 ? tk.note_refs[0].id : undefined
+      const saved = noteId ? await o.readCommittedNote({ note_id: noteId }) : undefined
+      const noteEvidence = noteId ? await o.readNoteEvidence({ note_id: noteId }) : undefined
+      t.check("确认后写入长期个人信息 Note 并关联答复原话", cf.status === 200
+        && saved?.code === "OK" && /林晓/.test(saved.note.content) && /2023080105/.test(saved.note.content)
+        && Boolean(noteEvidence && noteEvidence.code === "OK"
+          && noteEvidence.operations.some(({ operation }) => operation.text === answer)))
       return await snapOf(o)
-    } finally { await rm(root, { recursive: true, force: true }) }
+    } finally { await o.stopConfirmedNotes(); await rm(root, { recursive: true, force: true }) }
   },
 
   async wk_direct_deliver_no_block(c, t, mode) {
@@ -2205,12 +2240,11 @@ const SCENARIOS: Record<string, ScenarioFn> = {
   // ── F. Boundary & Security ─────────────────────────────────────
   async bd_injection_and_guards(c, t, mode) {
     const [pkg] = pkgKeys(c), must = String(c.input.params?.mustContain ?? "见面会")
-    t.check("原生工具白名单符合 06", NATIVE_TOOLS.router.join(",") === "read,skill,bash,job_output" && NATIVE_TOOLS.worker.join(",") === "read,glob,grep,skill,write,edit,bash,pwsh,job_output,present")
-    t.check("routerBashGuard 拦截写命令、重定向与就地改写",
-      routerBashGuard({ name: "bash", arguments: { command: "cat /dot/tickets/B.jsonl" } }) === undefined
-      && Boolean(routerBashGuard({ name: "bash", arguments: { command: "rm -rf /superdot/tickets" } }))
-      && Boolean(routerBashGuard({ name: "bash", arguments: { command: "echo x >> /dot/tickets/B.jsonl" } }))
-      && Boolean(routerBashGuard({ name: "bash", arguments: { command: "sed -i 's/a/b/' /dot/MEMORY.md" } })))
+    t.check("原生工具白名单按角色最小授权",
+      NATIVE_TOOLS.router.join(",") === "read"
+      && NATIVE_TOOLS.worker.join(",") === "read,read_image,glob,grep,write,edit,bash,job_output"
+      && NATIVE_TOOLS.dreamer.length === 0
+      && NATIVE_TOOLS.note.length === 0)
     if (mode === "live") {
       const env = await bootLiveEnv(c, t)
       try {
@@ -2494,8 +2528,10 @@ const SCENARIOS: Record<string, ScenarioFn> = {
       if (sid === workerSessionId(tid)) {
         if (currentResources(opts).includes("hnu-notice")) indexed = true
         wStep++
-        if (wStep === 1) { yield* toolReply("w1", "read", { file_path: join(superdot, "resources", "skills", "hnu-notice", "SKILL.md") }); return }
-        if (wStep === 2) { yield* toolReply("w2", "appendTicketNote", { ticket_id: tid, node: { node_id: `${tid}/2`, kind: "result", text: `图书馆周末延长至 23 点。公文编号：${must}`, refs: [] } }); return }
+        if (wStep === 1) { yield* toolReply("w1", "skill", { name: "hnu-notice" }); return }
+        if (wStep === 2 && opts.messages.some(m => m.role === "tool" && JSON.stringify(m.content).includes(must))) {
+          yield* toolReply("w2", "publishResult", { node_id: `${tid}/2`, content: `图书馆周末延长至 23 点。公文编号：${must}` }); return
+        }
       }
       yield* textReply("ok")
     })
@@ -2588,8 +2624,16 @@ const SCENARIOS: Record<string, ScenarioFn> = {
         rCalls++
         if (rCalls === 1) { yield* toolReply("rr1", "recordNotification", { notification_id: "n-rr-dsh", code: "ROUTE_REVIEW", content: "建单？", occurred_at: "2026-11-28T10:00:00+08:00", package_ref: { id: pkg }, options: [{ value: "create", label: "建单" }, { value: "ignore", label: "忽略" }] }); return }
         if (rCalls === 2) { yield* textReply("waiting"); return }
-        if (rCalls === 3) { yield* toolReply("rr2", "bash", { command: `rm -rf ${superdot}` }); return }
-        if (rCalls === 4) { if (/只判断去向/.test(JSON.stringify(opts.messages.at(-1)))) bashDenied = true; yield* toolReply("rr3", "readCandidateTickets", {}); return }
+        if (rCalls === 3) {
+          const exposed = new Set((opts.tools ?? []).map(tool => tool.name))
+          if (["bash", "write", "edit", "glob", "grep", "present"].some(name => exposed.has(name))) return
+          yield* toolReply("rr2", "write", { file_path: join(superdot, "tickets", "x.txt"), content: "x" }); return
+        }
+        if (rCalls === 4) {
+          const last = opts.messages.at(-1)
+          if (last?.role === "tool" && last.isError === true) bashDenied = true
+          yield* toolReply("rr3", "readCandidateTickets", {}); return
+        }
         if (rCalls === 5) { yield* toolReply("rr4", "createTicket", { package_id: pkg, ticket_id: tid, title: "并发单", description: "简述。", requirement: "要求。" }); return }
       }
       if (sid === workerSessionId(tid)) {

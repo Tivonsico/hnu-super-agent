@@ -11,6 +11,7 @@ import { MessageTools } from "../message-tools.ts"
 import { Orchestrator } from "../orchestrator.ts"
 import { Http, route } from "../http.ts"
 import { DshAgentLoop } from "./loop.ts"
+import { installPresets } from "./presets.ts"
 import type { MessageStore } from "../ports.ts"
 import type { Prompts } from "../orchestrator.ts"
 
@@ -21,6 +22,7 @@ export const name = "hnu-execution"
 export const inject = ["agents", "sessionPersistence", "tools", "systemPrompt", "webServer", "connection", "workspaceRegistry", "sessionTitle", "sessionProjectionCache"]
 
 export async function apply(ctx: Context, config: HnuConfig): Promise<void> {
+  await installPresets(ctx)
   await installSessionDirectory(ctx, config.superdot)
   installSessionLink(ctx, config)
   const messageOrigin = new URL(config.messageServiceUrl ?? process.env.SUPERDOT_MESSAGE_SERVICE_URL ?? "http://127.0.0.1:8766").origin
