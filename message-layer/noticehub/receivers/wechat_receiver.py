@@ -1206,6 +1206,22 @@ PROTECTED_MESSAGE = (
 TRY_ADMIN_ENV = "NOTICEHUB_WECHAT_TRY_ADMIN"
 
 
+def auto_key_possible() -> bool:
+    """这台机器能不能不靠手填密钥就读到微信库；页面的「检测本机微信」据此决定亮不亮。
+
+    Windows 直接扫进程。macOS 要一次管理员授权，而且只在关着系统完整性保护时管用；
+    查不出 SIP 状态时按「可能行」算，让人点了再看真实原因。
+    """
+    platform = reader_platform()
+    if platform == "windows":
+        return True
+    if platform != "macos":
+        return False
+    if os.environ.get(TRY_ADMIN_ENV):
+        return True
+    return macos_memory.system_protection_enabled() is not True
+
+
 def _find_key(
     storage: Path, logger: Any = None, target_db: Any = None,
     progress: Optional[Callable[[str], None]] = None, elevate: bool = True,
@@ -1286,7 +1302,7 @@ def _find_key(
                 message = "%s。点「检测本机微信」并输入管理员密码后才能读取" % macos_memory.ELEVATION_MESSAGE
                 _record_key_failure(message, "needs_admin")
                 raise WechatScanError(message, "needs_admin")
-            if macos_memory.system_protection_enabled() and not os.environ.get(TRY_ADMIN_ENV):
+            if not auto_key_possible():
                 # 开着 SIP 的 Mac 上管理员也读不了微信进程（实机验证过）：别让人白输一次密码。
                 _record_key_failure(PROTECTED_MESSAGE, "protected_process")
                 raise WechatScanError(PROTECTED_MESSAGE, "protected_process")

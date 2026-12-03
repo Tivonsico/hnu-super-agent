@@ -2526,14 +2526,109 @@ class QrViewportBrowserTest(unittest.TestCase):
         };
     }"""
 
-    def _detect_wechat_in_settings(self, page) -> None:
-        group = page.locator('.settings-group[data-group="channels"]')
-        if group.get_attribute("open") is None:
-            group.locator(":scope > summary").click()
-        card = page.locator('[data-setting-anchor="wechat-subscriptions"] > details.settings-card')
+    def _open_settings_card(self, page, anchor: str) -> None:
+        """展开一张设置卡片：卡片是 section[data-setting-anchor] 里的 details.settings-card。"""
+        card = page.locator('[data-setting-anchor="%s"] > details.settings-card' % anchor)
         if card.get_attribute("open") is None:
             card.locator(":scope > summary").click()
+
+    def _wechat_status_stub(self, **overrides):
+        """/api/wechat/status 的固定应答。默认按「本机能自动取密钥、还没填」回，让用例不依赖跑在哪台机器上。"""
+        payload = {
+            "ok": True, "enabled": True, "running": False, "available": True, "supported": True, "auto_key": True,
+            "manual_key": False, "saved_key": False, "groups": 0, "interval_seconds": 60, "last_read_at": "",
+            "last_read_seconds": 0.0, "last_error": "", "error_category": "", "error_hint": "",
+            "state": "微信已启用，等待读取", "hint": "", "elevation_command": "", "elevation_log": "",
+            "storage_dir": "", "scan_state": "idle", "scan_stage": "",
+        }
+        payload.update(overrides)
+        return lambda route, request: route.fulfill(json=payload)
+
+    def _wechat_detect_button_state(self, page) -> dict:
+        return page.evaluate("""() => {
+            const button = document.getElementById('wx-load-groups');
+            const card = button.closest('[data-setting-anchor]');
+            return {
+                card: card ? card.dataset.settingAnchor : null,
+                inConnectCard: !!document.querySelector('[data-setting-anchor="wechat"] #wx-load-groups'),
+                disabled: button.disabled,
+                visible: !!(button.offsetWidth || button.offsetHeight),
+                status: document.getElementById('wx-status').textContent,
+            };
+        }""")
+
+    def _detect_wechat_in_settings(self, page) -> None:
+        # 「检测本机微信」在「微信接入」卡片里（和 QQ 接入的「查找本机 QQ」对齐），
+        # 会话列表在「微信监听与规则」卡片里。
+        self._open_settings_card(page, "wechat")
         page.locator("#wx-load-groups").click()
+
+    def test_wechat_detect_button_is_greyed_only_when_no_key_can_be_read(self) -> None:
+        """「检测本机微信」在「微信接入」卡片里，和 QQ 接入的「查找本机 QQ」对齐。
+
+        这台机器取不到密钥、又没填密钥时，点了也只会得到一句读不了：按钮必须是灰的，状态行说清下一步。
+        填了密钥、或者本机能自动取，按钮就要能点，否则 Mac 用户填完密钥没东西可点。
+        """
+        cases = [
+            ("取不到密钥又没填", {"auto_key": False}, True, "填入密钥后再检测"),
+            ("填了密钥", {"auto_key": False, "saved_key": True}, False, "已连接本机微信"),
+            ("本机能自动取", {"auto_key": True}, False, ""),
+        ]
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(channel=BROWSER_CHANNEL, headless=True)
+            try:
+                for name, overrides, disabled, status_part in cases:
+                    with self.subTest(case=name):
+                        context = browser.new_context(viewport={"width": 1280, "height": 900})
+                        try:
+                            page = context.new_page()
+                            page.route("**/api/wechat/status", self._wechat_status_stub(**overrides))
+                            self._open_settings(context, page)
+                            self._open_settings_card(page, "wechat")
+                            page.wait_for_function(
+                                "expected => document.getElementById('wx-load-groups').disabled === expected",
+                                arg=disabled, timeout=20000)
+                            state = self._wechat_detect_button_state(page)
+                            self.assertTrue(state["inConnectCard"], "按钮不在「微信接入」卡片里：%s" % state)
+                            self.assertTrue(state["visible"], "按钮没显示出来：%s" % state)
+                            self.assertEqual(state["disabled"], disabled, "按钮亮暗不对：%s" % state)
+                            self.assertIn(status_part, state["status"], "状态行没说清原因：%s" % state)
+                        finally:
+                            safe_close(context)
+            finally:
+                browser.close()
+
+    def test_wechat_detect_failure_stays_visible_in_connect_card(self) -> None:
+        """检测没读成的原因要留在「微信接入」卡片的状态行。
+
+        错误节点渲染在「微信监听与规则」卡片的会话区；按钮搬到接入卡片后，不把原因带到状态行，
+        用户点了只会看到按钮闪一下，不知道为什么。
+        """
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(channel=BROWSER_CHANNEL, headless=True)
+            try:
+                context = browser.new_context(viewport={"width": 1280, "height": 900})
+                try:
+                    page = context.new_page()
+                    page.route("**/api/wechat/status", self._wechat_status_stub())
+                    page.route("**/api/wechat/groups?setup=1", lambda route, request: route.fulfill(json={
+                        "ok": False, "groups": [], "category": "needs_admin",
+                        "error": "读取微信进程内存被拒绝：请以管理员身份重新运行 SuperDot，再点「检测本机微信」",
+                        "error_hint": "以管理员身份重新运行",
+                    }))
+                    self._open_settings(context, page)
+                    self._detect_wechat_in_settings(page)
+                    page.wait_for_function(
+                        "() => document.getElementById('wx-status').textContent.indexOf('管理员身份重新运行') >= 0",
+                        timeout=20000)
+                    page.wait_for_function("() => document.getElementById('wx-cancel-groups').hidden", timeout=20000)
+                    state = self._wechat_detect_button_state(page)
+                    self.assertFalse(state["disabled"], "没读成之后按钮要恢复可点：%s" % state)
+                    self.assertIn("管理员身份重新运行", state["status"])
+                finally:
+                    safe_close(context)
+            finally:
+                browser.close()
 
     def test_wechat_group_picker_groups_suggestions_and_folds_all(self) -> None:
         """拉取成功后：概览三枚数字对、推荐区按类别分组、全部群默认收起、勾选联动已选数。
@@ -2547,10 +2642,14 @@ class QrViewportBrowserTest(unittest.TestCase):
                 context = browser.new_context(viewport={"width": 1280, "height": 900})
                 page = context.new_page()
                 page.route("**/api/wechat/groups?setup=1", self._group_picker_stub())
+                page.route("**/api/wechat/status", self._wechat_status_stub())
                 try:
                     self._open_settings(context, page)
                     self._detect_wechat_in_settings(page)
                     page.wait_for_selector("#wx-groups .gsel", timeout=20000)
+                    subscription = page.locator('[data-setting-anchor="wechat-subscriptions"] > details.settings-card')
+                    self.assertIsNotNone(subscription.get_attribute("open"),
+                                         "读到会话后应该带人去「微信监听与规则」卡片")
                     state = page.evaluate(self._GROUP_PICKER_STATE)
                     self.assertTrue(state["shown"], "群选择区没有渲染出来")
                     self.assertEqual(state["pills"], ["共 5 个群", "AI 建议订阅 3 个", "已选 0 个"],
@@ -2589,10 +2688,14 @@ class QrViewportBrowserTest(unittest.TestCase):
                 context = browser.new_context(viewport={"width": 390, "height": 844})
                 page = context.new_page()
                 page.route("**/api/wechat/groups?setup=1", self._group_picker_stub())
+                page.route("**/api/wechat/status", self._wechat_status_stub())
                 try:
                     self._open_settings(context, page)
                     self._detect_wechat_in_settings(page)
                     page.wait_for_selector("#wx-groups .gsel", timeout=20000)
+                    subscription = page.locator('[data-setting-anchor="wechat-subscriptions"] > details.settings-card')
+                    self.assertIsNotNone(subscription.get_attribute("open"),
+                                         "读到会话后应该带人去「微信监听与规则」卡片")
                     state = page.evaluate(self._GROUP_PICKER_STATE)
                     self.assertEqual(state["pills"], ["共 5 个群", "AI 建议订阅 3 个", "已选 0 个"],
                                      "390 下概览数字不对：%s" % state["pills"])
@@ -2701,6 +2804,7 @@ class QrViewportBrowserTest(unittest.TestCase):
                     page.route("**/api/groups/suggest*", stub(qq_suggest))
                     page.route("**/api/napcat/groups*", stub(qq_groups_body))
                     page.route("**/api/wechat/groups?setup=1", self._group_picker_stub())
+                    page.route("**/api/wechat/status", self._wechat_status_stub())
                     label = "%d 宽" % width
                     try:
                         self._open_settings(context, page)
@@ -2708,6 +2812,9 @@ class QrViewportBrowserTest(unittest.TestCase):
                         page.wait_for_selector("#save", state="visible", timeout=20000)
                         self._detect_wechat_in_settings(page)
                         page.wait_for_selector("#wx-groups .gsel", timeout=20000)
+                        subscription = page.locator('[data-setting-anchor="wechat-subscriptions"] > details.settings-card')
+                        self.assertIsNotNone(subscription.get_attribute("open"),
+                                             "读到会话后应该带人去「微信监听与规则」卡片")
                         state = page.evaluate(self._GSEL_SCROLL_STATE)
                         self.assertEqual(state["scrollingInner"], [],
                                          "%s 设置页内出现第二根滚动轴：%s" % (label, state))
