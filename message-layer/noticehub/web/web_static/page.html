@@ -1894,7 +1894,7 @@ html[data-theme=cream] #pref-accent{display:none}
           <p id="guide-wechat-note" role="status" hidden></p>
           <button type="button" class="btn" data-select-list="#guide-wechat-list">全选</button><div id="guide-wechat-list" class="start-guide-choices" aria-label="微信会话"></div>
           <details id="guide-wechat-connection" hidden><summary>本机连接设置</summary>
-            <p class="cx-hint">Windows 上不填密钥会自动读取。macOS 上系统默认不允许读取微信进程，需要手填密钥；填了密钥就只用密钥。</p>
+            <p class="cx-hint">Windows 上不用填密钥，点「检测本机微信」就能一键读取。macOS 上暂时读不了微信进程：先用 <a href="https://github.com/TANGandXUE/wcdb-key-tool" target="_blank" rel="noopener noreferrer">wcdb-key-tool</a> 取出密钥（需要管理员密码，按它的说明操作），再粘贴到下面；填了密钥就只用密钥。</p>
             <div class="package-rule-windows"><label>解密密钥（可选）<input data-guide-setting="wechat_key" type="password" autocomplete="new-password" placeholder="留空时自动读取" disabled></label></div>
             <details><summary>手动指定数据目录</summary><div class="package-rule-windows"><label>微信数据目录<input data-guide-setting="wechat_dir" type="text" placeholder="留空时自动检测" disabled></label></div></details>
           </details>
