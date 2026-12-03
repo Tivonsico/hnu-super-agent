@@ -66,4 +66,23 @@ Open the console URL printed at startup. The first run installs and builds the e
 
 Look for the matching package in the inbox, then its ticket in the workspace. To use an existing host, set NOTICEHUB_EXECUTION_URL in the message service’s .env file. NOTICEHUB_WEB_PORT sets the console port.
 
+## Open-source projects we build on
+
+SuperDot uses or draws on the projects below. Each belongs to its own authors and keeps its own license.
+
+| Project | Where it is used |
+| --- | --- |
+| [NapCat](https://github.com/NapNeko/NapCatQQ) | QQ access. The message service receives group messages and reads group lists and history through its OneBot interface. Users install it into desktop QQ themselves, and this repository contains none of its code. The upstream project stopped publishing on 2026-11-12. |
+| [notice-hub](https://github.com/ExpertKT/notice-hub) | The predecessor of the message service. `message-layer` grew out of it and keeps its PolyForm Noncommercial license. |
+| [dsh-pet](https://github.com/PC2005-cloud/dsh-pet) | Desktop pet. `message-layer/packaging/desktop-pet/` is an integration patch for version 0.4.9, and some of the whale-girl stickers in the interface come from it. Code under MIT, character art under CC BY-NC-SA 4.0; see [NOTICE.md](message-layer/noticehub/web/web_static/whale/NOTICE.md). |
+| [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | Execution host. `execution-layer/deepseek-harness/` is a copy of it, under MIT and built on [Cordis](https://github.com/cordiverse/cordis). |
+
+Other dependencies are listed in `message-layer/requirements.txt` and `execution-layer/deepseek-harness/THIRD_PARTY_NOTICES.md`.
+
+## License
+
+This repository is licensed under [PolyForm Noncommercial 1.0.0](LICENSE): free for personal and noncommercial use, while commercial use needs permission from the rights holders. Where a directory has its own LICENSE, that one applies.
+
+SuperDot is for personal learning. Only read data from accounts you own. NapCat, which QQ access relies on, is installed by users themselves, and the risks that come with it are theirs. QQ, WeChat, DingTalk and Chaoxing are products of their respective companies and are not affiliated with this project.
+
 [Cover sticker source · 鲸鲸计较](https://xn--pssy23gqgbz2d718b.com/works/deepseek202611200001.html)

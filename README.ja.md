@@ -66,4 +66,23 @@ test -e .env || cp .env.example .env
 
 受信箱で対象のパッケージを確認し、チケット一覧を開きます。既存のホストにはメッセージサービスの .env で NOTICEHUB_EXECUTION_URL を指定します。ポートは NOTICEHUB_WEB_PORT で変更できます。
 
+## 参考にしたオープンソースプロジェクト
+
+SuperDot は以下のプロジェクトを利用、または参考にしています。各プロジェクトの権利は各作者に帰属し、ライセンスは各リポジトリの定めに従います。
+
+| プロジェクト | 使いみち |
+| --- | --- |
+| [NapCat](https://github.com/NapNeko/NapCatQQ) | QQ 接続。メッセージサービスはその OneBot インターフェースでグループメッセージを受け取り、グループ一覧と履歴を読み取ります。利用者が自分でデスクトップ QQ に組み込むもので、このリポジトリにそのコードは含まれません。上流は 2026-11-12 に公開を終えました。 |
+| [notice-hub](https://github.com/ExpertKT/notice-hub) | メッセージサービスの前身。`message-layer` はここから発展したもので、同じ PolyForm Noncommercial ライセンスを引き継いでいます。 |
+| [dsh-pet](https://github.com/PC2005-cloud/dsh-pet) | デスクトップマスコット。`message-layer/packaging/desktop-pet/` はバージョン 0.4.9 向けの接続パッチで、画面内のクジラのスタンプの一部もここから取っています。コードは MIT、キャラクター画像は CC BY-NC-SA 4.0 です。出典は [NOTICE.md](message-layer/noticehub/web/web_static/whale/NOTICE.md)。 |
+| [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | 実行ホスト。`execution-layer/deepseek-harness/` はそのコピーで、MIT ライセンス、[Cordis](https://github.com/cordiverse/cordis) を基盤にしています。 |
+
+その他の依存関係は `message-layer/requirements.txt` と `execution-layer/deepseek-harness/THIRD_PARTY_NOTICES.md` に記載しています。
+
+## ライセンス
+
+このリポジトリは [PolyForm Noncommercial 1.0.0](LICENSE) です。個人利用と非商用利用は無料で、商用利用には権利者の許諾が必要です。ディレクトリに独自の LICENSE がある場合は、そちらに従います。
+
+SuperDot は個人の学習用です。自分のアカウントのデータだけを読み取ってください。QQ 接続が依存する NapCat は利用者が自分でインストールするもので、それに伴うリスクは利用者が負います。QQ、WeChat、DingTalk、学習通（Chaoxing）は各社の製品であり、本プロジェクトとは関係ありません。
+
 [イラスト出典 · 鲸鲸计较](https://xn--pssy23gqgbz2d718b.com/works/deepseek202611200001.html)
