@@ -75,6 +75,7 @@ SuperDot 使用或參考了以下專案。各專案歸其作者所有，授權�
 | [NapCat](https://github.com/NapNeko/NapCatQQ) | QQ 接入。訊息服務透過它的 OneBot 介面接收群訊息、讀取群列表與群聊歷史。它需要使用者自行安裝到桌面 QQ，本倉庫不含它的程式碼。上游已於 2026-11-12 停止發布。 |
 | [群務台 notice-hub](https://github.com/ExpertKT/notice-hub) | 訊息服務的前身。`message-layer` 由它發展而來，沿用它的 PolyForm Noncommercial 授權。 |
 | [dsh-pet](https://github.com/PC2005-cloud/dsh-pet) | 桌面桌寵。`message-layer/packaging/desktop-pet/` 是針對它 0.4.9 版的接入修補程式，介面裡的部分鯨魚娘貼圖也取自它。程式碼採用 MIT，角色形象採用 CC BY-NC-SA 4.0，出處見 [NOTICE.md](message-layer/noticehub/web/web_static/whale/NOTICE.md)。 |
+| [dsh-superagent](https://github.com/deepseek-ai/dsh-superagent-prototype) | 執行層的原型。SuperDot 的 Router / Worker 編排與工單流程沿用它的設計，`execution-layer/dsh-superagent-prototype/` 是它的副本，隨執行外掛一起安裝，MIT 授權。 |
 | [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | 執行宿主。`execution-layer/deepseek-harness/` 是它的副本，MIT 授權，基於 [Cordis](https://github.com/cordiverse/cordis)。 |
 
 其餘依賴列在 `message-layer/requirements.txt` 與 `execution-layer/deepseek-harness/THIRD_PARTY_NOTICES.md`。

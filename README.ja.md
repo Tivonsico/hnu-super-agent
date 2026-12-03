@@ -75,6 +75,7 @@ SuperDot は以下のプロジェクトを利用、または参考にしてい�
 | [NapCat](https://github.com/NapNeko/NapCatQQ) | QQ 接続。メッセージサービスはその OneBot インターフェースでグループメッセージを受け取り、グループ一覧と履歴を読み取ります。利用者が自分でデスクトップ QQ に組み込むもので、このリポジトリにそのコードは含まれません。上流は 2026-11-12 に公開を終えました。 |
 | [notice-hub](https://github.com/ExpertKT/notice-hub) | メッセージサービスの前身。`message-layer` はここから発展したもので、同じ PolyForm Noncommercial ライセンスを引き継いでいます。 |
 | [dsh-pet](https://github.com/PC2005-cloud/dsh-pet) | デスクトップマスコット。`message-layer/packaging/desktop-pet/` はバージョン 0.4.9 向けの接続パッチで、画面内のクジラのスタンプの一部もここから取っています。コードは MIT、キャラクター画像は CC BY-NC-SA 4.0 です。出典は [NOTICE.md](message-layer/noticehub/web/web_static/whale/NOTICE.md)。 |
+| [dsh-superagent](https://github.com/deepseek-ai/dsh-superagent-prototype) | 実行層の原型。SuperDot の Router / Worker のオーケストレーションとチケットの流れはその設計に沿っています。`execution-layer/dsh-superagent-prototype/` はそのコピーで、実行プラグインと一緒にインストールされます。MIT ライセンス。 |
 | [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | 実行ホスト。`execution-layer/deepseek-harness/` はそのコピーで、MIT ライセンス、[Cordis](https://github.com/cordiverse/cordis) を基盤にしています。 |
 
 その他の依存関係は `message-layer/requirements.txt` と `execution-layer/deepseek-harness/THIRD_PARTY_NOTICES.md` に記載しています。
