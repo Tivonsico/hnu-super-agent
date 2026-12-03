@@ -66,4 +66,23 @@ test -e .env || cp .env.example .env
 
 수신함에서 패키지를 확인한 다음 작업 공간에서 해당 티켓을 엽니다. 기존 실행 호스트를 쓴다면 메시지 서비스의 .env에 NOTICEHUB_EXECUTION_URL을 지정하세요. 콘솔 포트는 NOTICEHUB_WEB_PORT로 바꿀 수 있습니다.
 
+## 참고한 오픈 소스 프로젝트
+
+SuperDot는 아래 프로젝트를 사용하거나 참고했습니다. 각 프로젝트의 권리는 저자에게 있으며 라이선스는 각 저장소를 따릅니다.
+
+| 프로젝트 | 사용한 곳 |
+| --- | --- |
+| [NapCat](https://github.com/NapNeko/NapCatQQ) | QQ 연동. 메시지 서비스는 NapCat의 OneBot 인터페이스로 그룹 메시지를 받고 그룹 목록과 기록을 읽습니다. 사용자가 직접 데스크톱 QQ에 설치해야 하며, 이 저장소에는 NapCat 코드가 없습니다. 업스트림 프로젝트는 2026-11-12에 배포를 중단했습니다. |
+| [notice-hub](https://github.com/ExpertKT/notice-hub) | 메시지 서비스의 전신. `message-layer`가 여기서 발전했으며 같은 PolyForm Noncommercial 라이선스를 따릅니다. |
+| [dsh-pet](https://github.com/PC2005-cloud/dsh-pet) | 데스크톱 펫. `message-layer/packaging/desktop-pet/`은 0.4.9 버전용 연동 패치이고, 화면의 고래 스티커 일부도 여기서 가져왔습니다. 코드는 MIT, 캐릭터 이미지는 CC BY-NC-SA 4.0입니다. 출처는 [NOTICE.md](message-layer/noticehub/web/web_static/whale/NOTICE.md). |
+| [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | 실행 호스트. `execution-layer/deepseek-harness/`는 이 프로젝트의 사본으로 MIT 라이선스이며 [Cordis](https://github.com/cordiverse/cordis)를 기반으로 합니다. |
+
+그 밖의 의존성은 `message-layer/requirements.txt`와 `execution-layer/deepseek-harness/THIRD_PARTY_NOTICES.md`에 있습니다.
+
+## 라이선스
+
+이 저장소는 [PolyForm Noncommercial 1.0.0](LICENSE)입니다. 개인 및 비상업적 사용은 무료이며, 상업적 사용은 권리자의 허락이 필요합니다. 디렉터리에 별도의 LICENSE가 있으면 그것을 따릅니다.
+
+SuperDot는 개인 학습용입니다. 자기 계정의 데이터만 읽어 주세요. QQ 연동이 의존하는 NapCat은 사용자가 직접 설치해야 하며, 이에 따른 위험은 사용자가 부담합니다. QQ, 위챗, 딩톡, 초성(학습통)은 각 회사의 제품이며 이 프로젝트와 관련이 없습니다.
+
 [표지 스티커 출처 · 鲸鲸计较](https://xn--pssy23gqgbz2d718b.com/works/deepseek202611200001.html)
