@@ -790,9 +790,12 @@ function saveDingtalkSettings(){var button=document.getElementById('dt-save');if
 document.getElementById('dt-save').onclick=saveDingtalkSettings;
 document.getElementById('dt-reconnect').onclick=saveDingtalkSettings;
     var wxBox=el('section','surface hosting-settings wechat-settings');wxBox.id='wechat-settings-card';wxBox.dataset.settingAnchor='wechat';
-    wxBox.innerHTML='<h2 class="section-title">微信接入</h2><p id="wx-status" class="setting-note" role="status"></p><label class="preference"><input type="checkbox" id="wx-enabled"><span>自动读取已订阅会话</span></label><div class="wb-actions"><button id="wx-load-groups" class="btn" type="button">检测本机微信</button><button id="wx-cancel-groups" class="btn" type="button" hidden>取消读取</button></div><div id="wx-suggest-source" class="group-source" hidden></div><div id="wx-groups"></div><button id="wx-save" class="btn primary" type="button">保存订阅</button><p id="wx-result" class="setting-note" role="status"></p><details id="wx-connection"><summary>本机连接设置</summary><p class="cx-hint">Windows 上不用填密钥，点「检测本机微信」就能一键读取。macOS 上暂时读不了微信进程：先用 <a href="https://github.com/TANGandXUE/wcdb-key-tool" target="_blank" rel="noreferrer">wcdb-key-tool</a> 取出密钥（需要管理员密码，按它的说明操作），再粘贴到下面；填了密钥就只用密钥。</p><label class="field"><span>数据库解密密钥</span><input id="wx-key" type="password" autocomplete="off"></label><button id="wx-key-save" class="btn" type="button">保存密钥</button><p id="wx-key-status" class="setting-note" role="status"></p><label class="field"><span>微信数据目录（默认自动查找）</span><input id="wx-dir-input" type="text"></label><button id="wx-dir-save" class="btn" type="button">保存目录</button><p id="wx-dir-status" class="setting-note" role="status"></p></details>';
+    wxBox.innerHTML='<h2 class="section-title">微信接入</h2><p id="wx-status" class="setting-note" role="status"></p><label class="preference"><input type="checkbox" id="wx-enabled"><span>自动读取已订阅会话</span></label><div class="wb-actions"><button id="wx-load-groups" class="btn primary" type="button">检测本机微信</button><button id="wx-cancel-groups" class="btn" type="button" hidden>取消读取</button></div><div id="wx-suggest-source" class="group-source" hidden></div><div id="wx-groups"></div><button id="wx-save" class="btn primary" type="button">保存订阅</button><p id="wx-result" class="setting-note" role="status"></p><details id="wx-connection"><summary>本机连接设置</summary><p class="cx-hint">Windows 上不用填密钥，点「检测本机微信」就能一键读取。macOS 上暂时读不了微信进程：先用 <a href="https://github.com/TANGandXUE/wcdb-key-tool" target="_blank" rel="noreferrer">wcdb-key-tool</a> 取出密钥（需要管理员密码，按它的说明操作），再粘贴到下面；填了密钥就只用密钥。</p><label class="field"><span>数据库解密密钥</span><input id="wx-key" type="password" autocomplete="off"></label><button id="wx-key-save" class="btn" type="button">保存密钥</button><p id="wx-key-status" class="setting-note" role="status"></p><label class="field"><span>微信数据目录（默认自动查找）</span><input id="wx-dir-input" type="text"></label><button id="wx-dir-save" class="btn" type="button">保存目录</button><p id="wx-dir-status" class="setting-note" role="status"></p></details>';
     root.appendChild(wxBox);
     var wxSelected=[];var wxAliases={};
+    // 最近一次点「检测本机微信」没读成的原因：按钮在「微信接入」卡片，错误节点在「微信监听与规则」卡片，
+    // 所以状态行也要留着它，直到下一次检测成功。
+    var lastWechatError='';
     // C：已保存白名单里的群即使没拉到列表也要有行可操作——渲染成「id + 移除」，
     // 移除只改本地选中集合，等用户点「保存微信设置/保存钉钉设置」才生效，不偷偷自动保存。
     function groupSelectionIds(kind){return (kind==='wechat'?wxSelected:dtSelected)||[];}
@@ -878,11 +881,18 @@ document.getElementById('dt-reconnect').onclick=saveDingtalkSettings;
       return api('/api/wechat/status').then(function (value) {
         var status = wxBox.querySelector('#wx-status');
         var connected = !!(value.manual_key || value.saved_key);
+        // 这台机器取不到密钥、又没填：点了「检测本机微信」也只会得到一句读不了。按钮先灰着，原因写在状态行。
+        var blocked = value.supported !== false && value.auto_key === false && !connected;
+        var load = document.getElementById('wx-load-groups');
+        var cancel = document.getElementById('wx-cancel-groups');
+        // 读取进行中按钮归 setupGroupPull 管，这里不把它点亮。
+        if (load && !(cancel && !cancel.hidden)) load.disabled = blocked;
         status.textContent = value.supported === false
           ? '本机微信读取支持 macOS 和 Windows。'
           : (value.scan_state === 'error' ? (value.error_hint || value.state)
             : (value.running ? value.state
-              : (connected ? '已连接本机微信。勾选要读取的会话，再点「保存订阅」。' : '')));
+              : (blocked ? '这台电脑不能自动读取微信密钥。展开「本机连接设置」，按里面的说明填入密钥后再检测。'
+                : (connected ? '已连接本机微信。勾选要读取的会话，再点「保存订阅」。' : lastWechatError))));
         var keyText = value.manual_key ? '解密密钥已配置。'
           : (value.saved_key ? '密钥已自动读取并存在本机，下次连接不用再授权。' : '');
         setWechatKeyStatus(keyText, keyText ? 'ok' : '');
@@ -1364,11 +1374,20 @@ function saveWechatKey() {
     setupGroupPull({
       path:'/api/wechat/groups?setup=1',boxId:'wx-groups',buttonId:'wx-load-groups',cancelButtonId:'wx-cancel-groups',
       idleButtonText:'检测本机微信',busyButtonText:'等待授权…',busyCopy:'正在检测：若弹出系统授权框，输密码后等它扫完，别重复点…',
-      render:renderWechatGroups,after:refreshWechatStatus,
+      // 按钮在「微信接入」卡片，会话列表在「微信监听与规则」卡片：读到会话就带人过去，没读到就把原因留在接入卡片的状态行。
+      render:function(payload){
+        lastWechatError='';
+        renderWechatGroups(payload);
+        var subscription=document.querySelector('#tab-settings [data-goto="wechat-subscriptions"]');
+        if(subscription)subscription.click();
+      },
+      after:refreshWechatStatus,
       renderError:function(result){
         var box=document.getElementById('wx-groups');
         box.replaceChildren(groupEmptyNode('wechat',result));
         syncSavedGroupRows('wechat');
+        var note=box.querySelector('.gsel-empty .setting-note');
+        lastWechatError=note?note.textContent:'';
       }
     });
     refreshWechatStatus();
@@ -1414,9 +1433,9 @@ document.getElementById('wx-save').onclick=function(){var boxes=document.querySe
       button.dataset.selectList = selector;
       return button;
     }
-    var wxLoad = document.getElementById('wx-load-groups');
+    // 「检测本机微信」留在「微信接入」卡片里，和 QQ 接入的「查找本机 QQ」对齐；这里只挪订阅相关的控件。
     placeSubscriptionCard('wechat-subscriptions', '微信监听与规则', wxBox, [
-      document.getElementById('wx-enabled').closest('label'), manualGroup('wechat'), wxLoad.parentElement, selectAllGroups('#wx-groups'), document.getElementById('wx-suggest-source'), document.getElementById('wx-groups'),
+      document.getElementById('wx-enabled').closest('label'), manualGroup('wechat'), selectAllGroups('#wx-groups'), document.getElementById('wx-suggest-source'), document.getElementById('wx-groups'),
       document.getElementById('wx-save'), document.getElementById('wx-result')
     ]);
     placeSubscriptionCard('dingtalk-subscriptions', '钉钉监听与规则', dtBox, [

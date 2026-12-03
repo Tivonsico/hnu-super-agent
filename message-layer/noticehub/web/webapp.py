@@ -44,6 +44,7 @@ from noticehub.receivers.wechat_receiver import legacy_client_running as wechat_
 from noticehub.receivers.wechat_receiver import manual_key as wechat_manual_key
 from noticehub.receivers.wechat_receiver import resolve_account_key as wechat_resolve_account_key
 from noticehub.receivers.wechat_receiver import saved_key as wechat_saved_key
+from noticehub.receivers.wechat_receiver import auto_key_possible as wechat_auto_key_possible
 from noticehub.receivers.wechat_receiver import READER_PLATFORMS as WECHAT_READER_PLATFORMS
 from noticehub.receivers.wechat_receiver import reader_platform as wechat_reader_platform
 from noticehub.receivers.wechat_receiver import clear_storage_cache as wechat_clear_storage_cache
@@ -2018,6 +2019,8 @@ class _Handler(
             "manual_key": bool(str(getattr(settings, "wechat_key", "") or "").strip()),
             # 连接时自动取到并保存在本机的密钥：同样只回有没有，不带原文。
             "saved_key": wechat_saved_key() is not None,
+            # 这台机器能不能自己取到密钥：不能、又没填密钥时，页面把「检测本机微信」灰掉。
+            "auto_key": wechat_auto_key_possible(),
             "state": state,
             "hint": "" if available or not supported else "请打开并登录桌面微信，再重新检测。",
             # macOS 没授权时给一条能自己跑的命令：弹窗不灵时不至于卡死。

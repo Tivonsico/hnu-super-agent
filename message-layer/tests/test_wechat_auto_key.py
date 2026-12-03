@@ -751,6 +751,72 @@ class SystemProtectionTests(unittest.TestCase):
             self.assertIsNone(macos_memory.system_protection_enabled())
 
 
+class AutoKeyPossibleTests(unittest.TestCase):
+    """页面靠它决定「检测本机微信」亮不亮，所以它必须和 _find_key 实际走不走通是同一个答案。"""
+
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+
+    def test_windows_scans_without_any_key(self) -> None:
+        with mock.patch.object(wr, "reader_platform", return_value="windows"):
+            self.assertIs(wr.auto_key_possible(), True)
+
+    def test_unsupported_platform_never_reads(self) -> None:
+        with mock.patch.object(wr, "reader_platform", return_value=None):
+            self.assertIs(wr.auto_key_possible(), False)
+
+    def test_macos_needs_sip_off_unless_asked_to_try(self) -> None:
+        with mock.patch.object(wr, "reader_platform", return_value="macos"), \
+                mock.patch.dict(os.environ, {wr.TRY_ADMIN_ENV: ""}):
+            with mock.patch.object(wr.macos_memory, "system_protection_enabled", return_value=True):
+                self.assertIs(wr.auto_key_possible(), False, "开着 SIP 时页面不该让人白点")
+            with mock.patch.object(wr.macos_memory, "system_protection_enabled", return_value=False):
+                self.assertIs(wr.auto_key_possible(), True)
+            # 查不出 SIP 状态就按「可能行」算：让人点了再看真实原因，别把路堵死。
+            with mock.patch.object(wr.macos_memory, "system_protection_enabled", return_value=None):
+                self.assertIs(wr.auto_key_possible(), True)
+        with mock.patch.object(wr, "reader_platform", return_value="macos"), \
+                mock.patch.dict(os.environ, {wr.TRY_ADMIN_ENV: "1"}), \
+                mock.patch.object(wr.macos_memory, "system_protection_enabled", return_value=True):
+            self.assertIs(wr.auto_key_possible(), True, "显式要求试一次管理员授权时要放行")
+
+    def test_sip_answer_and_scan_answer_cannot_disagree(self) -> None:
+        """同一个事实只有一个答案：页面说能自动取，_find_key 就不能因为 SIP 把人拦在 protected_process。"""
+        storage = make_storage(Path(self.temp.name), RAW_PAGE)
+        with mock.patch.object(wr, "reader_platform", return_value="macos"), \
+                mock.patch.dict(os.environ, {wr.TRY_ADMIN_ENV: ""}), \
+                mock.patch.object(wr.macos_memory, "find_wechat_pids", return_value=[4242]), \
+                mock.patch.object(wr.macos_memory, "system_protection_enabled", return_value=True), \
+                mock.patch.object(wr.macos_memory, "scan_process", side_effect=macos_memory.MemoryAccessDenied("拒了")):
+            self.assertIs(wr.auto_key_possible(), False)
+            with self.assertRaises(wr.WechatScanError) as caught:
+                wr._find_key(storage, logger=None, elevate=True)
+        self.assertEqual(caught.exception.category, "protected_process")
+
+    def test_status_payload_tells_the_page_whether_a_key_can_be_read(self) -> None:
+        from types import SimpleNamespace
+
+        from noticehub.web import webapp
+
+        handler = webapp._Handler.__new__(webapp._Handler)
+        handler.server = SimpleNamespace(
+            settings=SimpleNamespace(wechat_enabled=True, wechat_dir="", wechat_group_whitelist=[],
+                                     wechat_scan_interval_seconds=60, wechat_key="", wechat_status={}),
+            wechat_reader_provider=lambda: None,
+        )
+        with mock.patch.object(webapp, "wechat_locate_storage", return_value=None), \
+                mock.patch.object(webapp, "wechat_saved_key", return_value=None), \
+                mock.patch.object(webapp, "wechat_elevation_command", return_value=""), \
+                mock.patch.object(webapp, "wechat_reader_platform", return_value="macos"):
+            with mock.patch.object(webapp, "wechat_auto_key_possible", return_value=False):
+                self.assertIs(handler._wechat_status_payload()["auto_key"], False)
+            with mock.patch.object(webapp, "wechat_auto_key_possible", return_value=True):
+                payload = handler._wechat_status_payload()
+        self.assertIs(payload["auto_key"], True)
+        self.assertIs(payload["supported"], True)
+
+
 @unittest.skipUnless(sys.platform == "darwin", "mach 内存接口只在 macOS 上存在")
 class SelfProcessScanTests(unittest.TestCase):
     """自进程端到端：不需要任何授权就能证明枚举 + 读取 + 提取 + 校验四段都在干活。"""
