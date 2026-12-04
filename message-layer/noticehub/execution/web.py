@@ -50,7 +50,7 @@ def forward(execution, method: str, path: str, request_url: str, read_body) -> t
             if not RECORD_ID.fullmatch(ability_id) or not RECORD_ID.fullmatch(entry_id):
                 return 400, {"code": "INVALID_INPUT"}
             path = ABILITY_PREFIX + ability_id + "/entries/" + entry_id
-        elif path not in ("/api/tickets/actions", "/api/memory"):
+        elif path not in ("/api/tickets/actions", "/api/memory", "/api/memory/settings"):
             parts = path.split("/")
             if len(parts) != 5 or parts[-1] != "handle":
                 return 404, {"code": "REF_NOT_FOUND"}

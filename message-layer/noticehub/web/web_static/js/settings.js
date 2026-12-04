@@ -996,7 +996,10 @@ function saveWechatKey() {
     rulesCard.innerHTML='<h2 class="section-title">通用封包与关键词</h2>'
       +'<form class="package-rule" id="channel-screening"><fieldset disabled>'
       +'<h3>通用封包规则</h3>'+windowFields('')
-      +'<h3>通用关键词</h3><div data-keyword-library></div><small data-keyword-count></small>'
+      +'<h3>通用关键词</h3><label class="field">筛选模式<select name="keyword_mode">'
+      +'<option value="keywords">关键词模式</option><option value="no_keywords">无关键词模式</option></select></label>'
+      +'<p class="setting-note" data-no-keywords-note hidden>按已订阅的会话和发送者接收消息，跳过通用及专属关键词。</p>'
+      +'<div data-keyword-library></div><small data-keyword-count></small>'
       +screeningChannels.map(([key,label,anchor]) => {
         const qq = key === 'qq';
         return '<section hidden data-screening-channel="'+key+'" id="rules-'+key+'" aria-label="'+label+'规则">'
@@ -1028,6 +1031,10 @@ function saveWechatKey() {
     let savedQQ, savedScreening, keywordLibrary;
     const categoryReset = [];
     const activeWords = new Set();
+    function showKeywordMode() {
+      screeningForm.querySelector('[data-no-keywords-note]').hidden = fields.keyword_mode.value !== 'no_keywords';
+    }
+    fields.keyword_mode.onchange = showKeywordMode;
     const channelPanels = Object.fromEntries(screeningChannels.map(([key]) => [key, screeningForm.querySelector('#rules-'+key)]));
     function showInheritance(key) {
       const custom = channelPanels[key].querySelector('[data-custom="'+key+'"]');
@@ -1055,7 +1062,9 @@ function saveWechatKey() {
     Promise.all([api('/api/settings/screening'), api('/api/settings/package-rule')]).then(([data, qq]) => {
       if (!screeningForm.isConnected) return;
       const screening = data.screening;
-      savedScreening = structuredClone(screening);
+      savedScreening = structuredClone({...screening, mode:screening.mode || "keywords"});
+      fields.keyword_mode.value = savedScreening.mode;
+      showKeywordMode();
       keywordLibrary = data.keyword_library || {'学业': [], '行动': [], '通知': [...screening.keywords], '紧急': []};
       savedScreening.keyword_library = structuredClone(keywordLibrary);
       screening.keywords.forEach(word => activeWords.add(word));
@@ -1181,11 +1190,12 @@ function saveWechatKey() {
         keywords:key==='qq'?[]:screeningWords(fields[key+'-keywords'].value),
         senders:key==='qq'?[]:screeningWords(fields[key+'-senders'].value)
       }]));
-      const payload = {keywords:Array.from(activeWords), keyword_library:keywordLibrary, windows:readWindows(''), channels};
+      const payload = {mode:fields.keyword_mode.value, keywords:Array.from(activeWords), keyword_library:keywordLibrary, windows:readWindows(''), channels};
       const qq = readQQ();
       if (!savedScreening || screeningFields.disabled) return;
       const channel = event.submitter?.closest('[data-screening-channel]')?.dataset.screeningChannel;
       if (channel) {
+        payload.mode = savedScreening.mode;
         payload.keywords = savedScreening.keywords;
         payload.keyword_library = savedScreening.keyword_library || {};
         payload.windows = savedScreening.windows;
@@ -1214,6 +1224,8 @@ function saveWechatKey() {
     }
     rulesFooter(screeningFields.querySelector('button[type=submit]'),()=>{
       for(const [name] of screeningWindows) fields[name].value=savedScreening.windows[name];
+      fields.keyword_mode.value = savedScreening.mode;
+      showKeywordMode();
       activeWords.clear();
       savedScreening.keywords.forEach(word=>activeWords.add(word));
       categoryReset.forEach(restore=>restore());
@@ -1645,21 +1657,8 @@ document.getElementById('wx-save').onclick=function(){var boxes=document.querySe
     +'<label class="theme-option"><input name="pref-font-scale" type="radio" value="default"><span class="theme-option-body"><strong>默认</strong></span></label>'
     +'<label class="theme-option"><input name="pref-font-scale" type="radio" value="large"><span class="theme-option-body"><strong>偏大</strong></span></label>'
     +'<label class="theme-option"><input name="pref-font-scale" type="radio" value="xlarge"><span class="theme-option-body"><strong>很大</strong></span></label>'
-    +'<p id="pref-font-scale-note" class="setting-note">只影响这一台设备的浏览器</p></fieldset>'
-    +'<fieldset id="pref-theme" class="theme-choice-list"><legend>主题</legend>'
-    +Object.entries(themeLabels).map(function (entry) {
-      return '<label class="theme-option"><input name="pref-theme" type="radio" value="'+entry[0]+'"><span class="theme-option-body"><strong>'+entry[1]+'</strong></span></label>';
-    }).join('')
-    +'<p id="pref-theme-note" class="setting-note">仅保存在此浏览器</p></fieldset>'
+    +'<p id="pref-font-scale-note" class="setting-note">保存在本机 SuperDot</p></fieldset>'
     +'<fieldset class="preference-list local-preferences"><legend>界面动效</legend><label class="preference"><input id="pref-motion-enabled" type="checkbox"><span><strong>轻微动效</strong><small id="pref-motion-note"></small></span></label></fieldset>'
-    +'<fieldset id="pref-accent" class="theme-choice-list"><legend>强调色</legend>'
-    +'<div class="accent-swatches" role="radiogroup" aria-label="强调色">'
-    +'<button type="button" class="accent-swatch" role="radio" aria-checked="true" data-accent="#2459D3" data-accent-soft="#EAF0FF" aria-label="蓝色" title="蓝色" style="background:#2459D3"></button>'
-    +'<button type="button" class="accent-swatch" role="radio" aria-checked="false" data-accent="#8B5E74" data-accent-soft="#EFE1E7" aria-label="梅紫" title="梅紫" style="background:#8B5E74"></button>'
-    +'<button type="button" class="accent-swatch" role="radio" aria-checked="false" data-accent="#B0713F" data-accent-soft="#F3E4D6" aria-label="赭橙" title="赭橙" style="background:#B0713F"></button>'
-    +'<button type="button" class="accent-swatch" role="radio" aria-checked="false" data-accent="#5E7B8B" data-accent-soft="#DFE7EB" aria-label="黛蓝" title="黛蓝" style="background:#5E7B8B"></button>'
-    +'<button type="button" class="accent-swatch" role="radio" aria-checked="false" data-accent="#6E6A5E" data-accent-soft="#E6E4DD" aria-label="石墨" title="石墨" style="background:#6E6A5E"></button>'
-    +'</div><p class="setting-note">用在主按钮、选中态与焦点环。</p></fieldset>'
     +'<fieldset id="pref-notice-tint" class="theme-choice-list"><legend>通知颜色</legend>'
     +'<div class="accent-swatches" role="radiogroup" aria-label="通知颜色">'
     +'<button type="button" class="accent-swatch" role="radio" aria-checked="true" data-tint="" aria-label="跟随纸面" title="跟随纸面" style="background:var(--paper-raise)"></button>'
@@ -1668,7 +1667,7 @@ document.getElementById('wx-save').onclick=function(){var boxes=document.querySe
     +'<button type="button" class="accent-swatch" role="radio" aria-checked="false" data-tint="#B0713F" aria-label="赭橙" title="赭橙" style="background:color-mix(in srgb,#B0713F 30%,var(--paper-raise))"></button>'
     +'<button type="button" class="accent-swatch" role="radio" aria-checked="false" data-tint="#5E7B8B" aria-label="黛蓝" title="黛蓝" style="background:color-mix(in srgb,#5E7B8B 30%,var(--paper-raise))"></button>'
     +'<button type="button" class="accent-swatch" role="radio" aria-checked="false" data-tint="#6E6A5E" aria-label="石墨" title="石墨" style="background:color-mix(in srgb,#6E6A5E 30%,var(--paper-raise))"></button>'
-    +'</div><p class="setting-note">右上角悬浮通知那层磨砂玻璃的底色，与强调色同一套色；颜色会和纸面调和，玻璃质感不变。只保存在此浏览器。</p></fieldset>';
+    +'</div><p class="setting-note">右上角悬浮通知那层磨砂玻璃的底色。</p></fieldset>';
   function petSwitches(pairs, attribute) {
     return pairs.map(function (pair) {
       return '<label class="preference"><input type="checkbox" '+attribute+'="'+pair[0]+'"> '+pair[1]+'</label>';
@@ -1798,7 +1797,7 @@ document.getElementById('wx-save').onclick=function(){var boxes=document.querySe
     if (petPanel.isConnected && !petSaveInProgress && petStatus !== event.detail &&
         (petStatus === null || JSON.stringify(petStatus) !== JSON.stringify(event.detail))) showDesktopPet(event.detail);
   });
-  root.appendChild(themeBox); initFontScalePreference(); initThemePreference(); initAccentPreference(); initNoticeTintPreference();
+  root.appendChild(themeBox); initFontScalePreference(); initNoticeTintPreference();
   loadDesktopPet();
   var hostingBox = document.createElement('div'); hostingBox.className='hosting-settings hosting-panel'; hostingBox.dataset.settingAnchor='hosting';
   hostingBox.innerHTML = `<h2 class="section-title">运行设置</h2>
@@ -2262,7 +2261,7 @@ document.getElementById('wx-save').onclick=function(){var boxes=document.querySe
     llmEndpoint.value = endpoint || item.endpoint || '';
     llmEndpoint.required = item.id === 'custom';
     llmForm.querySelector('#llm-endpoint-row').hidden = !llmEndpoint.required;
-    var savedKey = llmState && llmState.key_set && llmState.provider === item.id;
+    var savedKey = llmState && llmState.key_set && llmState.key_valid !== false && llmState.provider === item.id;
     llmForm.querySelector('#llm-key-row').hidden = !item.needs_key;
     llmKey.required = Boolean(item.needs_key);
     llmKey.placeholder = savedKey ? '当前 ' + llmState.key_masked + '，保存时重新填写' : '填写此模型的 API Key';
@@ -2287,7 +2286,8 @@ document.getElementById('wx-save').onclick=function(){var boxes=document.querySe
     llmProviderSelect.value = state.provider;
     if (!llmProviderSelect.value) llmProviderSelect.value = 'custom';
     renderLlmProvider(state.model || undefined, state.endpoint);
-    llmResult.textContent = state.enabled ? '' : '配置已停用。';
+    llmResult.textContent = !state.enabled ? '配置已停用。'
+      : state.key_set && state.key_valid === false ? '已保存的 API Key 格式无效，请重新填写。' : '';
   }
   function saveLlm(payload, message) {
     llmResult.textContent = '正在保存…';
@@ -2311,11 +2311,15 @@ document.getElementById('wx-save').onclick=function(){var boxes=document.querySe
     syncCustomLlmModel();
     if (!llmModelSelect.value) llmModelInput.focus();
   };
+  llmKey.addEventListener('input', function () {
+    var key = llmKey.value.replace(/\s+/g, '');
+    if (llmKey.value !== key) llmKey.value = key;
+  });
   llmForm.onsubmit = function (event) {
     event.preventDefault();
     var item = llmProvider();
     var model = llmModelSelect.value || llmModelInput.value.trim();
-    var key = llmKey.value.trim();
+    var key = llmKey.value.replace(/\s+/g, '');
     var endpoint = llmEndpoint.value.trim();
     var field, message;
     if (!model) {

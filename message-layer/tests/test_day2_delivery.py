@@ -1,5 +1,7 @@
 import json
 import sqlite3
+from contextlib import contextmanager
+from io import BytesIO
 import threading
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -256,12 +258,15 @@ class Day2HttpTest(TestCase):
 
         status, detail = self.request("/api/tickets/B")
         self.assertEqual(status, 200)
-        self.assertEqual(detail["source_conversation"], {"source": "frontend", "id": "", "name": ""})
         self.assertEqual(detail["available_package_ids"], [package_id])
         refs = detail["ticket"]["nodes"][0]["refs"]
         status, original = self.request("/api/packages/" + refs[0]["id"])
         self.assertEqual(status, 200)
         self.assertEqual(original["records"][0]["content"], task["text"])
+        sent_at = datetime.fromisoformat(original["records"][0]["sent_at"]).astimezone().replace(tzinfo=None)
+        self.assertEqual(detail["source_conversation"], {
+            "source": "frontend", "id": "", "name": "", "sender": "", "sent_at": sent_at.isoformat(),
+        })
         status, inbox = self.request("/api/inbox?feed=packages&package_id=" + quote(package_id))
         self.assertEqual(status, 200)
         self.assertEqual(len(inbox["items"]), 1)
@@ -273,6 +278,87 @@ class Day2HttpTest(TestCase):
         self.assertEqual(self.request("/api/tickets/actions", {
             "operation": "supplement", "operation_id": "keep-original", "ticket_id": "B", "text": "修改",
         }), (202, {"code": "ACCEPTED", "operation_id": "keep-original", "ticket_id": "B"}))
+
+    def test_polled_channels_reach_published_ticket_with_original_package(self):
+        from noticehub.receivers import chaoxing_receiver as cx, dingtalk_receiver as dt, wechat_receiver as wx
+
+        settings = replace(
+            self.web.settings, wechat_enabled=True, dingtalk_enabled=True, chaoxing_enabled=True,
+            wechat_group_whitelist=("fixture@chatroom",), dingtalk_group_whitelist=("dt-course",),
+            chaoxing_group_whitelist=("cx-course",), chaoxing_cookie="fixture",
+        )
+        service = DigestService(settings, store=self.store, pushers=[])
+        stamp = datetime.now().astimezone().replace(microsecond=0)
+        text = "请提交实验报告"
+        dbs = self.store.path.parent / "message"
+        dbs.mkdir()
+        wx_db = dbs / "message_0.db"
+        with sqlite3.connect(wx_db) as conn:
+            table = wx.message_table_name("fixture@chatroom")
+            conn.execute(f"CREATE TABLE {table}(local_id, local_type INTEGER, real_sender_id, create_time INTEGER, message_content)")
+            conn.execute(f"INSERT INTO {table} VALUES (1, 1, NULL, ?, ?)", (int(stamp.timestamp()), text))
+        with patch.object(wx.WeChatLocalReader, "start", return_value=True):
+            service._start_wechat_reader()
+        reader = service._wechat_reader
+        reader._since = int(stamp.timestamp())
+        with patch.object(wx, "locate_storage", return_value=dbs.parent), \
+             patch.object(wx, "resolve_account_key", return_value=b"fixture"), \
+             patch.object(wx, "resolve_key", return_value=b"fixture"), \
+             patch.object(wx, "decrypt_database", return_value=wx_db.read_bytes()), \
+             patch.object(wx, "_safe_group_names", return_value={"fixture@chatroom": "微信测试群"}):
+            self.assertEqual(reader.scan_once(), 1)
+            self.assertEqual(reader.scan_once(), 0)
+
+        dt_dir = self.store.path.parent / "DBFiles"
+        dt_dir.mkdir()
+        with sqlite3.connect(dt_dir / "dingtalk.db") as conn:
+            conn.executescript("CREATE TABLE tbconversation(cid,title); CREATE TABLE tbmsg_000(cid,mid,senderId,createdAt INTEGER,contentType INTEGER,content);")
+            conn.execute("INSERT INTO tbconversation VALUES ('dt-course','钉钉测试群')")
+            conn.execute("INSERT INTO tbmsg_000 VALUES ('dt-course','m1','staff',?,1,?)",
+                         (int(stamp.timestamp() * 1000), json.dumps({"text": text})))
+        with patch.object(dt.DingTalkLocalReader, "start", return_value=True):
+            service._start_dingtalk_reader()
+        reader = service._dingtalk_reader
+        with patch.object(reader, "_locate_db_dir", return_value=dt_dir.parent), \
+             patch.object(reader, "_ensure_cipher"), patch.object(reader, "_rebuild_db", side_effect=lambda main, _wal: (main, (0, 0), 0)):
+            self.assertEqual(reader.scan_once(), 1)
+            self.assertEqual(reader.scan_once(), 0)
+
+        class Client:
+            def __init__(self, *_args, **_kwargs):
+                pass
+
+            def my_courses(self):
+                return [{"course_id": "cx-course", "course_name": "学习通测试课"}]
+
+            def notices(self):
+                service._chaoxing_reader.stop_event.set()
+                return notices
+
+        notes = [{"uuid": "m1", "courseId": "cx-course", "content": text, "sendTime": stamp.isoformat()}]
+        with patch.object(cx.ChaoxingReader, "start", return_value=True), patch.object(cx, "ChaoxingClient", Client):
+            for notices in ([], notes, notes):
+                service._start_chaoxing_reader()
+                service._chaoxing_reader._run()
+
+        self.assertEqual(self.store.seal_message_packages(stamp + timedelta(minutes=6)), 3)
+        host = self.web.execution
+        seen = {}
+        for _ in range(3):
+            package_id = self.store.next_package_delivery()
+            self.assertEqual(deliver_next_package(self.store, host), "ACK_UNKNOWN")
+            with patch("noticehub.queue.watchdog.now_local", return_value=datetime.now() + timedelta(seconds=10)):
+                self.assertEqual(deliver_next_package(self.store, host), "ACCEPTED")
+            status, ticket = self.request("/api/tickets/B")
+            self.assertEqual(status, 200)
+            status, package = self.request("/api/packages/" + package_id)
+            self.assertEqual(status, 200)
+            source = package["records"][0]["source"]
+            seen[source] = package_id
+            self.assertEqual([record["content"] for record in package["records"]], [text])
+            self.assertEqual(ticket["ticket"]["package_refs"], [{"id": package_id}])
+            self.tickets.pop(package_id)
+        self.assertEqual(set(seen), {"wechat", "dingtalk", "chaoxing"})
 
     def test_service_starts_its_watchdog_and_retries_without_a_manual_tick(self):
         task = {"kind": "new_task", "operation_id": "ll-1", "text": "自动交接任务"}
@@ -311,6 +397,64 @@ class Day2HttpTest(TestCase):
         self.assertEqual(self.request("/api/artifacts/B/other.txt")[0], 404)
         self.assertEqual(self.request("/api/artifacts/B/%2e%2e%2Fsecret")[0], 400)
 
+    def test_published_pdf_opens_inline_and_has_an_explicit_download(self):
+        folder = self.store.path.parent / "artifacts" / "B"
+        folder.mkdir(parents=True)
+        pdf = b"%PDF-1.7"
+        (folder / "交付.PDF").write_bytes(pdf)
+        (folder / "页面.html").write_bytes(b"<html></html>")
+        self.tickets["pkg"] = {"ticket_id": "B", "nodes": [{"kind": "result", "refs": [
+            {"kind": "artifact", "id": "B/交付.PDF"}, {"kind": "artifact", "id": "B/页面.html"},
+        ]}]}
+        for filename, query, response_type, disposition, content in (
+            ("交付.PDF", "", "application/pdf", "inline", pdf),
+            ("交付.PDF", "?download=1", "application/octet-stream", "attachment", pdf),
+            ("页面.html", "", "application/octet-stream", "attachment", b"<html></html>"),
+        ):
+            path = "/api/artifacts/B/" + quote(filename, safe="") + query
+            with urlopen(Request(self.base_url + path, headers={"X-Token": "web-secret"}), timeout=3) as response:
+                self.assertEqual(response.read(), content)
+                self.assertEqual(response.headers["Content-Type"], response_type)
+                self.assertTrue(response.headers["Content-Disposition"].startswith(disposition + ";"))
+                self.assertEqual(response.headers["X-Content-Type-Options"], "nosniff")
+
+    def test_office_preview_returns_converted_pdf_and_preserves_original_download(self):
+        from noticehub.execution.office_preview import OfficePreviewError
+        folder = self.store.path.parent / "artifacts" / "B"
+        folder.mkdir(parents=True)
+        original = b"original Word file"
+        (folder / "成果.docx").write_bytes(original)
+        self.tickets["pkg"] = {"ticket_id": "B", "nodes": [{"kind": "result", "refs": [
+            {"kind": "artifact", "id": "B/成果.docx"},
+        ]}]}
+        path = "/api/artifacts/B/" + quote("成果.docx", safe="")
+        headers = {"X-Token": "web-secret"}
+        pdf = b"%PDF-1.7"
+
+        @contextmanager
+        def convert(source, suffix, size):
+            self.assertEqual((source.read(), suffix, size), (original, ".docx", len(original)))
+            yield BytesIO(pdf), len(pdf)
+
+        with patch("noticehub.execution.office_preview.open_office_preview", side_effect=convert) as converter:
+            with urlopen(Request(self.base_url + path + "?preview=1", headers=headers), timeout=3) as response:
+                self.assertEqual(response.read(), pdf)
+                self.assertEqual(response.headers["Content-Type"], "application/pdf")
+                self.assertTrue(response.headers["Content-Disposition"].startswith("inline;"))
+            for query in ("", "?preview=1&download=1"):
+                with urlopen(Request(self.base_url + path + query, headers=headers), timeout=3) as response:
+                    self.assertEqual(response.read(), original)
+                    self.assertTrue(response.headers["Content-Disposition"].startswith("attachment;"))
+            self.assertEqual(self.request(path + "?preview=1", authenticated=False)[0], 401)
+            converter.assert_called_once()
+        with patch("noticehub.execution.office_preview.open_office_preview",
+                   side_effect=OfficePreviewError(503, "暂时无法预览")):
+            with self.assertRaises(HTTPError) as raised:
+                urlopen(Request(self.base_url + path + "?preview=1", headers=headers), timeout=3)
+            self.assertEqual(raised.exception.code, 503)
+            self.assertIn("下载原件", raised.exception.read().decode())
+            raised.exception.close()
+
     def test_workbench_can_read_the_note_referenced_by_a_ticket(self):
         note = {"note_id": "n-B", "ticket_id": "B", "session_id": "worker-B",
                 "created_at": "2026-11-23T09:00:00+08:00", "content": "正式笔记\n保留原话。",
@@ -339,7 +483,9 @@ class Day2HttpTest(TestCase):
         first = {"expected_markdown": "", "markdown": original}
         second = {"expected_markdown": original, "markdown": updated}
         self.assertEqual(self.request(path, first, authenticated=False)[0], 401)
-        self.assertEqual(self.request(path, first, extra_headers={"Origin": "https://example.test"})[0], 400)
+        self.assertEqual(self.request(path, first, extra_headers={"Origin": "https://example.test"}),
+                         (403, {"code": "AUTHORIZATION_REQUIRED"}))
+        self.assertEqual(self.memory_markdown, "")
         self.assertEqual(self.request(path, first, extra_headers={"Origin": self.base_url}),
                          (200, {"code": "OK", "markdown": original}))
         self.assertEqual(self.request(path, second), (200, {"code": "OK", "markdown": updated}))

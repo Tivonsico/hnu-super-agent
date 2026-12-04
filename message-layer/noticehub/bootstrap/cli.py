@@ -32,7 +32,9 @@ def configure_console() -> None:
 
 
 def load_settings(args: argparse.Namespace) -> Settings:
-    env_file = Path(args.env).expanduser() if getattr(args, "env", "") else DEFAULT_ENV
+    profile = Path.home() / "Library/Application Support/SuperDot/.env"
+    default_env = profile if sys.platform == "darwin" and profile.is_file() else DEFAULT_ENV
+    env_file = Path(args.env).expanduser() if getattr(args, "env", "") else default_env
     return Settings.from_env(env_file=env_file)
 
 

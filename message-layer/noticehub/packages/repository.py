@@ -129,7 +129,10 @@ def accept(connection: sqlite3.Connection, row: dict, position: int, rule: dict 
     return True
 
 
-def seal_due(connection: sqlite3.Connection, now: str, *, group_id: str | None = None, source: str | None = None) -> int:
+def seal_due(
+    connection: sqlite3.Connection, now: str, *, group_id: str | None = None,
+    source: str | None = None, account_id: str | None = None,
+) -> int:
     where = "sealed_at IS NULL AND closes_at<=?"
     params = (now,)
     if group_id is not None:
@@ -138,6 +141,9 @@ def seal_due(connection: sqlite3.Connection, now: str, *, group_id: str | None =
     if source is not None:
         where += " AND source=?"
         params += (source,)
+    if account_id is not None:
+        where += " AND account_id=?"
+        params += (account_id,)
     packages = connection.execute(
         "SELECT * FROM message_packages WHERE " + where + " ORDER BY closes_at,rowid", params,
     ).fetchall()

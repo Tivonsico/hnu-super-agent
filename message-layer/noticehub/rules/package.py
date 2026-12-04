@@ -55,9 +55,27 @@ def includes_own_qq_messages(rule: dict, group_id: str) -> bool:
     return rule["include_self"] and (not rule["group_ids"] or group_id in rule["group_ids"])
 
 
+KEYWORD_LIBRARY_EXPANDED = "keyword_library_expanded"
+ADDITIONAL_KEYWORDS = {
+    "学业": ["课", "题", "考", "卷", "写一篇", "写作", "读书笔记", "心得体会", "课程论文", "期末论文",
+           "文章", "结课", "答辩", "开题", "补考", "重修", "查重", "课程设计", "阶段测试"],
+    "行动": ["写", "交", "改", "发", "填", "传", "签", "报", "查", "打印", "签字", "盖章", "提交材料",
+           "报到", "签到", "打卡", "格式要求", "PDF", "命名格式", "确认收到", "回执"],
+    "通知": ["群公告", "更新", "变更", "安排", "安排表", "开会", "例会", "教室", "名单", "领取", "发放",
+           "请查收", "集合", "活动安排", "课程安排", "考试安排", "上课地点"],
+    "紧急": ["急", "务必", "必须", "尽快", "最迟", "过期", "今晚", "明早", "明天交", "下周交",
+           "当天提交", "逾期", "截止前", "马上", "临时通知", "不接受补交"],
+}
+
+
+def expand_keyword_library(library: dict) -> dict:
+    return {category: list(dict.fromkeys([*words, *ADDITIONAL_KEYWORDS[category]]))[:1000]
+            for category, words in library.items()}
+
+
 def default_keyword_library() -> dict:
     from qq_digest import ACADEMIC_WORDS, ACTION_WORDS, ADMIN_WORDS, URGENT_WORDS
-    return {
+    return expand_keyword_library({
         "学业": [*ACADEMIC_WORDS, "课堂练习", "随堂测试", "小测", "题单", "试卷", "题解", "刷题", "上机",
                "编程题", "设计题", "讲义", "课件", "预习题", "阅读清单", "文献综述", "调研提纲", "中期检查", "成绩复核"],
         "行动": [*ACTION_WORDS, "执行", "任务", "处理", "办理", "整理", "计算", "求和", "查找", "查询",
@@ -66,11 +84,11 @@ def default_keyword_library() -> dict:
                "值班表", "座位表", "分组", "调课", "停课", "补课", "延期", "改期", "地点变更", "结果公布"],
         "紧急": [*URGENT_WORDS, "从速", "抓紧", "限时", "限期", "倒计时", "即将关闭", "即将到期",
                "今日内", "今晚前", "下班前", "放学前", "最后一天", "最后一次提醒", "不再受理", "不再补报", "超时失效"],
-    }
+    })
 
 
 def default_screening() -> dict:
-    return parse_screening({"keywords": list(dict.fromkeys(word for words in default_keyword_library().values() for word in words)), "channels": {
+    return parse_screening({"keywords": list(dict.fromkeys(word for words in default_keyword_library().values() for word in words if len(word) > 1)), "channels": {
         source: {"enabled": True, "inherit": source != "qq"} for source in SCREENING_CHANNELS
     }})
 
@@ -87,7 +105,7 @@ def monitors(row: Any, rule: dict) -> bool:
 def triggers(row: Any, rule: dict) -> bool:
     if not monitors(row, rule):
         return False
-    if row["message_kind"] == "file":
+    if rule.get("mode") == "no_keywords" or row["message_kind"] == "file":
         return True
     text = row["content"].casefold()
     return row["message_kind"] == "text" and (
@@ -110,6 +128,9 @@ def _screening_words(value: Any, limit: int = 100) -> list[str]:
 def parse_screening(value: Any) -> dict:
     if not isinstance(value, dict) or not isinstance(value.get("channels", {}), dict):
         raise ValueError("请提供有效的渠道粗筛规则")
+    mode = value.get("mode", "keywords")
+    if mode not in ("keywords", "no_keywords"):
+        raise ValueError("请选择有效的关键词筛选模式")
     raw_channels = value.get("channels", {})
     if set(raw_channels) - set(SCREENING_CHANNELS):
         raise ValueError("粗筛规则含未知渠道")
@@ -136,6 +157,7 @@ def parse_screening(value: Any) -> dict:
         raise ValueError("请提供有效的通用组包时间")
     common = parse_rule(windows)
     return {
+        "mode": mode,
         "keywords": _screening_words(value.get("keywords", []), 4000),
         "windows": {key: common[key] for key in WINDOW_LIMITS},
         "channels": channels,
@@ -145,20 +167,22 @@ def parse_screening(value: Any) -> dict:
 def rule_for_channel(
     source: str, group_id: str, qq_rule: dict | None, screening: dict | None, *, qq_private: bool = False,
 ) -> dict | None:
+    common_mode = {"mode": screening.get("mode", "keywords")} if screening else {}
     if qq_private:
-        if screening is None or not screening["channels"]["qq"]["inherit"]:
+        if screening is None or (not screening["channels"]["qq"]["inherit"] and
+                                 common_mode.get("mode") != "no_keywords"):
             return None
-        return {**DEFAULT_RULE, **screening["windows"], "senders": [], "keywords": screening["keywords"]}
+        return {**DEFAULT_RULE, **screening["windows"], **common_mode, "senders": [], "keywords": screening["keywords"]}
     if source == "qq":
         if qq_rule is None or group_id not in qq_rule["group_ids"]:
             return None
         if screening is None or not screening["channels"][source]["inherit"]:
-            return qq_rule
-        return {**qq_rule, **screening["windows"], "keywords": screening["keywords"]}
+            return {**qq_rule, **common_mode}
+        return {**qq_rule, **screening["windows"], **common_mode, "keywords": screening["keywords"]}
     if screening is None or not screening["channels"][source]["enabled"]:
         return None
     channel = screening["channels"][source]
-    return {**DEFAULT_RULE, **(screening["windows"] if channel["inherit"] else channel["windows"]), "senders": channel["senders"],
+    return {**DEFAULT_RULE, **(screening["windows"] if channel["inherit"] else channel["windows"]), **common_mode, "senders": channel["senders"],
             "keywords": screening["keywords"] if channel["inherit"] else channel["keywords"]}
 
 

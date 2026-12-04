@@ -81,6 +81,9 @@ class PagedNapCat:
         self.pages = pages
         self.calls: list[tuple[str, int, int | None]] = []
 
+    def login_info(self) -> dict:
+        return dict(FakeNapCat.LOGIN)
+
     def group_history(self, group_id: str, count: int, message_seq: int | None = None) -> list[dict]:
         self.calls.append((group_id, count, message_seq))
         return self.pages[min(len(self.calls) - 1, len(self.pages) - 1)]
@@ -147,6 +150,27 @@ class CatchupTest(unittest.TestCase):
         self.assertEqual(self.backfill_with(client), 0)
         self.assertEqual(len(self.store.list_message_packages()), 1)
 
+    def test_older_catchup_can_trigger_its_own_package_while_live_window_is_open(self) -> None:
+        self.settings.group_whitelist = ("12345",)
+        self.store.save_package_rule({"include_self": True})
+        self.store.save_screening({"mode": "no_keywords", "keywords": ["作业"]})
+        self.store.insert_message(
+            msg_id="live", source="onebot", event="GROUP_MESSAGE_CREATE", group_id="12345",
+            account_id="999", sender_id="999", subscribed_qq=True, content="当前消息", received_at=NOW,
+        )
+        older = history_message("late", group="12345", post_type="message_sent",
+                                user="999", minutes_ago=180, text="之前漏收的消息")
+        older_followup = history_message("followup", group="12345", minutes_ago=179, text="补充材料")
+        client = FakeNapCat([older_followup, older])
+        self.assertEqual(self.backfill_with(client), 2)
+        self.assertEqual(self.backfill_with(client), 0)
+        self.store.seal_message_packages(NOW + dt.timedelta(minutes=6))
+        entries = {entry["trigger_msg_id"]: entry for entry in
+                   self.store.inbox_feed(source="qq", q="", limit=10, offset=0)}
+        self.assertEqual(set(entries), {"live", "onebot:12345:late"})
+        records = self.store.read_package(entries["onebot:12345:late"]["package_id"])["records"]
+        self.assertEqual([record["content"] for record in records], ["之前漏收的消息", "补充材料"])
+
     def test_due_window_can_collect_messages_while_startup_catchup_is_running(self) -> None:
         self.settings = make_settings(group_whitelist=("12345",), data_dir=Path(self.tmp.name))
         self.store.save_package_rule({"group_ids": ["12345"]})
@@ -200,6 +224,49 @@ class CatchupTest(unittest.TestCase):
         # 第二页必须带上第一页最小的 seq 才能继续往前翻。
         self.assertEqual(client.calls[1][2], 200)
 
+    def test_manual_history_respects_own_message_setting_for_subscribed_groups(self) -> None:
+        self.settings.group_whitelist = ("12345",)
+        own = history_message("own-range", group="12345", post_type="message_sent", user="999")
+        self.assertEqual(backfill_range(self.settings, self.store, client=PagedNapCat([[own]]))["inserted"], 0)
+        history_without_self_id = {**own, "post_type": "message"}
+        history_without_self_id.pop("self_id", None)
+        self.assertEqual(backfill_range(
+            self.settings, self.store, client=PagedNapCat([[history_without_self_id]]),
+        )["inserted"], 0)
+        self.store.save_package_rule({"include_self": True})
+        other = {**own, "group_id": "54321"}
+        self.assertEqual(backfill_range(self.settings, self.store, groups=["54321"],
+                                        client=PagedNapCat([[other]]))["inserted"], 0)
+        self.assertEqual(backfill_range(self.settings, self.store, client=PagedNapCat([[own]]))["inserted"], 1)
+
+    def test_manual_import_does_not_prevent_automatic_package_of_same_message(self) -> None:
+        self.settings.group_whitelist = ("12345",)
+        self.store.save_package_rule({"include_self": True})
+        self.store.save_screening({"mode": "no_keywords", "keywords": ["作业"]})
+        own = history_message("manually-imported", group="12345", post_type="message_sent",
+                              user="999", text="知道了")
+        self.assertEqual(backfill_range(self.settings, self.store, client=PagedNapCat([[own]]))["inserted"], 1)
+        self.assertEqual(self.store.list_message_packages(), [])
+        for _ in range(2):
+            self.assertEqual(self.backfill_with(FakeNapCat([own])), 0)
+        package, = self.store.list_message_packages()
+        self.assertEqual(self.store.next_package_delivery(), package["package_id"])
+        self.assertEqual(self.store.counts()["messages"], 1)
+
+    def test_own_history_message_can_trigger_without_keywords_and_is_deduplicated(self) -> None:
+        self.settings.group_whitelist = ("12345",)
+        self.store.save_package_rule({"include_self": True})
+        self.store.save_screening({"mode": "no_keywords", "keywords": ["作业"]})
+        own = history_message("own-catchup", group="12345", post_type="message_sent",
+                              user="999", self_id="", text="你好")
+        client = FakeNapCat([own])
+        self.assertEqual(self.backfill_with(client), 1)
+        package, = self.store.list_message_packages()
+        entry, = self.store.inbox_feed(source="qq", q="", limit=10, offset=0)
+        self.assertEqual(entry["trigger_msg_id"], "onebot:12345:own-catchup")
+        self.assertEqual(self.store.next_package_delivery(), package["package_id"])
+        self.assertEqual(self.backfill_with(client), 0)
+
     def test_backfill_range_cancel_preserves_inserted(self) -> None:
         message = history_message("cancel-me", message_seq=1)
         checks = iter((False, True))
@@ -210,6 +277,13 @@ class CatchupTest(unittest.TestCase):
         # 取消只是不再继续翻页，已经采进来的那条必须留着。
         self.assertEqual(result["inserted"], 1)
         self.assertEqual(self.store.counts()["messages"], 1)
+
+    def test_history_accepts_message_sent_only_for_the_enabled_login_account(self) -> None:
+        own = history_message("own", post_type="message_sent", user="999")
+        self.assertIsNotNone(history_to_record(own, self.settings, include_self=True))
+        self.assertIsNone(history_to_record(own, self.settings))
+        other = {**own, "user_id": "123"}
+        self.assertIsNone(history_to_record(other, self.settings, include_self=True))
 
     def test_history_record_keeps_segment_labels_and_origin_time(self) -> None:
         message = history_message("m6", message=[{"type": "image", "data": {"file": "a.png"}}])

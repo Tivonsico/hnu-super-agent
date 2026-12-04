@@ -104,6 +104,29 @@ class MessagePackageTest(unittest.TestCase):
             self.assertEqual({record["source"] for record in self.store.read_package(package_id)["records"]}, {source})
         self.assertEqual(self.store.inbox_feed(source="chaoxing", q="", limit=10, offset=0), [])
 
+    def test_no_keywords_bypasses_channel_keywords_but_keeps_sender_and_group_scope(self):
+        self.store.save_package_rule({"group_ids": ["12345"], "keywords": ["实验"], "roles": ["admin"]})
+        self.store.save_screening({"mode": "no_keywords", "keywords": ["作业"],
+                                   "channels": {"qq": {"inherit": False}}})
+        service = DigestService(Settings(group_whitelist=("12345",), data_dir=self.path.parent),
+                                store=self.store, pushers=[])
+        self.assertFalse(service.on_message(dict(
+            msg_id="unsubscribed", source="onebot", event="GROUP_MESSAGE_CREATE", group_id="23456",
+            received_at=self.at(0), account_id="83001", sender_id="24681", sender_role="admin", content="随便聊聊",
+        )))
+        self.message("unselected-member", 0, text="随便聊聊")
+        self.assertEqual(self.store.seal_message_packages(self.at(301)), 0)
+        self.message("selected-admin", 302, role="admin", kind="image", text="")
+        self.assertEqual(self.store.seal_message_packages(self.at(603)), 1)
+        entries = self.store.inbox_feed(source="qq", q="", limit=10, offset=0)
+        self.assertEqual([entry["trigger_msg_id"] for entry in entries], ["selected-admin"])
+        self.assertEqual(Store(self.path).get_screening()["mode"], "no_keywords")
+
+    def test_single_character_keyword_can_trigger_a_package(self):
+        self.store.save_package_rule({"group_ids": ["12345"], "keywords": ["交"]})
+        self.message("single-character", 0, role="admin", text="下周三交")
+        self.assertEqual(self.store.seal_message_packages(self.at(301)), 1)
+
     def test_subscribed_private_qq_uses_the_common_rule_only_after_opt_in(self):
         self.store.insert_message(
             msg_id="private-legacy", source="onebot", event="PRIVATE_MESSAGE_CREATE",
@@ -214,6 +237,8 @@ class MessagePackageTest(unittest.TestCase):
         self.assertEqual(self.store.seal_message_packages(self.at(190)), 1)
         second, _ = self.store.list_message_packages()
         self.assertEqual(second["context_package_refs"], [first["package_id"]])
+        raw = self.store.read_package(second["package_id"])
+        self.assertEqual(raw["context_package_refs"], [first["package_id"]])
         self.assertEqual(second["context"], [])
         self.assertEqual([row["msg_id"] for row in second["messages"]], ["new-trigger"])
 
