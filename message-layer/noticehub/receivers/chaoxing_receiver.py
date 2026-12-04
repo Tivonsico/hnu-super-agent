@@ -301,6 +301,64 @@ def to_record(course_id: str, course_name: str, notice_id: str, title: str, cont
     return {"msg_id": msg_id, "source": "chaoxing", "event": event, "group_id": str(course_id), "group_name": str(course_name), "sender_id": str(sender_id), "sender_name": str(sender_name), "ts": ts or now, "received_at": now, "content": "\n".join(part for part in (title.strip(), content.strip()) if part)}
 
 
+def notice_records(notices, courses):
+    """Normalize dated course notices with the same IDs for sync and history."""
+    items = notices.get("data") if isinstance(notices, dict) else notices
+    if isinstance(notices, dict) and "data" in notices and items is None:
+        items = []
+    if not isinstance(items, list):
+        raise ChaoxingError("无法识别学习通通知列表")
+    names = {str(row["course_id"]): str(row.get("course_name") or row["course_id"])
+             for row in courses if isinstance(row, dict) and row.get("course_id") is not None}
+    ids = {name: course_id for course_id, name in names.items()}
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        notice_id = str(item.get("uuid") or item.get("idCode") or item.get("id") or "")
+        if not notice_id:
+            continue
+        content = str(item.get("content") or "")
+        attachments = _notice_json(item.get("attachment"))
+        if isinstance(attachments, dict):
+            attachments = [attachments]
+        course_id = str(item.get("courseId") or item.get("courseid") or "")
+        detail_url = ""
+        for attachment in attachments if isinstance(attachments, list) else ():
+            if not isinstance(attachment, dict):
+                continue
+            raw = _notice_json(attachment.get("att_web", attachment))
+            if isinstance(raw, dict):
+                course_id = str(raw.get("courseId") or raw.get("courseid") or course_id)
+                detail_url = str(raw.get("url") or detail_url)
+        match = re.search(r"课程名称：([^：\n]+)", content)
+        course_hint = match.group(1).strip() if match else ""
+        course_id = course_id or ids.get(course_hint, "")
+        course_name = names.get(course_id) or course_hint or "未知课程"
+        try:
+            deadline = parse_deadline(content)
+        except ValueError:
+            deadline = None
+        body = content + (("\n截止时间：" + deadline) if deadline and deadline not in content else "")
+        stamp = str(item.get("sendTime") or item.get("insertTime") or "")
+        record = to_record(
+            course_id or "unknown", course_name, notice_id, str(item.get("title") or ""), body,
+            ts=stamp,
+        )
+        record["ts"] = stamp
+        if detail_url:
+            record["content"] += "\n详情：" + detail_url
+        yield notice_id, record, deadline
+
+
+def _notice_json(value):
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except ValueError:
+            return None
+    return value
+
+
 def chaoxing_status(settings, store=None) -> dict[str, Any]:
     """Return credential-free sync status shared with the local web UI."""
     lock = getattr(settings, "chaoxing_status_lock", None)
@@ -448,12 +506,11 @@ class ChaoxingReader:
 
     def _run(self) -> None:
         state = self.store.chaoxing_sync_state() if self.store else {"notice_ids": []}
-        baseline = not bool(state.get("notice_ids"))
+        baseline = not (state.get("initialized") or state.get("notice_ids"))
         while not self.stop_event.is_set():
             try:
                 client = ChaoxingClient(self.settings.chaoxing_cookie, timeout=self.settings.http_timeout, logger=self.logger)
                 notices = client.notices()
-                items = notices if isinstance(notices, list) else (notices.get("data") or []) if isinstance(notices, dict) else []
                 try:
                     course_rows = client.my_courses()
                 except ChaoxingAuthError:
@@ -462,40 +519,12 @@ class ChaoxingReader:
                     self.logger.warning("学习通课程列表读取失败，通知按正文尝试匹配：%s", exc)
                     course_rows = []
                 course_rows = [row for row in course_rows if isinstance(row, dict)]
-                course_names = {str(row.get("course_id")): str(row.get("course_name") or row.get("course_id")) for row in course_rows if row.get("course_id") is not None}
-                name_to_id = {name: course_id for course_id, name in course_names.items()}
                 seen = set(str(x) for x in state.get("notice_ids", []))
                 baseline_pushed = 0
-                for item in items:
-                    if not isinstance(item, dict): continue
-                    notice_id = str(item.get("uuid") or item.get("idCode") or item.get("id") or "")
-                    content = str(item.get("content") or "")
-                    attachments = item.get("attachment")
-                    if isinstance(attachments, str):
-                        try: attachments = json.loads(attachments)
-                        except (TypeError, ValueError): attachments = []
-                    if isinstance(attachments, dict): attachments = [attachments]
-                    course_id = ""
-                    detail_url = ""
-                    for attachment in attachments if isinstance(attachments, list) else []:
-                        if not isinstance(attachment, dict): continue
-                        raw = attachment.get("att_web", attachment)
-                        if isinstance(raw, str):
-                            try: raw = json.loads(raw)
-                            except (TypeError, ValueError): raw = {}
-                        if isinstance(raw, dict):
-                            course_id = str(raw.get("courseId") or raw.get("courseid") or course_id)
-                            detail_url = str(raw.get("url") or detail_url)
-                    match = re.search(r"课程名称：([^：\n]+)", content)
-                    course_name = course_names.get(course_id, "")
-                    if not course_id and match:
-                        course_name = match.group(1).strip()
-                        course_id = name_to_id.get(course_name, "")
-                    if not course_name: course_name = match.group(1).strip() if match else "未知课程"
-                    if not notice_id or notice_id in seen: continue
-                    if self.settings.chaoxing_group_whitelist and course_id not in self.settings.chaoxing_group_whitelist: continue
-                    deadline = parse_deadline(content)
-                    body = content + (("\n截止时间：" + deadline) if deadline and deadline not in content else "")
+                for notice_id, record, deadline in notice_records(notices, course_rows):
+                    record["ts"] = record["ts"] or record["received_at"]
+                    if notice_id in seen: continue
+                    if self.settings.chaoxing_group_whitelist and record["group_id"] not in self.settings.chaoxing_group_whitelist: continue
                     should_push = not baseline
                     if baseline and deadline:
                         try:
@@ -503,8 +532,6 @@ class ChaoxingReader:
                         except ValueError:
                             should_push = False
                     if should_push and (not baseline or baseline_pushed < 10):
-                        record = to_record(course_id or "unknown", course_name, notice_id, str(item.get("title") or ""), body, ts=str(item.get("sendTime") or item.get("insertTime") or ""))
-                        if detail_url: record["content"] += "\n详情：" + detail_url
                         self.on_message(record)
                         if baseline: baseline_pushed += 1
                     seen.add(notice_id)
@@ -512,9 +539,10 @@ class ChaoxingReader:
                     self.on_message(record)
                 if baseline:
                     self.logger.info("学习通通知已建立基线：%d 条", len(seen))
-                    baseline = False
+                state["initialized"] = True
                 state["notice_ids"] = list(seen)[-1000:]
                 if self.store: self.store.save_chaoxing_sync_state(state)
+                baseline = False
                 self._set_status(ok=True, expired=False, error="", synced_at=dt.datetime.now().astimezone().isoformat(timespec="seconds"))
                 self._last_logged_error = None
             except Exception as exc:

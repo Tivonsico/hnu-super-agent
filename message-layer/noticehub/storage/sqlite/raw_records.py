@@ -169,8 +169,11 @@ def read_package(
         "SELECT trigger_msg_id,payload FROM message_packages WHERE package_id=? AND sealed_at IS NOT NULL",
         (package_id,),
     ).fetchone()
+    context_refs: list[str] = []
     if package:
-        history = {message["msg_id"] for message in json.loads(package["payload"])["context"]}
+        payload = json.loads(package["payload"])
+        context_refs = payload.get("context_package_refs", [])
+        history = {message["msg_id"] for message in payload["context"]}
         members = connection.execute(
             "SELECT m.raw_id,r.parent_msg_id FROM package_raw_members m"
             " LEFT JOIN raw_records r ON r.raw_id=m.raw_id WHERE m.package_id=? ORDER BY m.member_order",
@@ -193,6 +196,8 @@ def read_package(
     batch = read_raw_in_batch(connection, list(roles), confirmed_user_senders=confirmed_user_senders)
     for record in batch["records"]:
         record["package_role"] = roles[record["ref"]["id"]]
+    if context_refs:
+        batch["context_package_refs"] = context_refs
     return batch
 
 

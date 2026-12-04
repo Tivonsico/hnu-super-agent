@@ -356,15 +356,10 @@ class PageStructureTest(unittest.TestCase):
         # 深浅两套都靠状态令牌，不各写一套颜色。
         self.assertNotIn(".notice-card[data-level]", PAGE_HTML.replace(".notice-card[data-level=info]", ""))
 
-    def test_notice_tint_is_customizable_below_the_accent_choice(self) -> None:
-        """「通知颜色」必须在设置 → 外观里、紧跟「强调色」之后，同一套圆点交互，存 localStorage。"""
+    def test_notice_tint_uses_saved_preference(self) -> None:
         appearance_html = PAGE_SOURCE.split("themeBox.innerHTML=", 1)[1][:6000]
         self.assertIn("pref-notice-tint", appearance_html)
-        self.assertLess(
-            appearance_html.index("pref-accent"),
-            appearance_html.index("pref-notice-tint"),
-            "通知颜色排在强调色下面（用户指定）",
-        )
+        self.assertIn("saveUiPreference({notice_tint: tint})", PAGE_HTML)
         self.assertIn('<legend>通知颜色</legend>', appearance_html)
         # 首个圆点是「跟随纸面」（data-tint 为空），后面五个与强调色同一套色相。
         self.assertIn('data-tint="" aria-label="跟随纸面"', appearance_html)
@@ -471,16 +466,9 @@ class PageStructureTest(unittest.TestCase):
         self.assertNotIn('id="rail-motion"', PAGE_HTML)
         self.assertNotIn("railToggleMotion", PAGE_SOURCE)
         self.assertIn('id="pref-motion-enabled"', PAGE_SOURCE)
-        # 动效 fieldset 必须挂在外观面板里：settings.js 里它拼在主题与强调色之间。
-        # 只在外观面板的 HTML 片段里比先后：整页里「强调色」在别处也出现。
         appearance_html = PAGE_SOURCE.split("themeBox.innerHTML=", 1)[1][:6000]
         self.assertIn("pref-motion-enabled", appearance_html)
-        self.assertIn("pref-accent", appearance_html)
-        self.assertLess(
-            appearance_html.index("pref-motion-enabled"),
-            appearance_html.index("pref-accent"),
-            "外观面板里动效开关排在强调色之前（与原型「主题 / 动态效果 / 强调色」一致）",
-        )
+        self.assertIn("pref-notice-tint", appearance_html)
 
     def test_push_channel_has_its_own_panel(self) -> None:
         # 推送通道原来塞在「托管设置」里，导航里那一项是死链；现在独立成面板。
@@ -688,21 +676,13 @@ class DashboardThemeTest(unittest.TestCase):
         light, dark = sorted((luminance(foreground), luminance(background)), reverse=True)
         return (light + 0.05) / (dark + 0.05)
 
-    def test_theme_overrides_are_explicit_and_ignore_system_preference(self) -> None:
-        css = self._current_stylesheet()
-        # 暗色有显式覆盖块；亮色就是 :root 的默认值（纸感本身就是亮色底），不再写第二份。
-        self.assertRegex(css, r"(?m)^html\[data-theme=dark\]\{")
-        self.assertRegex(css, r"(?m)^:root\{[^}]*color-scheme:light")
-        self.assertNotIn("html[data-theme=light]{", css)
-        self.assertNotIn("@media(prefers-color-scheme:dark)", css)
-        self.assertNotIn("html[data-theme=dark] :root", css)
-        self.assertNotIn("html[data-theme=light] :root", css)
-        options = re.findall(r'name="pref-theme" type="radio" value="([^"]+)"', PAGE_SOURCE)
-        self.assertEqual(options, ["auto", "light", "dark"])
-        # 默认跟随系统：首屏脚本必须读存储 + 系统偏好，二者都参与决定首帧。
-        self.assertIn("localStorage.getItem('nh_theme')", PAGE_SOURCE)
-        self.assertIn("window.matchMedia('(prefers-color-scheme:dark)')", PAGE_SOURCE)
-        self.assertIn("t==='dark'||(auto&&window.matchMedia", PAGE_SOURCE)
+    def test_console_uses_cream_independent_of_browser_and_system_theme(self) -> None:
+        self.assertIn('<html lang="zh-CN" data-theme="cream">', PAGE_HTML)
+        head = PAGE_HTML.split("</head>", 1)[0].split("<style>", 1)[0]
+        self.assertIn('name="theme-color" content="#F5F1E8"', head)
+        self.assertNotIn("nh_theme", head)
+        self.assertNotIn("prefers-color-scheme", head)
+        self.assertNotIn('id="pref-theme"', PAGE_SOURCE)
 
     def test_history_cancel_control_tracks_cancelled_terminal_state(self) -> None:
         self.assertIn('<button id="history-cancel" class="btn" type="button" hidden>取消导入</button>', PAGE_SOURCE)
@@ -866,24 +846,12 @@ class DashboardThemeTest(unittest.TestCase):
         self.assertNotIn("rgba(151,168,120,.11)", css)
         self.assertNotIn("rgba(200,178,110,.08)", css)
 
-    def test_theme_boots_before_first_paint_and_defaults_to_light(self) -> None:
-        head = PAGE_HTML.split("<head>", 1)[1].split("</head>", 1)[0]
-        first_script = head.split("<script>", 1)[1].split("</script>", 1)[0]
-        self.assertIn("nh_theme", first_script)
-        self.assertIn("document.documentElement.dataset.theme", first_script)
-        # 默认跟随系统：没存过（或选了 auto）就跟系统深浅，存过 light/dark 才固定。
-        self.assertIn("var dark=t==='dark'||(auto&&window.matchMedia", first_script)
-        self.assertIn("document.documentElement.dataset.theme=dark?'dark':'light'", first_script)
-        self.assertIn("prefers-color-scheme:dark", first_script)
-        self.assertIn('meta name="theme-color" content="#EDE7D6"', PAGE_HTML.split("</head>", 1)[0])
-        self.assertLess(head.index("nh_theme"), head.index("<style>"))
-        self.assertIn('id="pref-theme"', PAGE_SOURCE)
-        for value in ("light", "dark"):
-            self.assertIn('value="' + value + '"', PAGE_SOURCE)
-        self.assertNotIn('value="system"', PAGE_SOURCE)
-        self.assertNotIn("delete document.documentElement.dataset.theme", PAGE_SOURCE)
-        self.assertNotIn("localStorage.removeItem('nh_theme')", PAGE_SOURCE)
-        self.assertIn("function initThemePreference()", PAGE_SOURCE)
+    def test_appearance_is_applied_from_server_before_first_paint(self) -> None:
+        head = PAGE_HTML.split("</head>", 1)[0].split("<style>", 1)[0]
+        self.assertIn("/* SERVER_UI_PREFERENCES */{}", head)
+        self.assertIn("uiPreferences.font_scale", head)
+        self.assertIn("uiPreferences.motion", head)
+        self.assertIn("uiPreferences.notice_tint", head)
 
     @staticmethod
     def _all_css() -> str:
@@ -893,24 +861,10 @@ class DashboardThemeTest(unittest.TestCase):
             for block in PAGE_HTML.split("<style>")[1:]
         )
 
-    def test_theme_selector_is_a_previewed_radio_group_not_a_select(self) -> None:
-        """主题设置提供可辨识的浅色/深色预览单选卡片。"""
-        css = self._all_css()
-        self.assertIn('<fieldset id="pref-theme" class="theme-choice-list">', PAGE_SOURCE)
-        self.assertNotIn('id="pref-theme" aria-label="选择配色主题"', PAGE_SOURCE)
-        self.assertNotIn('<select id="pref-theme"', PAGE_SOURCE)
-        for value in ("auto", "light", "dark"):
-            self.assertIn(
-                '<input name="pref-theme" type="radio" value="' + value + '"', PAGE_SOURCE
-            )
-        self.assertNotIn('value="system"', PAGE_SOURCE)
-        # 颜色预览方块已删（用户要求）：选项卡只有文字。
-        self.assertNotIn("theme-preview", PAGE_SOURCE)
-        self.assertNotIn(".theme-preview", css)
-        self.assertIn(".theme-option:has(input:checked){border-color:var(--selection-edge);background:var(--selection-bg)}", css)
-        self.assertIn(".theme-option .theme-option-body strong,.theme-option .theme-option-body small{color:var(--ink)}", css)
-        # 卡片用 auto-fit 自适应：窄屏自然收成一列，不用再补一条窄屏规则。
-        self.assertIn(".theme-choice-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr))", css)
+    def test_appearance_keeps_font_size_and_motion_controls(self) -> None:
+        self.assertIn('id="pref-font-scale"', PAGE_SOURCE)
+        self.assertIn('id="pref-motion-enabled"', PAGE_SOURCE)
+        self.assertNotIn('id="pref-accent"', PAGE_SOURCE)
 
     def test_field_containers_are_block_level(self) -> None:
         """class="field" 之前在样式表里根本不存在，导致链接/输入框/按钮挤在一行互相压边。"""
@@ -1165,7 +1119,7 @@ class DashboardThemeTest(unittest.TestCase):
         settings_start = PAGE_SOURCE.index("function setMotionPreference")
         settings_end = PAGE_SOURCE.index("reducedMotionQuery.addEventListener", settings_start)
         setting = PAGE_SOURCE[settings_start:settings_end]
-        self.assertIn("localStorage.setItem('nh_motion'", setting)
+        self.assertIn("saveUiPreference({motion:", setting)
         self.assertNotIn("fetch(", setting)
         self.assertIn('id="pref-motion-enabled"', PAGE_SOURCE)
         css = self._current_stylesheet()
@@ -2239,17 +2193,13 @@ class TaskApiTest(unittest.TestCase):
             urllib.request.urlopen(self.base + "/floatball", timeout=5)
         self.assertEqual(caught.exception.code, 401)
 
-    def test_floatball_page_theme_defaults_to_light_like_main_page(self) -> None:
-        """浮球跟主页面同口径：不看系统深浅色，只有显式 data-theme=dark 才深色。"""
-        from noticehub.floatball.floatball_page import FLOATBALL_PAGE_HTML
+    def test_floatball_uses_the_same_cream_theme_as_console(self) -> None:
+        status, _, raw = self._raw_request("/floatball.html")
+        self.assertEqual(status, 200)
+        response = raw.decode("utf-8")
+        self.assertIn('data-theme="cream"', response)
+        self.assertIn('--paper:#FFFCF6', response)
 
-        page = FLOATBALL_PAGE_HTML
-        self.assertNotIn("prefers-color-scheme:dark", page)
-        self.assertIn("html[data-theme=dark]{", page)
-        self.assertIn(":root{color-scheme:light;--page:#EDE7D6", page)
-        self.assertIn('<html lang="zh-CN" data-theme="light">', page)
-        # 浮球页与主页面同一套连续曲率圆角（原生 corner-shape，旧内核自动退回圆弧）。
-        self.assertIn("@supports (corner-shape:squircle){*{corner-shape:squircle}}", page)
 
     def test_backup_requires_token_and_contains_only_a_valid_database(self) -> None:
         status, headers, body = self._raw_request("/api/backup", token="")
@@ -5428,8 +5378,29 @@ class TaskApiTest(unittest.TestCase):
             inbox_items.assert_not_called()
             inbox_counts.assert_not_called()
 
+    def test_ui_preferences_survive_reopen_and_migration_never_overwrites_saved_values(self) -> None:
+        path = "/api/settings/ui"
+        self.assertEqual(self._get(path, "secret")["preferences"], {})
+        self._post(path, {"patch": {"motion": "paused", "font_scale": "large",
+                                   "hidden_orders": {"ticket:visible": False}}})
+        self._post(path, {"migrate": True, "patch": {"motion": "on", "pinned_height": 350,
+                                                    "hidden_orders": {"ticket:visible": True, "ticket:archived": True}}})
+        self._post(path, {"patch": {"hidden_orders": {"ticket:other": True}}})
+        expected = {"motion": "paused", "font_scale": "large", "pinned_height": 350,
+                    "hidden_orders": {"ticket:visible": False, "ticket:archived": True, "ticket:other": True}}
+        self.assertEqual(Store(self.store.path).ui_preferences(), expected)
+        self.assertEqual(self._get(path, "secret")["preferences"], expected)
+        code, _, _ = self._raw_request(path, "POST", {"patch": {"font_scale": "<script>"}})
+        self.assertEqual(code, 400)
+        code, _, raw = self._raw_request("/")
+        self.assertEqual(code, 200)
+        self.assertIn(b'data-theme="cream"', raw)
+        self.assertIn(b'"motion": "paused"', raw)
+        self.assertIn(b'"ticket:archived": true', raw)
+
     def test_simplified_history_import_filters_new_history_in_the_same_job(self) -> None:
         group = "12345"
+        self.settings.group_whitelist = (group,)
         body = "关于实验报告的通知，请于周五前提交实验报告。"
 
         def import_batch(settings, store, **kwargs):
@@ -5441,7 +5412,7 @@ class TaskApiTest(unittest.TestCase):
 
         with mock.patch.object(webapp.catchup, "backfill_range", side_effect=import_batch):
             self.assertTrue(self._post("/api/history/fetch", {
-                "groups": [group], "since": "2026-11-22", "until": "2026-11-22", "classify": True,
+                "source": "qq", "groups": [group], "since": "2026-11-22", "until": "2026-11-22", "classify": True,
             })["started"])
             for _ in range(50):
                 status = self._get("/api/history/fetch/status", "secret")
@@ -5451,6 +5422,43 @@ class TaskApiTest(unittest.TestCase):
             self.assertTrue(status["result"]["ok"])
         feed = self._get("/api/inbox?feed=packages&source=qq", "secret")
         self.assertEqual([item["msg_id"] for item in feed["items"]], ["imported-notice"])
+
+    def test_history_dispatches_by_channel_and_deduplicates_only_dated_subscribed_records(self) -> None:
+        from noticehub.receivers import local_history
+
+        for channel in ("wechat", "dingtalk", "chaoxing"):
+            with self.subTest(channel=channel):
+                setattr(self.settings, f"{channel}_group_whitelist", ("s1",))
+                records = [
+                    {"msg_id": f"{channel}:{key}", "group_id": group, "ts": stamp, "event": "NOTICE_CREATE",
+                     "content": "关于实验报告的通知，请于周五前提交实验报告。"}
+                    for key, group, stamp in (
+                        ("old", "s1", "2026-11-21T23:59:59"),
+                        ("valid", "s1", "2026-11-22T23:59:59.900"),
+                        ("new", "s1", "2026-11-23T00:00:00"),
+                        ("undated", "s1", ""),
+                        ("unsubscribed", "s2", "2026-11-22T12:00:00"),
+                    )
+                ]
+                self.assertEqual(self._get(f"/api/history/groups?source={channel}", "secret")["groups"],
+                                 [{"group_id": "s1", "name": "s1", "selected": True}])
+                payload = {"source": channel, "groups": ["s1"], "since": "2026-11-22", "until": "2026-11-22", "classify": True}
+                code, _, _ = self._raw_request("/api/history/fetch", "POST", {**payload, "groups": ["s2"]})
+                self.assertEqual(code, 400)
+                with mock.patch.object(local_history, "_read_records", return_value=(records, "")) as reader:
+                    for inserted in (1, 0):
+                        self.assertTrue(self._post("/api/history/fetch", payload)["started"])
+                        for _ in range(50):
+                            status = self._get("/api/history/fetch/status", "secret")
+                            if not status["running"]:
+                                break
+                            time.sleep(0.01)
+                        self.assertTrue(status["result"]["ok"])
+                        self.assertEqual(status["result"]["inserted"], inserted)
+                        self.assertEqual(status["result"]["scanned"], 1)
+                    self.assertEqual(reader.call_args.args[1:4], (channel, ["s1"], dt.datetime(2026, 11, 22)))
+                feed = self._get(f"/api/inbox?feed=packages&source={channel}", "secret")
+                self.assertEqual([item["msg_id"] for item in feed["items"]], [f"{channel}:valid"])
 
     def test_history_job_reports_progress_and_excludes_a_second_import(self) -> None:
         history_started = threading.Event()
@@ -6201,7 +6209,7 @@ class TaskApiTest(unittest.TestCase):
         self.server.settings.env_file = env_path
         result = self._post(
             "/api/settings",
-            {"llm_provider": "deepseek", "llm_api_key": "sk-test-abcd1234"},
+            {"llm_provider": "deepseek", "llm_api_key": " sk-test-\tabcd 12\n34 "},
         )
         self.assertTrue(result["ok"])
         llm = result["llm"]
@@ -6274,7 +6282,12 @@ class TaskApiTest(unittest.TestCase):
         for payload in (
             {"llm_provider": "no-such-provider"},
             {"llm_provider": "deepseek"},
+            {"llm_provider": "deepseek", "llm_api_key": "无效 Key"},
+            {"llm_provider": "deepseek", "llm_api_key": " \t\n "},
             {"llm_provider": "custom", "llm_api_key": "sk-x", "llm_endpoint": "api.example.com/v1"},
+            {"llm_provider": "custom", "llm_api_key": "sk-x", "llm_model": "m", "llm_endpoint": "https://example.test/v1?x=1"},
+            {"llm_provider": "custom", "llm_api_key": "sk-x", "llm_model": "m", "llm_endpoint": "https://name@example.test/v1"},
+            {"llm_provider": "custom", "llm_api_key": "sk-x", "llm_model": "m", "llm_endpoint": "https://example.test:bad/v1"},
             {"llm_provider": "custom", "llm_api_key": {"nested": "no"}},
             {"llm_provider": "custom", "llm_api_key": "sk-x", "llm_endpoint": "https://api.example.com/v1/chat/completions"},
         ):

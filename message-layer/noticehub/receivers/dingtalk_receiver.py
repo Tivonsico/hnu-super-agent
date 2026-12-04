@@ -646,7 +646,8 @@ class DingTalkLocalReader:
             raise RuntimeError("钉钉本地数据库解密或读取失败") from exc
 
     def _read_messages(
-        self, db_bytes: bytes, since_ms: int, progress: Callable[[str], None] | None = None
+        self, db_bytes: bytes, since_ms: int, progress: Callable[[str], None] | None = None,
+        *, groups: list[str] | None = None,
     ) -> tuple[list[dict[str, Any]], int]:
         fd, name = tempfile.mkstemp(prefix="qq-digest-dt-", suffix=".db")
         db_path = Path(name)
@@ -664,14 +665,16 @@ class DingTalkLocalReader:
                     for row in connection.execute("SELECT cid,title FROM tbconversation")
                 }
                 names: dict[str, str] = {}
+                group_filter = " AND cid IN ({})".format(",".join("?" for _ in groups)) if groups else ""
                 for shard in range(128):
                     if progress and shard % 8 == 0:
                         progress(f"读取消息表 {shard + 1}/128")
                     table = f"tbmsg_{shard:03d}"
                     try:
                         rows = connection.execute(
-                            f"SELECT cid,mid,senderId,createdAt,contentType,content FROM {table} WHERE createdAt >= ? ORDER BY createdAt,mid",
-                            (max(0, int(since_ms)),),
+                            f"SELECT cid,mid,senderId,createdAt,contentType,content FROM {table} WHERE createdAt >= ?"
+                            f"{group_filter} ORDER BY createdAt,mid",
+                            (max(0, int(since_ms)), *(groups or ())),
                         ).fetchall()
                     except sqlite3.OperationalError as error:
                         if "no such table" in str(error).lower():
@@ -707,6 +710,31 @@ class DingTalkLocalReader:
                 db_path.unlink()
             except FileNotFoundError:
                 pass
+
+    def read_history(self, groups: list[str], since_ms: int, progress: Callable[[str], None]) -> list[dict[str, Any]]:
+        if not groups:
+            return []
+        db_dir = self._locate_db_dir()
+        if db_dir is None:
+            raise RuntimeError(_no_db_dir_message())
+        self._ensure_cipher(db_dir)
+        source = db_dir / "DBFiles"
+        main, wal = source / "dingtalk.db", source / "dingtalk.db-wal"
+
+        def signature(path: Path) -> tuple[int, int, int] | None:
+            try:
+                stat = path.stat()
+                return stat.st_ino, stat.st_mtime_ns, stat.st_size
+            except FileNotFoundError:
+                return None
+
+        before = signature(main), signature(wal)
+        progress("重建钉钉历史快照")
+        snapshot, _, _ = self._rebuild_db(_read_shared(main), _read_shared(wal) if before[1] else b"")
+        if before != (signature(main), signature(wal)):
+            raise RuntimeError("钉钉数据库读取期间发生变化，请重新导入")
+        records, _ = self._read_messages(snapshot, since_ms, progress, groups=groups)
+        return records
 
     def scan_once(self) -> int:
         db_dir = self._locate_db_dir()

@@ -1,18 +1,40 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="cream">
 <head>
 <meta charset="utf-8">
-<meta name="theme-color" content="#F7F8FA">
+<meta name="theme-color" content="#F5F1E8">
 <script>
-var themeLabels = {light:'淡蓝',cream:'奶白',sage:'鼠尾草绿',dark:'深色',auto:'跟随系统'};
-function themeChoice(value) { return Object.hasOwn(themeLabels,value) ? value : 'light'; }
-function renderTheme(value) {
-  var theme = value === 'auto' ? (window.matchMedia('(prefers-color-scheme:dark)').matches ? 'dark' : 'light') : value;
-  document.documentElement.dataset.theme = theme;
-  var meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.content = {light:'#F7F8FA',cream:'#F5F1E8',sage:'#EDF2EC',dark:'#111318'}[theme];
+var uiPreferences = /* SERVER_UI_PREFERENCES */{};
+var uiPreferenceMigration = {};
+function storedPreference(key) {
+  try { return localStorage.getItem(key); } catch (error) { return null; }
 }
-try{renderTheme(themeChoice(localStorage.getItem('nh_theme')));var a=localStorage.getItem('nh_accent');if(a){var pa=JSON.parse(a);if(pa&&/^#[0-9a-f]{6}$/i.test(pa.a)&&pa.a!=='#2459D3'){document.documentElement.style.setProperty('--user-accent',pa.a);}}var n=localStorage.getItem('nh_notice_tint');if(n){document.documentElement.style.setProperty('--notice-tint',n);}var fw=localStorage.getItem('nh_feed_width');document.documentElement.dataset.feedWidth=(fw==='narrow'||fw==='wide'||fw==='full')?fw:'standard';var fs=localStorage.getItem('nh_font_scale');document.documentElement.dataset.fontScale=(fs==='large'||fs==='xlarge')?fs:'default';}catch(e){document.documentElement.dataset.theme='light';}</script>
+function importPreference(key, legacy, choices) {
+  var value = storedPreference(legacy);
+  if (!Object.hasOwn(uiPreferences, key) && choices.includes(value)) {
+    uiPreferences[key] = uiPreferenceMigration[key] = value;
+  }
+}
+importPreference('motion', 'nh_motion', ['paused','on']);
+importPreference('font_scale', 'nh_font_scale', ['default','large','xlarge']);
+importPreference('feed_width', 'nh_feed_width', ['standard','narrow','wide','full']);
+importPreference('notice_tint','nh_notice_tint',['','#5C6B44','#8B5E74','#B0713F','#5E7B8B','#6E6A5E']);
+var legacyHeight = Number(storedPreference('qq_digest_pinned_height'));
+if (!Object.hasOwn(uiPreferences,'pinned_height') && Number.isInteger(legacyHeight) && legacyHeight >= 120 && legacyHeight <= 720) {
+  uiPreferences.pinned_height = uiPreferenceMigration.pinned_height = legacyHeight;
+}
+try {
+  var hidden = JSON.parse(storedPreference('superdot:workbench:hidden') || '[]');
+  if (!Object.hasOwn(uiPreferences,'hidden_orders') && Array.isArray(hidden)) {
+    var orders = Object.fromEntries(hidden.filter(id => typeof id === 'string' && /^(ticket|local):[A-Za-z0-9_-]{1,128}$/.test(id)).slice(0,2000).map(id => [id,true]));
+    if (Object.keys(orders).length) uiPreferences.hidden_orders = uiPreferenceMigration.hidden_orders = orders;
+  }
+} catch (error) {}
+document.documentElement.dataset.feedWidth = uiPreferences.feed_width || 'standard';
+document.documentElement.dataset.fontScale = uiPreferences.font_scale || 'default';
+if (uiPreferences.motion === 'paused') document.documentElement.dataset.motion = 'paused';
+if (uiPreferences.notice_tint) document.documentElement.style.setProperty('--notice-tint',uiPreferences.notice_tint);
+</script>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
@@ -162,7 +184,12 @@ input,select,textarea{font:inherit;color:inherit;font-size:var(--fs-3)}
 a{color:var(--teal)}
 ::selection{background:var(--selection-bg);color:var(--ink)}
 :focus:not(:focus-visible){outline:none}
-:focus-visible{outline:2px solid var(--selection-edge);outline-offset:2px}
+:focus-visible{outline:2px solid var(--focus-indicator,#2459D3);outline-offset:2px}
+html[data-theme=dark]{--focus-indicator:#9DBAFF}
+:is(summary,[role=tab]):focus-visible{
+  outline:none;text-decoration:underline 2px var(--focus-indicator,#2459D3);text-underline-offset:.28em;
+}
+[role=tab][aria-selected=true]:focus-visible{text-decoration-color:currentColor}
 button:disabled,input:disabled,select:disabled{cursor:not-allowed;opacity:.5}
 summary::-webkit-details-marker{display:none}
 .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
@@ -515,7 +542,7 @@ details.section[open]>summary::after{transform:rotate(90deg)}
    「已保存」「已检查」等提示（11px）差了一档。统一到与 .setting-note 同值。 */
 #sync-help,#push-result,#llm-result,#groups-message{font-size:var(--fs-3);line-height:1.55}
 /* 微信取密钥：首选让 agent 代做——这句要能整句复制，所以单独成块、可一键全选 */
-.wx-agent-ask code{display:block;padding:var(--space-2) var(--space-3);border:1px solid var(--line);border-radius:var(--r-2);background:var(--paper);color:var(--ink);font-size:var(--fs-3);line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere;user-select:all}
+.wx-agent-ask code{display:block;padding:var(--space-2) var(--space-3);border:1px solid var(--line);border-radius:var(--r-2);background:var(--paper);color:var(--ink);font-size:var(--fs-3);line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
 .kv{display:flex;align-items:baseline;justify-content:space-between;gap:var(--space-3);padding:var(--space-2) 0;border-bottom:1px dashed var(--line);font-size:var(--fs-3)}
 .kv span:first-child{color:var(--dim)}
 .kv span:last-child{color:var(--text);text-align:right}
@@ -633,7 +660,8 @@ input[type=checkbox]:disabled{opacity:.42;cursor:not-allowed}
 .history-controls{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2);margin-bottom:var(--space-2)}
 #history-floor-note{white-space:pre-line}
 #history-floor-note:empty,#history-group-note:empty{display:none}
-.history-actions label,.history-controls label{display:inline-flex;align-items:center;gap:var(--space-2);color:var(--dim);font-size:var(--fs-2)}
+.history-actions label,.history-controls label,.history-source-label{display:inline-flex;align-items:center;gap:var(--space-2);color:var(--dim);font-size:var(--fs-2)}
+.history-source-label{margin-bottom:var(--space-2)}
 /* 设置页群选择区按内容自然增高，整页只保留一条垂直滚动轴；
    回溯页的 #history-groups 仍在 220px 内滚动，行为不变。 */
 .history-groups,.group-list{display:grid;gap:var(--space-1);padding:var(--space-1);border:1px solid var(--line);border-radius:var(--r-2);background:var(--paper)}
@@ -856,12 +884,12 @@ input[type=checkbox]:disabled{opacity:.42;cursor:not-allowed}
   position:sticky;top:calc(var(--island-pad) + var(--space-4));
   padding-right:var(--space-1);
 }
-.settings-subnav .grp{
-  display:flex;align-items:center;gap:var(--space-2);min-height:44px;
-  padding:var(--space-2) var(--space-3);border-radius:var(--r-2);
-  list-style:none;cursor:pointer;color:var(--ink);font-size:var(--fs-5);font-weight:700;line-height:1.35;
+.settings-subnav .settings-nav-heading{margin:0}
+.settings-subnav .grp,.settings-subnav button.grp{
+  display:flex;align-items:center;min-height:44px;width:100%;margin:0;
+  padding:var(--space-2) var(--space-3);border:1px solid transparent;border-radius:var(--r-2);
+  color:var(--ink);font-size:var(--fs-5);font-weight:700;line-height:1.35;
 }
-.settings-subnav .grp{margin:0;cursor:default}
 .settings-subnav button:hover{background:var(--teal-soft)}
 html[data-theme=dark] .settings-subnav button:hover{background:var(--paper-sink)}
 .settings-nav-group:only-child nav,.settings-nav-group>nav:only-child{margin:0;padding:0;border:0}
@@ -913,8 +941,12 @@ html[data-theme=dark] .settings-subnav button:hover{background:var(--paper-sink)
   grid-column:2;margin:0 0 var(--space-4);
   border:1px solid var(--line);border-radius:var(--r-3);background:var(--paper-raise);overflow:visible;
 }
-#tab-settings .settings-category-title{margin:0;padding:14px 20px 4px;font-size:var(--fs-5);color:var(--dim)}
-#tab-settings .settings-group-body{padding:0 var(--space-4) var(--space-2)}
+#tab-settings .settings-group{--settings-card-inset:clamp(12px,2vw,24px)}
+#tab-settings .settings-category-title{
+  margin:0;padding:var(--space-2) var(--settings-card-inset) var(--space-1);
+  font-size:var(--fs-5);line-height:1.35;color:var(--dim);
+}
+#tab-settings .settings-group-body{padding-inline:var(--settings-card-inset)}
 #tab-settings .settings-group-body>[data-setting-anchor]{
   border:0;box-shadow:none;margin:0;padding:0;background:transparent;border-radius:0;
 }
@@ -922,7 +954,8 @@ html[data-theme=dark] .settings-subnav button:hover{background:var(--paper-sink)
 #tab-settings .settings-group-body .settings-card{border-top:1px solid var(--line)}
 #tab-settings .settings-group-body>[data-setting-anchor]:first-child .settings-card{border-top:0}
 #tab-settings .settings-group-body .settings-card>summary{
-  display:flex;align-items:center;min-height:44px;padding:8px 2px;font-size:var(--fs-4);
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+  min-height:40px;padding:var(--space-1) 0;font-size:var(--fs-4);line-height:1.4;
 }
 #tab-settings .settings-group-body :is(.section-title,.panel-heading h2){color:var(--ink);font-size:var(--fs-5)}
 #tab-settings .settings-group[hidden]{display:none}
@@ -930,7 +963,8 @@ html[data-theme=dark] .settings-subnav button:hover{background:var(--paper-sink)
   cursor:pointer;font-size:var(--fs-5);font-weight:600;color:var(--ink);
 }
 .settings-card>summary::marker{color:var(--faint)}
-.settings-card[open]>summary{margin-bottom:var(--space-3)}
+#tab-settings .settings-card[open]>summary{margin-bottom:var(--space-1)}
+#tab-settings details[open]>:nth-child(1 of :not(summary,[hidden],.sr-only)){margin-block-start:0}
 #tab-settings .section-head{display:block;margin:0 0 var(--space-2);padding:0;border:0}
 #tab-settings .section-rule{display:none}
 #tab-settings .section-title{margin:0 0 var(--space-2);font-family:var(--font-serif);font-weight:600;font-size:var(--fs-6);letter-spacing:0}
@@ -1031,11 +1065,11 @@ html[data-theme=dark] .settings-subnav button:hover{background:var(--paper-sink)
   padding:var(--space-4);
 }
 /* 卡片内的字段行共用同一条左右内缩线（卡片 padding + 行自身 0 横向内边距） */
-#tab-settings .field{padding:var(--space-3) 0}
+#tab-settings .field{padding:var(--space-2) 0}
 #tab-settings :is(.field,.preference){border-bottom:0}
 #tab-settings .group-category>.group-list{border:0;background:transparent}
 .brand-text strong{color:var(--accent-strong)}
-.settings-subsection,.settings-extra{margin-top:var(--space-3);padding-top:var(--space-3)}
+.settings-subsection,.settings-extra{margin-top:var(--space-2);padding-top:var(--space-1)}
 .settings-extra>summary{cursor:pointer;font-size:var(--fs-3);font-weight:500}
 .package-rule{margin-bottom:var(--space-4)}
 .package-rule h3{margin:0 0 var(--space-3)}
@@ -1594,8 +1628,6 @@ html[data-theme=dark] :is(#tab-settings,#tab-inbox,#tab-tasks){color:var(--ink);
   @keyframes panel-open{from{opacity:.3;transform:translateY(-2px)}to{opacity:1;transform:none}}
 }
 @media(max-width:640px){
-  #tab-settings .settings-group-body{padding-inline:var(--space-2)}
-  #tab-settings .settings-group-body>[data-setting-anchor]{padding-inline:var(--space-3)}
   #tab-settings .field>input:not([type=checkbox], [type=radio]),#tab-settings .field>select{min-width:0}
 }
 
@@ -1771,7 +1803,7 @@ html[data-theme=dark] :is(#tab-settings,#tab-inbox,#tab-tasks){color:var(--ink);
 .inbox-row-body{min-width:0;flex:1}
 #tab-inbox .inbox-row-meta{gap:0 4px;margin:0 0 3px}
 .inbox-row-meta dt{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
-#tab-inbox .inbox-row-meta dd{font-size:12px;color:var(--dim)}
+#tab-inbox .inbox-row-meta dd{font-size:12px;color:var(--ink)}
 #tab-inbox .inbox-row-meta .inbox-field+.inbox-field::before{display:inline;content:"·";margin:0}
 #tab-inbox .inbox-title{font-size:15px;font-weight:550}
 #tab-inbox .inbox-card-panel{margin-inline-start:26px}
@@ -1801,12 +1833,11 @@ html[data-theme=cream] #pref-accent{display:none}
 /* Shared alignment for settings editors and the inbox composer. */
 #tab-settings .settings-group{background:var(--paper-raise);border-radius:12px}
 
-#tab-settings .settings-group-body{padding:0 clamp(12px,2vw,24px) 8px}
-#tab-settings .settings-group-body>[data-setting-anchor]{padding:0;border:0;background:transparent}
-#tab-settings .settings-card{padding:0 0 4px}
-#tab-settings .settings-card[open]{padding-bottom:16px}
-#tab-settings .settings-card>summary{justify-content:space-between;gap:12px}
-#tab-settings .settings-card>summary::after{content:"";width:6px;height:6px;border:solid var(--dim);border-width:0 1px 1px 0;transform:rotate(45deg);margin-right:4px}
+#tab-settings .settings-card[open]{padding-bottom:var(--space-2)}
+#tab-settings .settings-card>summary::after{
+  content:"";flex:none;width:6px;height:6px;margin-inline:0 4px;
+  border:solid var(--dim);border-width:0 1px 1px 0;transform:rotate(45deg);
+}
 #tab-settings .settings-card[open]>summary::after{transform:rotate(225deg)}
 #tab-settings .preference:has(>input[type=checkbox]){display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:40px}
 #tab-settings .preference>input[type=checkbox]{order:1;margin-inline-start:auto}
@@ -1821,14 +1852,21 @@ html[data-theme=cream] #pref-accent{display:none}
 #tab-settings .package-rule-windows input{width:100%}
 #inbox-bulk #inbox-selection-count{margin-right:auto;color:var(--dim);font-size:13px}
 #tab-inbox .inbox-filter-bar,#tab-inbox .inbox-channel-panel{margin-bottom:8px}
-@media(max-width:640px){#tab-settings .llm-form{grid-template-columns:minmax(0,1fr)}#tab-settings .settings-group-body{padding-inline:12px}}
+@media(max-width:640px){#tab-settings .llm-form{grid-template-columns:minmax(0,1fr)}}
 .editor-footer{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
 .cx-save-row:has(#cx-save[hidden]) button{display:none}
 .inbox-package-json{white-space:pre-wrap;overflow-wrap:anywhere}
+#memory-settings-form fieldset{margin:0 0 var(--space-2);padding:0;border:0;min-width:0}
+#memory-settings-form legend{padding:0;margin-bottom:var(--space-2);font-weight:600}
+.memory-setting-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,245px),1fr));gap:var(--space-2) var(--space-3)}
+.memory-setting-grid .field{display:grid;align-content:start;gap:var(--space-1);min-width:0}
+#memory-settings-form small{color:var(--dim)}
+#memory-habits{display:block;width:100%;resize:vertical}
+#memory-settings-directory{margin-top:var(--space-2)}
+#memory-settings-directory .wb-node-copy{white-space:pre-wrap;overflow-wrap:anywhere}
 </style>
 <style>.btn[data-select-list],.btn.bulk-link{background:transparent;border:0;box-shadow:none;color:var(--dim);font-size:.875rem;min-height:1.75rem;padding:.15rem .45rem}.btn[data-select-list]:hover,.btn.bulk-link:hover{text-decoration:underline;color:inherit}.package-rule legend .btn{margin-inline-start:.45rem;vertical-align:middle}.keyword-choices{display:flex;flex-wrap:wrap;gap:.7rem;padding:.5rem 0}.keyword-chip{position:relative;display:inline-flex;border:1px solid #8998ab;border-radius:.55rem;padding:.3rem .65rem}.keyword-chip label{display:inline-flex;align-items:center;gap:.35rem;cursor:pointer}.keyword-remove{position:absolute;right:-.45rem;top:-.65rem;border-radius:50%;border:1px solid #aaa;background:white;color:#923334;width:1.45rem;height:1.45rem;cursor:pointer;line-height:1}.keyword-chip:has(.keyword-remove){margin:.2rem}.keyword-chip input{width:auto;accent-color:var(--accent-strong)}
-.keyword-chip:focus-within{outline:2px solid currentColor;outline-offset:2px}
-#channel-screening h3{margin:1.1rem 0 .65rem}#channel-screening .channel-switch{display:flex;flex-wrap:wrap;gap:.3rem;margin-bottom:.85rem}.channel-switch button{font:inherit;border:1px solid currentColor;border-radius:.45rem;background:transparent;color:inherit;padding:.35rem .9rem;cursor:pointer}.channel-switch button[aria-pressed="true"]{background:var(--accent-strong);color:var(--on-accent);border-color:var(--accent-strong)}#channel-screening section[hidden],#channel-screening [data-custom][hidden]{display:none}#channel-screening [data-screening-channel]{padding:.75rem 0}#channel-screening .preference{margin-block:.5rem}.scope-manual{display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;margin-block:.8rem}.scope-manual input{flex:1 1 12rem;min-width:0;max-width:26rem}.scope-manual button{flex:none}</style>
+#channel-screening h3{margin:var(--space-3) 0 var(--space-2)}#channel-screening fieldset>h3:first-child{margin-top:0}#channel-screening .channel-switch{display:flex;flex-wrap:wrap;gap:.3rem;margin-bottom:.85rem}.channel-switch button{font:inherit;border:1px solid currentColor;border-radius:.45rem;background:transparent;color:inherit;padding:.35rem .9rem;cursor:pointer}.channel-switch button[aria-pressed="true"]{background:var(--accent-strong);color:var(--on-accent);border-color:var(--accent-strong)}#channel-screening section[hidden],#channel-screening [data-custom][hidden]{display:none}#channel-screening [data-screening-channel]{padding:0}#channel-screening .preference{margin-block:.5rem}.scope-manual{display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;margin-block:.8rem}.scope-manual input{flex:1 1 12rem;min-width:0;max-width:26rem}.scope-manual button{flex:none}</style>
 </head>
 <body>
 <div id="token-hint" class="token-hint" role="alert" hidden></div>
@@ -2137,11 +2175,15 @@ html[data-theme=cream] #pref-accent{display:none}
           <div class="inbox-pagination"><button id="inbox-more" class="btn" type="button" hidden>加载更多</button></div>
         </section>
         </div>
-        <details id="inbox-history" class="surface secondary-disclosure"><summary>导入 QQ 群聊历史</summary>
+        <details id="inbox-history" class="surface secondary-disclosure"><summary>导入历史消息</summary>
           <div class="history-grid">
             <div>
+              <label class="history-source-label">渠道<select id="history-source">
+                <option value="qq">QQ 群聊</option><option value="wechat">微信会话</option>
+                <option value="dingtalk">钉钉会话</option><option value="chaoxing">学习通课程通知</option>
+              </select></label>
               <p id="history-group-note" class="history-status" role="status" aria-live="polite"></p>
-              <button type="button" class="btn" data-select-list="#history-groups">全选</button><div id="history-groups" class="history-groups" role="group" aria-label="选择已订阅的 QQ 群"></div>
+              <button type="button" class="btn" data-select-list="#history-groups">全选</button><div id="history-groups" class="history-groups" role="group" aria-label="选择已订阅的会话或课程"></div>
             </div>
             <div>
               <div class="history-controls">
@@ -2163,9 +2205,12 @@ html[data-theme=cream] #pref-accent{display:none}
             <input id="settings-search" class="input" type="search" role="searchbox" autocomplete="off" spellcheck="false" placeholder="搜索设置项" aria-controls="tab-settings" aria-describedby="settings-search-count">
             <p id="settings-search-count" class="settings-search-count" role="status" aria-live="polite"></p>
           </div>
-          <div class="settings-nav-group"><nav>
-            <button type="button" data-goto="llm">模型与 API Key</button>
-          </nav></div>
+          <div class="settings-nav-group"><h2 class="settings-nav-heading">
+            <button class="grp" type="button" data-goto="llm">模型与 API Key</button>
+          </h2></div>
+          <div class="settings-nav-group"><h2 class="settings-nav-heading">
+            <button class="grp" type="button" data-goto="memory">记忆管理</button>
+          </h2></div>
           <div class="settings-nav-group"><h2 class="grp">渠道与规则</h2><nav>
             <button type="button" data-goto="rules">通用封包与关键词</button>
             <button type="button" data-goto="qq">QQ 接入</button>
@@ -2183,9 +2228,9 @@ html[data-theme=cream] #pref-accent{display:none}
             <button type="button" data-goto="calendar">用 iPhone 日历看截止时间</button>
             <button type="button" data-goto="mobile">用手机 App 看工单</button>
           </nav></div>
-          <div class="settings-nav-group"><nav>
-            <button type="button" data-goto="appearance">主题与动效</button>
-          </nav></div>
+          <div class="settings-nav-group"><h2 class="settings-nav-heading">
+            <button class="grp" type="button" data-goto="appearance">主题与动效</button>
+          </h2></div>
           <div class="settings-nav-group"><h2 class="grp">系统设置</h2><nav>
             <button type="button" data-goto="health">服务状态</button>
             <button type="button" data-goto="backup">数据备份</button>
@@ -2200,6 +2245,51 @@ html[data-theme=cream] #pref-accent{display:none}
             </div>
           </section>
         <div class="settings-body"></div>
+          <section class="surface hosting-settings" data-setting-anchor="memory" data-setting-static="1" id="settings-memory">
+            <h2 class="section-title">记忆管理</h2>
+            <form id="memory-settings-form">
+              <fieldset disabled>
+                <legend>整理规则</legend>
+                <div class="memory-setting-grid">
+                  <label class="field">确认成果后多久提炼 Note（分钟）
+                    <input name="note_delay_minutes" type="number" min="0" max="1440" step="1" required>
+                    <small>设为 0 即立即提炼。此设置适用于之后确认的成果。</small>
+                  </label>
+                  <label class="field">Dreamer 整理策略
+                    <select name="review_strategy">
+                      <option value="either">达到天数或条数时提醒</option>
+                      <option value="time">仅按等待天数提醒</option>
+                      <option value="count">仅按累计条数提醒</option>
+                    </select>
+                  </label>
+                  <label class="field" data-memory-threshold="time">最早待整理 Note 的等待天数
+                    <input name="review_days" type="number" min="1" max="90" step="1" required>
+                  </label>
+                  <label class="field" data-memory-threshold="count">待整理 Note 的累计条数
+                    <input name="review_count" type="number" min="1" max="100" step="1" required>
+                  </label>
+                </div>
+                <p class="connect-hint">达到条件后，Dreamer 会发出整理邀请。你同意后，它会整理本批尚未处理的 Note。</p>
+                <label class="field" for="memory-habits">我的工作习惯</label>
+                <textarea class="input" id="memory-habits" name="habits" rows="5" maxlength="4000" aria-describedby="memory-habits-example"></textarea>
+                <p id="memory-habits-example" class="connect-hint">例如，撰写实验报告时，先列实验结论，再说明数据依据。交付文档时，同时提供 Word 原件和 PDF。</p>
+                <details class="wb-evidence">
+                  <summary>按问题填写</summary>
+                  <div class="wb-evidence-body memory-setting-grid">
+                    <label class="field">你希望答复采用怎样的结构？<input class="input" data-habit="答复结构" type="text" maxlength="300"></label>
+                    <label class="field">交付文件时，有哪些格式或命名要求？<input class="input" data-habit="交付要求" type="text" maxlength="300"></label>
+                    <label class="field">哪些事项需要先征求你的意见？<input class="input" data-habit="需先确认的事项" type="text" maxlength="300"></label>
+                    <div><button class="btn" id="memory-habits-insert" type="button">加入工作习惯</button></div>
+                  </div>
+                </details>
+                <button class="btn primary" type="submit">保存记忆设置</button>
+              </fieldset>
+              <p class="connect-hint" id="memory-settings-status" role="status"></p>
+              <button class="btn" id="memory-settings-retry" type="button" hidden>重新读取</button>
+            </form>
+            <div id="memory-settings-directory"></div>
+          </section>
+
           <section class="surface hosting-settings" data-setting-anchor="onboarding" data-setting-static="1">
             <h2 class="section-title">新手指南</h2>
             <button id="onboarding-open" class="btn" type="button">打开新手指南</button>
@@ -2302,6 +2392,7 @@ function scrollTargetIntoView(target, behavior) {
   // 「托管状态」是实时摘要而不是设置项，它没有导航项也不进组，留在最上面。
   var SETTINGS_GROUPS = [
     {key: "ai", title: "AI API Key 配置", anchors: ["llm"]},
+    {key: "memory", title: "记忆管理", anchors: ["memory"]},
     {key: "channels", title: "渠道与规则", anchors: ["rules","qq","groups","wechat","wechat-subscriptions","dingtalk","dingtalk-subscriptions","chaoxing","chaoxing-subscriptions","setup"]},
     {key: "push", title: "手机通知设置", anchors: ["push","calendar","mobile"]},
     {key: "appearance", title: "外观设置", anchors: ["appearance"]},
@@ -2659,32 +2750,29 @@ function scrollTargetIntoView(target, behavior) {
 <script src="js/pair.js"></script>
 <script src="js/lab-rules.js"></script>
 <script src="js/settings.js"></script>
+<script src="/js/memory-settings.js"></script>
 <script src="js/guide.js"></script>
 <script src="js/start-guide.js"></script>
 <script>
 var motionPreferencePaused = false;
 var reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
-try { motionPreferencePaused = localStorage.getItem('nh_motion') === 'paused'; } catch (error) {}
+motionPreferencePaused = uiPreferences.motion === 'paused';
 if (motionPreferencePaused) document.documentElement.setAttribute('data-motion', 'paused');
 function motionIsPaused() { return motionPreferencePaused || reducedMotionQuery.matches; }
 function updateMotionNote() {
   var note = document.getElementById('pref-motion-note');
-  if (note) note.textContent = reducedMotionQuery.matches ? '系统减少动态效果设置已生效' : '仅保存在此浏览器';
+  if (note) note.textContent = reducedMotionQuery.matches ? '系统减少动态效果设置已生效' : '保存在本机 SuperDot';
 }
 function setMotionPreference(enabled) {
   motionPreferencePaused = !enabled;
   if (motionPreferencePaused) document.documentElement.setAttribute('data-motion', 'paused');
   else document.documentElement.removeAttribute('data-motion');
-  var persisted = true;
-  try { localStorage.setItem('nh_motion', motionPreferencePaused ? 'paused' : 'on'); }
-  catch (error) { persisted = false; }
   updateMotionNote();
-  if (!persisted) { var note = document.getElementById('pref-motion-note'); if (note) note.textContent = '无法保存到此浏览器'; }
+  saveUiPreference({motion: motionPreferencePaused ? 'paused' : 'on'});
 
 }
 reducedMotionQuery.addEventListener('change', function () { updateMotionNote(); });
 
-// 主题默认浅色（没选过就是浅色）；只有在「外观」里点过深色才切，选择保存在此浏览器。
 let petPaletteWrite = Promise.resolve();
 function syncPetPalette() {
   if (!['localhost','127.0.0.1','[::1]'].includes(location.hostname)) return;
@@ -2700,55 +2788,33 @@ function syncPetPalette() {
   })).catch(() => {});
 }
 window.addEventListener('load',syncPetPalette);
-function setThemePreference(value) {
-  var next = themeChoice(value);
-  renderTheme(next);
-  syncPetPalette();
-  var persisted = true;
-  try { localStorage.setItem('nh_theme', next); }
-  catch (error) { persisted = false; }
-  var note = document.getElementById('pref-theme-note');
-  var label = themeLabels[next];
-  if (note) note.textContent = persisted ? ('当前：' + label + '（仅保存在此浏览器）') : '无法保存到此浏览器';
-}
-// 强调色：五档预设写 --teal / --teal-soft，深浅主题共用；--teal 同时是主按钮的颜色。
-var NH_ACCENTS = ['#2459D3', '#8B5E74', '#B0713F', '#5E7B8B', '#6E6A5E'];
-function initAccentPreference() {
-  var box = document.getElementById('pref-accent');
-  if (!box) return;
-  var saved = null;
-  try { var raw = localStorage.getItem('nh_accent'); if (raw) saved = JSON.parse(raw); } catch (error) {}
-  var buttons = Array.prototype.slice.call(box.querySelectorAll('.accent-swatch'));
-  var apply = function (button, persist) {
-    var accent = button.getAttribute('data-accent') || '';
-    var style = document.documentElement.style;
-    if (button === buttons[0]) style.removeProperty('--user-accent');
-    else style.setProperty('--user-accent', accent);
-    buttons.forEach(function (item) { item.setAttribute('aria-checked', item === button ? 'true' : 'false'); });
-    if (!persist) return;
-    syncPetPalette();
-    try { localStorage.setItem('nh_accent', JSON.stringify({a: accent})); } catch (error) {}
-  };
-  var initial = buttons[0];
-  if (saved && saved.a) {
-    var found = buttons.filter(function (b) { return b.getAttribute('data-accent') === saved.a; })[0];
-    if (found) initial = found;
-  }
-  if (initial) apply(initial, false);
-  buttons.forEach(function (button) {
-    button.addEventListener('click', function () { apply(button, true); });
-    button.addEventListener('keydown', function (event) {
-      if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); apply(button, true); }
-    });
+let uiPreferenceWrite = Promise.resolve();
+function saveUiPreference(patch, migrate) {
+  const hidden = patch.hidden_orders;
+  if (!migrate && hidden) uiPreferences.hidden_orders = Object.assign({}, uiPreferences.hidden_orders, hidden);
+  else if (!migrate) Object.assign(uiPreferences, patch);
+  const write = uiPreferenceWrite.then(() => api('/api/settings/ui', {
+    method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({patch, migrate: !!migrate})
+  })).then(result => {
+    if (!result.ok) throw new Error('显示设置保存失败');
+    return true;
+  }).catch(() => {
+    showFeedback('显示设置未保存，请重试。', 'error', () => saveUiPreference(patch, migrate));
+    return false;
   });
+  uiPreferenceWrite = write;
+  return write;
 }
+window.addEventListener('load', function () {
+  if (Object.keys(uiPreferenceMigration).length) void saveUiPreference(uiPreferenceMigration, true);
+});
+
 // 通知颜色：只调右上角悬浮通知那层磨砂玻璃的色。与强调色同一套圆点交互（data-tint + aria-checked），
 // 存 localStorage（nh_notice_tint）；「跟随纸面」清掉覆盖，卡片底色回落到 --notice-tint 的默认值。
 function initNoticeTintPreference() {
   var box = document.getElementById('pref-notice-tint');
   if (!box) return;
-  var saved = null;
-  try { saved = localStorage.getItem('nh_notice_tint'); } catch (error) {}
+  var saved = uiPreferences.notice_tint;
   var buttons = Array.prototype.slice.call(box.querySelectorAll('.accent-swatch'));
   var apply = function (button, persist) {
     var tint = button.getAttribute('data-tint') || '';
@@ -2756,7 +2822,7 @@ function initNoticeTintPreference() {
     else document.documentElement.style.removeProperty('--notice-tint');
     buttons.forEach(function (item) { item.setAttribute('aria-checked', item === button ? 'true' : 'false'); });
     if (!persist) return;
-    try { if (tint) localStorage.setItem('nh_notice_tint', tint); else localStorage.removeItem('nh_notice_tint'); } catch (error) {}
+    saveUiPreference({notice_tint: tint});
   };
   var initial = buttons[0];
   if (saved) {
@@ -2771,33 +2837,6 @@ function initNoticeTintPreference() {
     });
   });
 }
-function initThemePreference() {
-  var fieldset = document.getElementById('pref-theme');
-  if (!fieldset) return;
-  var saved = 'light';
-  try { saved = themeChoice(localStorage.getItem('nh_theme')); } catch (error) {}
-  fieldset.querySelectorAll('input[name="pref-theme"]').forEach(function (input) {
-    input.checked = input.value === saved;
-    input.addEventListener('change', function () {
-      if (!input.checked) return;
-      setThemePreference(input.value);
-    });
-  });
-  // 「跟随系统」时，系统在页面开着的时候切深浅也要跟着动（不需要刷新）。
-  if (window.matchMedia) {
-    var media = window.matchMedia('(prefers-color-scheme:dark)');
-    var onSchemeChange = function () {
-      var current = 'light';
-      try { current = themeChoice(localStorage.getItem('nh_theme')); } catch (error) {}
-      if (current === 'auto') setThemePreference('auto');
-    };
-    if (media.addEventListener) media.addEventListener('change', onSchemeChange);
-    else if (media.addListener) media.addListener(onSchemeChange);
-  }
-  var note = document.getElementById('pref-theme-note');
-  if (note) note.textContent = '当前：' + themeLabels[saved] + '（仅保存在此浏览器）';
-}
-
 /* 字号档位：写一个 data-font-scale 到 <html> 上，CSS 里 --font-scale 跟着变，
    字阶与间距一起放大（见样式表「字号档位」那一段）。head 里的内联脚本已经先设过一次，
    这里负责面板上的选中态与改动后的保存，页面加载时不会闪一下小字再变大。 */
@@ -2806,17 +2845,13 @@ var FONT_SCALES = {default: 1, large: 1.25, xlarge: 1.5};
 function setFontScale(scale) {
   var key = FONT_SCALES[scale] ? scale : 'default';
   document.documentElement.dataset.fontScale = key;
-  try { localStorage.setItem('nh_font_scale', key); } catch (error) {}
+  saveUiPreference({font_scale: key});
 }
 
 function initFontScalePreference() {
   var fieldset = document.getElementById('pref-font-scale');
   if (!fieldset) return;
-  var saved = 'default';
-  try {
-    var stored = localStorage.getItem('nh_font_scale');
-    if (FONT_SCALES[stored]) saved = stored;
-  } catch (error) {}
+  var saved = uiPreferences.font_scale || 'default';
   var inputs = fieldset.querySelectorAll('input[name="pref-font-scale"]');
   Array.prototype.forEach.call(inputs, function (input) {
     input.checked = input.value === saved;
@@ -2828,7 +2863,7 @@ function initFontScalePreference() {
       var anchorTop = fieldset.getBoundingClientRect().top;
       setFontScale(input.value);
       var note = document.getElementById('pref-font-scale-note');
-      if (note) note.textContent = '当前：' + input.closest('.theme-option').querySelector('strong').textContent + '（仅保存在此浏览器）';
+      if (note) note.textContent = '当前：' + input.closest('.theme-option').querySelector('strong').textContent + '（保存在本机 SuperDot）';
       var delta = fieldset.getBoundingClientRect().top - anchorTop;
       // 用 instant 而不是默认的 smooth（html 上写了 scroll-behavior:smooth），否则又滑一段。
       if (Math.abs(delta) >= 1) window.scrollBy({top: delta, behavior: 'instant'});
@@ -3341,20 +3376,30 @@ function renderHistoryGroups(groups) {
     label.appendChild(el('span', '', group.name + ' · ' + group.group_id));
     root.appendChild(label);
   });
-  document.getElementById('history-group-note').textContent = groups.length ? '' : '请先在设置中订阅要导入的 QQ 群。';
+  document.getElementById('history-group-note').textContent = groups.length ? '' : '请先在设置中订阅要导入的会话或课程。';
 }
+
+var historyGroupRequest = 0;
+var historyGroupsLoadedFor = '';
+var historyPollTimer = null;
+var historyPollActive = false;
 
 function loadHistoryGroups() {
   var note = document.getElementById('history-group-note');
-  note.textContent = '正在读取可选群…';
-  api('/api/napcat/groups?order=conversation').then(function (data) {
-    if (!data.ok || !Array.isArray(data.groups)) throw new Error(data.error || '群列表暂不可用');
-    var groups = data.groups.filter(function (group) { return group && group.selected && group.group_id !== undefined && group.group_id !== null; }).map(function (group) {
-      return {group_id: String(group.group_id), name: String(group.name || group.group_id), selected: group.selected === true};
-    });
-    renderHistoryGroups(groups);
+  var source = document.getElementById('history-source').value;
+  var request = ++historyGroupRequest;
+  if (source !== historyGroupsLoadedFor) renderHistoryGroups([]);
+  note.textContent = '正在读取订阅…';
+  api('/api/history/groups?source=' + encodeURIComponent(source)).then(function (data) {
+    if (request !== historyGroupRequest) return;
+    if (!data.ok || !Array.isArray(data.groups)) throw new Error(data.error || '订阅列表暂不可用');
+    renderHistoryGroups(data.groups);
+    historyGroupsLoadedFor = source;
+    if (source === 'chaoxing' && data.groups.length) {
+      note.textContent = '可导入学习通当前提供的课程通知。';
+    }
   }).catch(function (error) {
-    note.textContent = '无法读取 QQ 群聊。' + error.message;
+    if (request === historyGroupRequest) note.textContent = '无法读取订阅。' + error.message;
   });
 }
 
@@ -3366,12 +3411,15 @@ var historyCancelPending = false;
 
 function setHistoryButtonsBusy(busy) {
   document.getElementById('history-fetch').disabled = busy;
+  document.getElementById('history-source').disabled = busy;
 }
 
 function historyResultSummary(result) {
   var failures = (result.groups || []).filter(function (group) { return group.error; });
   return '已导入 ' + Number(result.inserted || 0) + ' 条消息。' +
-    (failures.length ? '有 ' + failures.length + ' 个群未能导入。' + failures[0].error : '') + (result.error || '');
+    (failures.length ? '有 ' + failures.length + ' 项未能导入。' + failures[0].error : '') +
+    ((result.groups || []).some(function (group) { return group.capped; }) ? '已达本次读取上限，请缩短日期范围后重新导入。' : '') +
+    (result.error || '');
 }
 
 function showHistoryJob(status) {
@@ -3398,14 +3446,22 @@ function showHistoryJob(status) {
 }
 
 function pollHistoryJob() {
+  if (historyPollActive || historyPollTimer !== null) return;
+  historyPollActive = true;
   api('/api/history/fetch/status').then(function (status) {
+    historyPollActive = false;
+    if (!status.running && !status.result) return;
     showHistoryJob(status);
     if (status.running) {
-      window.setTimeout(pollHistoryJob, 1000);
+      historyPollTimer = window.setTimeout(function () {
+        historyPollTimer = null;
+        pollHistoryJob();
+      }, 1000);
     } else if (status.result) {
       loadInbox(false);
     }
   }).catch(function (error) {
+    historyPollActive = false;
     document.getElementById('history-job').hidden = false;
     document.getElementById('history-job-note').textContent = '任务状态读取失败：' + error.message;
     setHistoryButtonsBusy(false);
@@ -3431,9 +3487,10 @@ function cancelHistoryJob() {
 document.getElementById('history-cancel').onclick = cancelHistoryJob;
 
 function startHistoryJob() {
+  var source = document.getElementById('history-source').value;
   var groups = selectedHistoryGroups();
-  if (!groups.length) {
-    document.getElementById('history-group-note').textContent = '请至少选择一个群。';
+  if (historyGroupsLoadedFor !== source || !groups.length) {
+    document.getElementById('history-group-note').textContent = '请至少选择一个已订阅的会话或课程。';
     return;
   }
   var dates = historyDates();
@@ -3441,12 +3498,12 @@ function startHistoryJob() {
     document.getElementById('history-floor-note').textContent = '请选择有效的开始和结束日期。';
     return;
   }
-  var payload = {groups: groups, since: dates.since, until: dates.until, classify: true};
+  var payload = {source: source, groups: groups, since: dates.since, until: dates.until, classify: true};
   document.getElementById('history-floor-note').textContent = '';
   setHistoryButtonsBusy(true);
   var box = document.getElementById('history-job');
   box.hidden = false;
-  document.getElementById('history-job-title').textContent = '正在导入群聊消息';
+  document.getElementById('history-job-title').textContent = '正在导入历史消息';
   document.getElementById('history-job-note').textContent = '';
   var progress = document.getElementById('history-progress');
   progress.removeAttribute('value');
@@ -3571,12 +3628,13 @@ function renderInboxItem(item) {
   heading.appendChild(title);
   var stateLabels = {
     recorded: '已收录', sealed: '已封包', queued: '排队中', routing: '处理中',
-    linked: '已关联工单', ignored: '已忽略', failed: '处理失败',
-    accepted: '执行端已接管', retry_wait: '等待重试'
+    linked: '已关联工单', ignored: '已忽略', failed: '处理失败，等待重试',
+    accepted: '执行端已收包', retry_wait: '等待重试'
   };
-  var state = item.state === 'linked' || item.state === 'ignored' ? item.state : item.delivery_state || item.state;
+  var state = ['linked', 'ignored', 'failed'].includes(item.state) ? item.state : item.delivery_state || item.state;
   var status = el('span', 'inbox-state', stateLabels[state] || '—');
   status.dataset.state = state || '';
+  if (state === 'accepted') status.title = '执行端已收到消息包，尚未关联工单。';
   status.prepend(el('span', 'sr-only', '状态 '));
   heading.appendChild(status);
   if (!item.archived) {
@@ -3870,10 +3928,9 @@ function loadInboxTab() {
 document.getElementById('inbox-history').addEventListener('toggle', function () {
   if (!this.open) return;
   loadHistoryGroups();
-  api('/api/history/fetch/status').then(function (status) { if (status.running) pollHistoryJob(); }).catch(function (error) {
-    document.getElementById('history-group-note').textContent = error.message;
-  });
+  pollHistoryJob();
 });
+document.getElementById('history-source').onchange = loadHistoryGroups;
 
 function setInboxSource(source) {
   inboxState.source = source;
@@ -4057,10 +4114,10 @@ loadTasks();
 function initPinnedResize(){
   var panel=document.getElementById('pinned-panel'), list=document.getElementById('pinned-list'), handle=document.getElementById('pinned-resize');
   if(!panel||!list||!handle)return;
-  var storeKey='qq_digest_pinned_height', min=120, max=720, fallback=280;
+  var min=120, max=720, fallback=280;
   function value(){return parseInt(handle.getAttribute('aria-valuenow'),10)||fallback;}
-  function apply(next,persist){var height=Math.max(min,Math.min(max,Math.round(next))); list.style.maxHeight=height+'px'; handle.setAttribute('aria-valuenow',String(height)); if(persist){try{localStorage.setItem(storeKey,String(height));}catch(error){}}}
-  var saved=0; try{saved=parseInt(localStorage.getItem(storeKey)||'0',10)||0;}catch(error){saved=0;}
+  function apply(next,persist){var height=Math.max(min,Math.min(max,Math.round(next))); list.style.maxHeight=height+'px'; handle.setAttribute('aria-valuenow',String(height)); if(persist)saveUiPreference({pinned_height:height});}
+  var saved=uiPreferences.pinned_height;
   apply(saved||fallback,false);
   var dragging=false, startY=0, startHeight=fallback;
   handle.addEventListener('pointerdown',function(event){if(event.pointerType==='mouse'&&event.button!==0)return; dragging=true; startY=event.clientY; startHeight=value(); panel.classList.add('is-resizing'); if(handle.setPointerCapture){try{handle.setPointerCapture(event.pointerId);}catch(error){}} event.preventDefault();});
