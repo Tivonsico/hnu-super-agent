@@ -120,6 +120,7 @@ test("Dreamer 从正式 Note 追查 DSH 转发、工单节点和原件，区分�
   const feedback = { operation: "feedback", operation_id: "reply-A", ticket_id: "A", node_id: "A/result",
     text: "以后课堂汇报都用学校模板。" } as const
   assert.equal((await writer.action(feedback)).code, "ACCEPTED")
+  await writer.waitForPackageWork()
   const operationDelivery = encoder.deliveries[0]
   const { note_id, session_id } = JSON.parse(operationDelivery.text)
   const otherRelay = JSON.stringify({ ...JSON.parse(operationDelivery.text), note_id: "other-note",

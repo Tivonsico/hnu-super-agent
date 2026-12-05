@@ -221,6 +221,7 @@ export const dsh: Record<string, ScenarioFn> = {
       await new Promise(r => setTimeout(r, 30))
       release()
       const [, act] = await Promise.all([handleP, actP])
+      await o.waitForPackageWork()
       t.check("ROUTE_REVIEW 复判 + routerBashGuard 实拦 + 并发补充零写锁异常", act.status === 202 && bashDenied && wCalls >= 2)
       return await snapOf(o)
     } finally { await dispose(); await rm(root, { recursive: true, force: true }) }

@@ -267,6 +267,7 @@ test("确认从原 Worker 的 steer 追加 Note 指令并限制实际工具调�
     assert.ok(events.some(event => event.type === "tool/result" && JSON.stringify(event.data).includes("本轮只筛选并提交 Note")))
     assert.ok(!(await files.ticket(ticketId))?.nodes.some(node => node.node_id === "Confirm/blocked"))
     assert.equal((await host.action({ operation: "supplement", operation_id: "after-confirm", ticket_id: ticketId, text: "更新报名时间。" })).code, "ACCEPTED")
+    await host.waitForPackageWork()
     assert.equal(adapter.requests.length, 3)
     assertAppendOnly(note, adapter.requests[2])
     const confirm = (await files.ticket(ticketId))?.nodes.find(node => node.kind === "confirm")

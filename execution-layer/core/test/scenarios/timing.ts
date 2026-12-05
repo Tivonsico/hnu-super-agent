@@ -27,7 +27,8 @@ export const timing: Record<string, ScenarioFn> = {
       const rPromise = tracedHttp(http, t, "user", "POST", "/tickets/actions", { operation: "supplement", operation_id: "u-steer", ticket_id: tid, text: "加赞助商 logo。" })
       await new Promise(r => setTimeout(r, 20))
       release()
-      const [r] = await Promise.all([rPromise, o.waitForPackageWork()])
+      const r = await rPromise
+      await o.waitForPackageWork()
       t.check("队列串行交付且同轮沿用独立稳定 note_id", r.status === 202 && rawLoop.deliveries.filter(d => d.sessionId === workerSessionId(tid)).length === 2 && notes.length === 2 && notes[0] !== notes[1])
       return await snapOf(o)
     } finally { await rm(root, { recursive: true, force: true }) }
@@ -118,7 +119,8 @@ export const timing: Record<string, ScenarioFn> = {
       const rPromise = tracedHttp(http, t, "user", "POST", "/tickets/actions", { operation: "supplement", operation_id: "u-live-st", ticket_id: tid, text: sup })
       await new Promise(r => setTimeout(r, 20))
       release()
-      const [r] = await Promise.all([rPromise, o.waitForPackageWork()])
+      const r = await rPromise
+      await o.waitForPackageWork()
       t.check("运行态 steer 成功且最终成果包含补充口号", r.status === 202 && matchPattern(resultText(await o.getTicket(tid)), must))
       return await snapOf(o)
     } finally { await rm(root, { recursive: true, force: true }) }

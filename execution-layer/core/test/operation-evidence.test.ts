@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { mkdtemp, readFile, rm } from "node:fs/promises"
+import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Files } from "../src/files.ts"
@@ -33,20 +33,19 @@ async function fixture(t: { after: (callback: () => Promise<void>) => void }) {
   return files
 }
 
-test("宿主按 ID 回读原话及首次接收时间，投递中断、重启与重投均不改时间", async t => {
+test("后台派发中断后保留原话及首次接收时间，重投不重复交付", async t => {
   const files = await fixture(t)
-  const first = start(files, () => monday, [async () => { throw new Error("投递中断") }])
-  assert.equal((await first.action(supplement)).code, "STORE_UNAVAILABLE")
+  const first = start(files, () => monday, [async () => { throw new Error("派发中断") }])
+  assert.equal((await first.action(supplement)).code, "ACCEPTED")
+  await first.waitForPackageWork()
+  await first.stopPackages()
   const evidence = { code: "OK", operation: supplement, first_received_at: monday }
-  assert.deepEqual(await first.readOperationEvidence({ operation_id: supplement.operation_id }), evidence)
 
-  let original: unknown
-  const restarted = start(new Files(files.superdot), () => friday, [async ({ binding }) => {
-    const operationPath = join(binding.superdot, "operations", encodeURIComponent(binding.input.operation_id) + ".json")
-    original = JSON.parse(await readFile(operationPath, "utf8"))
-  }])
-  assert.equal((await restarted.action(supplement)).code, "ACCEPTED")
-  assert.deepEqual(original, supplement)
+  const restarted = start(new Files(files.superdot), () => friday)
+  await restarted.resumePackages()
+  await restarted.waitForPackageWork()
+  const events = (await restarted.getTicket("A"))!.nodes
+  assert.equal(events.filter(node => node.kind === "interrupted" && node.refs.some(ref => ref.id === supplement.operation_id)).length, 1)
   assert.equal((await restarted.action(supplement)).code, "REPLAYED")
   assert.equal((await restarted.action({ ...supplement, text: "请改用总结。" })).code, "CONFLICT")
   assert.deepEqual(await restarted.readOperationEvidence({ operation_id: supplement.operation_id }), evidence)
@@ -67,6 +66,7 @@ test("重启可补发尚未发布给 Worker 的原操作，不覆盖已持久保
   assert.deepEqual(await restarted.readOperationEvidence({ operation_id: supplement.operation_id }), evidence)
   assert.equal((await restarted.action({ ...supplement, text: "改口。" })).code, "CONFLICT")
   assert.equal((await restarted.action(supplement)).code, "ACCEPTED")
+  await restarted.waitForPackageWork()
   assert.deepEqual(await restarted.readOperationEvidence({ operation_id: supplement.operation_id }), evidence)
 })
 
@@ -78,6 +78,7 @@ test("旧原操作可读，重投不将未知接收时间改为现在", async t 
   assert.deepEqual(await host.readOperationEvidence({ operation_id: supplement.operation_id }), evidence)
   assert.equal((await host.action(supplement)).code, "ACCEPTED")
   assert.equal((await host.action(supplement)).code, "REPLAYED")
+  await host.waitForPackageWork()
   assert.deepEqual(await host.readOperationEvidence({ operation_id: supplement.operation_id }), evidence)
   assert.deepEqual(await host.readOperationEvidence({ operation_id: "absent" }), { code: "REF_NOT_FOUND" })
   assert.deepEqual(await host.readOperationEvidence({ operation_id: " " }), { code: "INVALID_INPUT" })

@@ -58,6 +58,7 @@ export const createTurn = (ticketId: string, title = "测试工单", description
 export type Snapshot = NonNullable<CaseResult["snapshot"]>
 export type ScenarioFn = (c: BenchCase, t: Tracer, mode: RunMode) => Promise<Snapshot | void>
 export const snapOf = async (o: Orchestrator): Promise<Snapshot> => {
+  await o.waitForPackageWork()
   await o.waitForConfirmedNotes()
   const tickets = await o.listTickets()
   const note_outcomes = (await Promise.all(tickets.flatMap(ticket =>

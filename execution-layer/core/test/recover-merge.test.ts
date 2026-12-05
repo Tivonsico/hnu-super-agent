@@ -232,7 +232,6 @@ test("重启恢复已接收的前端操作，为未完成的执行留下可接�
   const next = start(dot, { worker: [async ({ binding }) => {
     assert.equal(binding.input.operation_id, "recover")
   }] }, () => at)
-  t.after(() => next.o.stopPackages())
   await next.o.resumePackages()
   await next.o.resumePackages()
   assert.equal(next.loop.deliveries.length, 0)
@@ -244,6 +243,8 @@ test("重启恢复已接收的前端操作，为未完成的执行留下可接�
   assert.deepEqual(await next.o.action({
     operation: "recover", operation_id: "recover", ticket_id: ticketId, node_id: interruptions[0].node_id,
   }), { code: "ACCEPTED", operation_id: "recover", ticket_id: ticketId })
+  await next.o.waitForPackageWork()
+  assert.equal(next.loop.deliveries.length, 1)
 })
 
 test("重启发现合并只登记了源单占用时，释放占用并允许合并到另一张工单", async t => {
@@ -268,4 +269,47 @@ test("重启发现合并只登记了源单占用时，释放占用并允许合�
   assert.equal((await next.o.listNotifications("pending")).find(item => item.code === "MERGE_INCOMPLETE")?.ticket_id, "First")
   assert.equal((await next.http.actions({ ...abandoned, operation_id: "new-merge", target_ticket_id: "Second" })).status, 202)
   assert.equal((await next.o.getTicket("Source"))?.description.visible, 0)
+})
+
+test("重启补发未开始的操作，执行过的操作保留中断节点，终止前的操作不再派发", async t => {
+  const dot = await fixture()
+  t.after(() => fs.rm(join(dot, ".."), { recursive: true, force: true }))
+  const files = new Files(dot)
+  const ticketId = "Restart"
+  const at = "2026-11-20T09:00:00Z"
+  await new Tickets(files, () => at).create({
+    ticket_id: ticketId, package_id: "original", title: "表格", description: "制作表格", requirement: "先做表格",
+  }, "router-original")
+  const operation = async (id: string, enqueue = true) => {
+    const request = { operation: "supplement", operation_id: id, ticket_id: ticketId, text: id } as const
+    await files.saveOperation(request, at)
+    if (enqueue) await files.saveRecord("worker-operation", id, { ticket_id: ticketId,
+      input: { kind: "operation", operation_id: id, input_node_id: ticketId + "/operation-" + id } }, true)
+    return request
+  }
+  const append = (id: string, kind: "input" | "stop" | "resume") => files.append(ticketId, {
+    node_id: ticketId + "/operation-" + id, created_at: at, kind, text: id, refs: [{ kind: "operation", id }],
+  })
+  await operation("before-stop")
+  await append("before-stop", "input")
+  await operation("request-only", false)
+  await append("stop", "stop")
+  await append("resume", "resume")
+  await operation("in-flight")
+  await append("in-flight", "input")
+  await files.saveRecord("started-operation-turn", "in-flight", { request_id: "sent" })
+  const queued = await operation("before-queue", false)
+  await append(queued.operation_id, "input")
+
+  const next = start(dot, {})
+  await next.o.resumePackages()
+  await next.o.waitForPackageWork()
+  await next.o.resumePackages()
+  await next.o.waitForPackageWork()
+  assert.deepEqual(next.loop.deliveries.map(delivery => JSON.parse(delivery.text).input.operation_id), [queued.operation_id])
+  assert.equal((await next.http.actions(queued)).status, 200)
+  const nodes = (await next.o.getTicket(ticketId))!.nodes
+  assert.equal(nodes.filter(node => node.node_id === ticketId + "/operation-" + queued.operation_id).length, 1)
+  assert.ok(!nodes.some(node => node.node_id === ticketId + "/operation-request-only"))
+  assert.deepEqual(nodes.filter(node => node.kind === "interrupted").flatMap(node => node.refs.filter(ref => ref.kind === "operation").map(ref => ref.id)), ["in-flight"])
 })

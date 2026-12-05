@@ -161,6 +161,35 @@ test("用户选定仍可见的归入目标，宿主直接投递，通知重放�
   assert.equal((await o.getTicket(tid))?.nodes.filter(node => node.kind === "input").length, 1)
 })
 
+test("补充在原话和待办落盘后返回 202，同操作重投无需等待 Worker", { timeout: 3000 }, async t => {
+  const ticketId = newTicketId("pending-action")
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const { o, files, loop, dot } = await setup({
+    router: [createTurn(ticketId)],
+    worker: [async () => {}, async () => { entered.resolve(); await release.promise }],
+  })
+  const http = new Http(o)
+  t.after(async () => {
+    release.resolve()
+    await o.stopPackages()
+    await rm(dot, { recursive: true, force: true })
+  })
+  await o.notify({ id: "pending-action" })
+  await o.waitForPackageWork()
+  const request = { operation: "supplement", operation_id: "pending-1", ticket_id: ticketId, text: "增加截止日期。" }
+  const receipt = http.actions(request)
+  await entered.promise
+  assert.equal((await receipt).status, 202)
+  assert.deepEqual(await files.operation(request.operation_id), request)
+  assert.ok((await o.getTicket(ticketId))?.nodes.some(node => node.node_id === ticketId + "/operation-pending-1"))
+  assert.equal((await http.actions(request)).status, 200)
+  assert.equal((await http.actions({ ...request, text: "修改原话。" })).status, 409)
+  release.resolve()
+  await o.waitForPackageWork()
+  assert.equal(loop.deliveries.filter(delivery => JSON.parse(delivery.text).input?.operation_id === request.operation_id).length, 1)
+})
+
 test("用户 supplement：写 input 节点并 steer 交付；去重返回 REPLAYED", async () => {
   const pkg = "pkg-017", tid = newTicketId(pkg)
   const { o, loop } = await setup({ [routerSessionId(pkg)]: [createTurn(tid)], [workerSessionId(tid)]: [async () => {}, async () => {}] })
@@ -170,32 +199,33 @@ test("用户 supplement：写 input 节点并 steer 交付；去重返回 REPLAY
   assert.deepEqual(r, { code: "ACCEPTED", operation_id: "u-019", ticket_id: tid })
   const node = (await o.getTicket(tid))!.nodes.find(n => n.node_id === `${tid}/operation-u-019`)!
   assert.equal(node.kind, "input")
+  await o.waitForPackageWork()
   const steer = loop.deliveries.find(d => d.text.includes("u-019") && d.mode === "steer")
   assert.ok(steer, "operation 应以 steer 交付")
   assert.deepEqual(await o.action({ operation: "supplement", operation_id: "u-019", ticket_id: tid, text: "补一张路线图。" }), { code: "REPLAYED", operation_id: "u-019", ticket_id: tid })
 })
 
-test("原操作号含分隔符时，Worker 收到合法 Note ID，并在投递重试时复用", async () => {
+test("原操作号含分隔符时，Worker 收到合法 Note ID，重投不重复交付", async () => {
   const sourceId = "class:1/反馈", tid = newTicketId(sourceId)
   const sessionId = workerSessionId(tid)
   const { o, loop } = await setup({
     [routerSessionId(sourceId)]: [createTurn(tid)],
-    [sessionId]: [async () => {}, async () => { throw new Error("投递中断") }],
+    [sessionId]: [async () => {}, async () => {}],
   })
   await o.notify({ id: sourceId })
   await o.waitForPackageWork()
   const operation = { operation: "supplement" as const, operation_id: sourceId, ticket_id: tid, text: "补充展示日期。" }
-  assert.equal((await o.action(operation)).code, "STORE_UNAVAILABLE")
   assert.equal((await o.action(operation)).code, "ACCEPTED")
+  assert.equal((await o.action(operation)).code, "REPLAYED")
+  await o.waitForPackageWork()
 
-  const [pkg, first, retry] = loop.deliveries.filter(d => d.sessionId === sessionId).map(d => JSON.parse(d.text))
+  assert.equal(loop.deliveries.filter(delivery => delivery.sessionId === sessionId).length, 2)
+  const [pkg, first] = loop.deliveries.filter(d => d.sessionId === sessionId).map(d => JSON.parse(d.text))
   assert.equal(pkg.input.package_ref.id, sourceId)
   assert.equal(first.input.operation_id, sourceId)
-  assert.equal(retry.input.operation_id, sourceId)
   assert.match(first.note_id, /^[A-Za-z0-9][A-Za-z0-9_-]*$/)
   assert.match(pkg.note_id, /^[A-Za-z0-9][A-Za-z0-9_-]*$/)
   assert.notEqual(first.note_id, pkg.note_id)
-  assert.equal(retry.note_id, first.note_id)
 })
 
 test("用户 stop：顶层记忆无法读取时仍取消 Worker 并隐藏工单", async () => {

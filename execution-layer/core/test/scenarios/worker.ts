@@ -170,6 +170,7 @@ export const worker: Record<string, ScenarioFn> = {
         const feedback = await tracedHttp(http, t, "user", "POST", "/tickets/actions", {
           operation: "feedback", operation_id: "u-note-change", ticket_id: ticketId, node_id: previous, text: params.feedback,
         })
+        await o.waitForPackageWork()
         ticket = await o.getTicket(ticketId)
         result = ticket?.nodes.filter(node => node.kind === "result").at(-1)
         if (!t.check("用户改口后交付新版本", feedback.status === 202 && Boolean(result && result.node_id !== previous)) || !result) return await snapOf(o)
@@ -527,6 +528,7 @@ export const worker: Record<string, ScenarioFn> = {
       const intr1 = tk.nodes.find(n => n.kind === "interrupted")
       t.check("首次失败写入 interrupted 节点", Boolean(intr1))
       const rec1 = await tracedHttp(http, t, "user", "POST", "/tickets/actions", { operation: "recover", operation_id: "u-rec1", ticket_id: tid, node_id: intr1!.node_id })
+      await o.waitForPackageWork()
       tk = (await o.getTicket(tid))!
       const interruptions = tk.nodes.filter(node => node.kind === "interrupted")
       const latest = interruptions.at(-1)!
@@ -534,6 +536,7 @@ export const worker: Record<string, ScenarioFn> = {
       const stale = await tracedHttp(http, t, "user", "POST", "/tickets/actions", { operation: "recover", operation_id: "u-stale", ticket_id: tid, node_id: intr1!.node_id })
       t.check("不能再次接续已处理的中断", stale.status === 409)
       const rec2 = await tracedHttp(http, t, "user", "POST", "/tickets/actions", { operation: "recover", operation_id: "u-rec2", ticket_id: tid, node_id: latest.node_id })
+      await o.waitForPackageWork()
       t.check("二次 recover 续跑完成并产出 result", rec2.status === 202 && (await o.getTicket(tid))!.nodes.some(n => n.kind === "result"))
       return await snapOf(o)
     } finally { await rm(root, { recursive: true, force: true }) }

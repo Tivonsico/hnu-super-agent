@@ -42,7 +42,9 @@ type PackageInput = Extract<WorkerInput, { kind: "package" }>
 type WorkerTurnInput = WorkerInput | { kind: "confirm"; note: NoteSteer; tool: Tool; prompt: string }
 type RouterDispatch = { package_id: string; notification?: NotificationReplyInput; attachTicketId?: string }
 type WorkerDispatch = { ticket_id: string; input: PackageInput; mode: "queue" | "steer" }
-type WorkerRetry = { id: string; queue?: "note" }
+type OperationDispatch = { ticket_id: string; input: OperationInput }
+type OperationInput = Extract<WorkerInput, { kind: "operation" }> & { input_node_id: string }
+type WorkerRetry = { id: string; queue?: "note" | "operation" }
 const ok = <T>(v: T | Err): v is T => !(v && typeof v === "object" && "code" in v && isErrCode((v as Err).code))
 const isErrCode = (c: string): boolean =>
   ["INVALID_INPUT", "REF_NOT_FOUND", "CONFLICT", "STORE_UNAVAILABLE", "AUTHORIZATION_REQUIRED", "TICKET_HIDDEN"].includes(c)
@@ -76,6 +78,7 @@ export class Orchestrator {
   private merging = new Map<string, string>()
   private packages: DurableQueue<RouterDispatch>
   private workerPackages: DurableQueue<WorkerDispatch>
+  private workerOperations: DurableQueue<OperationDispatch>
   private confirmedNotes: ConfirmedNotes
   private superdot: string
   private files: Files
@@ -110,6 +113,10 @@ export class Orchestrator {
         await this.packages.accept("reroute-" + id, { package_id: job.input.package_ref.id })
       }
     }, { paused: (id, job) => this.reportFailure("worker", job.input.input_node_id, "消息包多次派发失败。检查后处理本通知可重新派工。", job.ticket_id, undefined, { id }) })
+    this.workerOperations = new DurableQueue(this.files, "worker-operation", "worker-operation-done",
+      (_, job) => this.deliverWorker(job.ticket_id, job.input),
+      { paused: (id, job) => this.reportFailure("worker", id,
+        "工单操作多次派发失败。检查后处理本通知可重试。", job.ticket_id, undefined, { id, queue: "operation" }) })
     this.clock = deps.clock ?? (() => new Date().toISOString())
     this.tickets = new Tickets(this.files, this.clock)
     this.notices = new Notifications(this.files, {
@@ -130,18 +137,19 @@ export class Orchestrator {
   async resumePackages() {
     await this.resumeOperations()
     await this.workerPackages.resume()
+    await this.workerOperations.resume()
     await this.packages.resume()
   }
 
   async stopPackages() {
-    await Promise.all([this.packages.stop(), this.workerPackages.stop()])
+    await Promise.all([this.packages.stop(), this.workerPackages.stop(), this.workerOperations.stop()])
   }
 
   async waitForPackageWork() {
     do {
       await this.packages.idle()
-      await this.workerPackages.idle()
-    } while (this.packages.busy)
+      await Promise.all([this.workerPackages.idle(), this.workerOperations.idle()])
+    } while (this.packages.busy || this.workerPackages.busy || this.workerOperations.busy)
   }
   resumeConfirmedNotes = () => this.confirmedNotes.resume()
   stopConfirmedNotes = () => this.confirmedNotes.stop()
@@ -297,18 +305,22 @@ export class Orchestrator {
       const ticket = await this.tickets.ticket(req.ticket_id)
       if (!ticket) continue
       const nodeId = operationNodeId(req.ticket_id, id)
+      const previouslyAccepted = await this.files.getRecord("accepted-operation", id)
       if (!ticket.nodes.some(node => node.node_id === nodeId)) {
-        if (!await this.files.getRecord("accepted-operation", id)) continue
+        if (!previouslyAccepted) continue
         const outcome = await this.stageOperation(req)
         if (outcome) {
           if (outcome.code === "STORE_UNAVAILABLE") throw new Error(outcome.code)
           continue
         }
       }
-      const saved = await this.tickets.ticket(req.ticket_id)
-      if (req.operation !== "stop" && saved?.description.visible && !await this.files.getRecord("finished-operation-turn", id)) {
-        const delivery = deliveryRequestId(workerSessionId(req.ticket_id), "operation", id)
-        await this.recordInterrupted(req.ticket_id, delivery, id)
+      if (req.operation !== "stop") {
+        if (!previouslyAccepted) await this.workerOperations.prepare(id, operationDispatch(req.ticket_id, id))
+        else if (canDeliverOperation(await this.tickets.ticket(req.ticket_id), nodeId) &&
+                 !await this.files.getRecord("finished-operation-turn", id)) {
+          const delivery = deliveryRequestId(workerSessionId(req.ticket_id), "operation", id)
+          await this.recordInterrupted(req.ticket_id, delivery, id)
+        }
       }
       await this.files.putRecord("completed-operation", id, { operation_id: id })
     }
@@ -324,14 +336,12 @@ export class Orchestrator {
 
   private async applyOperation(req: SteerRequest, ticketId: string): Promise<void | OperationResult> {
     if (req.operation === "merge") return this.merge(req)
-    const staged = await this.ticketOperations.run(ticketId, async () => {
+    return this.ticketOperations.run(ticketId, async () => {
       const outcome = await this.stageOperation(req)
       if (outcome) return outcome
-      if (req.operation === "stop") await this.cancelWorker(ticketId)
+      if (req.operation === "stop") return this.cancelWorker(ticketId)
+      await this.workerOperations.accept(req.operation_id, operationDispatch(ticketId, req.operation_id))
     })
-    if (staged || req.operation === "stop") return staged
-    await this.deliverWorker(ticketId, { kind: "operation", operation_id: req.operation_id,
-      input_node_id: operationNodeId(ticketId, req.operation_id) })
   }
 
   private async stageOperation(req: Exclude<SteerRequest, { operation: "merge" }>): Promise<StoreError | undefined> {
@@ -352,16 +362,21 @@ export class Orchestrator {
       resume: { kind: "resume", text: "用户恢复了本工单。" },
       recover: { kind: "recover", text: "上轮执行中断，按已保存的工单继续。" },
     } as const
-    await this.files.saveRecord("accepted-operation", id, { ticket_id: ticketId })
+    if (req.operation === "stop") await this.files.saveRecord("accepted-operation", id, { ticket_id: ticketId })
     if (req.operation === "resume") await this.files.restoreWorkspace(ticketId)
     await this.appendHostNode(ticketId, { node_id: nodeId, ...node[req.operation], refs })
   }
 
   private async merge(req: Extract<SteerRequest, { operation: "merge" }>): Promise<OperationResult> {
     const { source_ticket_id: source, target_ticket_id: target, operation_id: id } = req
-    if ([source, target].some(ticket => this.merging.has(ticket))) return { code: "CONFLICT" }
-    this.merging.set(source, id)
-    this.merging.set(target, id)
+    const [first, second] = [source, target].sort()
+    const reserved = await this.ticketOperations.run(first, () => this.ticketOperations.run(second, async () => {
+      if (this.merging.has(source) || this.merging.has(target)) return false
+      this.merging.set(source, id)
+      this.merging.set(target, id)
+      return true
+    }))
+    if (!reserved) return { code: "CONFLICT" }
     try {
       const [sourceTicket, targetTicket] = await Promise.all([this.tickets.ticket(source), this.tickets.ticket(target)])
       if (!sourceTicket || !targetTicket) return { code: "REF_NOT_FOUND" }
@@ -481,6 +496,7 @@ export class Orchestrator {
     if (n?.code === "ERROR") {
       const job = await this.files.getRecord<WorkerRetry>("worker-error-job", n.id)
       if (job?.queue === "note") await this.confirmedNotes.retry(job.id)
+      else if (job?.queue === "operation") await this.workerOperations.retry(job.id)
       else if (job) await this.workerPackages.retry(job.id)
     }
     if (!n || !["INPUT_NEEDED", "APPROVAL_REQUIRED", "APPROVAL_NEEDED"].includes(n.code) || !n.ticket_id || !n.node_id) return { code: "OK" }
@@ -560,6 +576,15 @@ export class Orchestrator {
     }
     const original = originalId(input)
     const requestId = deliveryRequestId(sessionId, input.kind, original)
+    const operationNode = input.kind === "operation" ? input.input_node_id : undefined
+    if (operationNode) {
+      if (!canDeliverOperation(ticket, operationNode) ||
+          await this.files.getRecord("finished-operation-turn", original)) return
+      if (await this.files.getRecord("started-operation-turn", original)) {
+        await this.recordInterrupted(ticketId, requestId, original)
+        return
+      }
+    }
     const noteId = `n-${ticketId}-${original}`
     await mkdir(this.workspace(ticketId), { recursive: true }) // Worker 以工作区为 cwd，需先建目录
     const binding: WorkerBinding = {
@@ -607,9 +632,11 @@ export class Orchestrator {
     this.activeWorkers.set(ticketId, active)
     const delivery = attempt ? requestId + "-" + attempt : requestId
     try {
-      if (!(await this.tickets.ticket(ticketId))?.description.visible) return
+      const current = await this.tickets.ticket(ticketId)
+      if (!current?.description.visible || (operationNode && !canDeliverOperation(current, operationNode))) return
       if (this.merging.has(ticketId) && (input.kind !== "operation" || this.merging.get(ticketId) !== input.operation_id))
         throw new Error("工单暂缓派发")
+      if (operationNode) await this.files.saveRecord("started-operation-turn", original, { request_id: requestId })
       if (active.cancelled) return
       await agent.send(delivery, JSON.stringify(binding), mode)
       if (active.cancelled) agent.cancel()
@@ -618,8 +645,7 @@ export class Orchestrator {
         await this.recordInterrupted(ticketId, delivery, input.kind === "operation" ? input.operation_id : undefined)
         if (modelAccessFailure(end)) await this.reportFailure("worker", delivery, "模型鉴权失败或额度不足。修复后可在工单接续执行。", ticketId)
       }
-      if (input.kind === "operation" && spec.guidanceKind !== "merge" && !end.aborted)
-        await this.files.putRecord("finished-operation-turn", input.operation_id, { finished: true })
+      if (operationNode) await this.files.putRecord("finished-operation-turn", original, { finished: true })
     } finally {
       this.activeWorkers.delete(ticketId)
       await agent.dispose()
@@ -745,6 +771,17 @@ const operationNodeId = (ticketId: string, operationId: string): string => `${ti
 function modelAccessFailure(end: RunEnd): boolean {
   return [401, 402, 403].includes(end.error?.status ?? Number(end.error?.code))
     || ["AUTH", "AUTHENTICATION_ERROR", "PERMISSION_DENIED", "INSUFFICIENT_QUOTA"].includes(end.error?.code?.toUpperCase() ?? "")
+}
+
+function operationDispatch(ticketId: string, operationId: string): OperationDispatch {
+  return { ticket_id: ticketId,
+    input: { kind: "operation", operation_id: operationId, input_node_id: operationNodeId(ticketId, operationId) } }
+}
+
+function canDeliverOperation(ticket: Ticket | undefined, nodeId: string): boolean {
+  if (!ticket?.description.visible) return false
+  const index = ticket.nodes.findIndex(node => node.node_id === nodeId)
+  return index >= 0 && !ticket.nodes.slice(index + 1).some(node => node.kind === "stop" || node.kind === "merge_out")
 }
 
 function operationState(ticket: Ticket, req: Exclude<SteerRequest, { operation: "merge" }>): StoreError | undefined {
