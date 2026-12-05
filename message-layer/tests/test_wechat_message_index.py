@@ -1,9 +1,20 @@
 import sqlite3
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from noticehub.receivers import wechat_receiver as wechat
+
+
+def _serialized_db(setup) -> bytes:
+    db = sqlite3.connect(":memory:")
+    try:
+        setup(db)
+        db.commit()
+        return db.serialize()
+    finally:
+        db.close()
 
 
 class MessageIndexTests(unittest.TestCase):
@@ -50,3 +61,44 @@ class MessageIndexTests(unittest.TestCase):
             activity = wechat.conversation_activity(Path("."), key)
         # 按 rowid 倒序取最后一行，不是取 MAX：群里后写入的行才是「最后发言」。
         self.assertEqual(activity, {group: 200, direct: 50})
+
+
+class SessionListTests(unittest.TestCase):
+    def _storage_with(self, relative: str) -> Path:
+        storage = Path(tempfile.mkdtemp())
+        target = storage / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.touch()
+        return storage
+
+    def test_session_timestamps_lists_visible_sessions_with_last_time(self):
+        blob = _serialized_db(lambda db: (
+            db.execute("CREATE TABLE SessionTable (username TEXT, last_timestamp INTEGER, is_hidden INTEGER)"),
+            db.executemany("INSERT INTO SessionTable VALUES (?,?,?)", [
+                ("g1@chatroom", 300, 0),
+                ("wxid_a", 100, 0),
+                ("wxid_hidden", 50, 1),  # 用户「不显示该聊天」：不进列表
+            ]),
+        ))
+        storage = self._storage_with("session/session.db")
+        with patch.object(wechat, "locate_storage", return_value=storage), \
+             patch.object(wechat, "_resolve_names_key", return_value=b"k" * 32), \
+             patch.object(wechat, "decrypt_database", return_value=blob):
+            sessions = wechat.session_timestamps(storage, b"k" * 32)
+        self.assertEqual(sessions, {"g1@chatroom": 300, "wxid_a": 100})
+
+    def test_folded_usernames_reads_contact_fold_flag(self):
+        blob = _serialized_db(lambda db: (
+            db.execute("CREATE TABLE contact (username TEXT, flag INTEGER)"),
+            db.executemany("INSERT INTO contact VALUES (?,?)", [
+                ("folded@chatroom", 268435458),  # 0x10000002：折叠
+                ("normal@chatroom", 2),
+                ("wxid_friend", 3),
+            ]),
+        ))
+        storage = self._storage_with("contact/contact.db")
+        with patch.object(wechat, "locate_storage", return_value=storage), \
+             patch.object(wechat, "_resolve_names_key", return_value=b"k" * 32), \
+             patch.object(wechat, "decrypt_database", return_value=blob):
+            folded = wechat.folded_usernames(storage, b"k" * 32)
+        self.assertEqual(folded, {"folded@chatroom"})

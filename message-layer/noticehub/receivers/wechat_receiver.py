@@ -1837,6 +1837,68 @@ def group_names(storage_dir: Any = None, key: Any = None, *, include_direct: boo
         return {}
 
 
+def session_timestamps(storage_dir: Any = None, key: Any = None, *, allow_scan: bool = True) -> dict[str, int]:
+    """session/session.db 的会话列表和每个会话的最后消息时间（epoch 秒）；失败返回 {}。
+
+    这就是微信会话列表本身：联系人库里上万条陌生人在这里天然不存在。
+    用户「不显示该聊天」的会话（is_hidden）一并排除。
+    """
+    log = _logger(None)
+    storage = locate_storage(storage_dir)
+    if storage is None:
+        log.warning("未找到微信 db_storage 目录（storage_dir=%s）", storage_dir)
+        return {}
+    session_db = storage / "session" / "session.db"
+    if not session_db.exists():
+        log.warning("未找到 session/session.db（%s）", session_db)
+        return {}
+    try:
+        resolved = _resolve_names_key(storage, key, log, session_db, allow_scan=allow_scan)
+        if not resolved:
+            log.warning("未取得密钥，无法读取 %s", session_db.name)
+            return {}
+        with _temp_db(decrypt_database(session_db, None, resolved)) as connection:
+            rows = connection.execute(
+                "SELECT username, last_timestamp, is_hidden FROM SessionTable"
+            ).fetchall()
+    except Exception as exc:  # 和 group_names 一样：读不到就空，绝不抛到外面
+        log.warning("读取微信会话列表失败（%s）：%s", session_db.name, exc)
+        return {}
+    sessions: dict[str, int] = {}
+    for username, last_ts, is_hidden in rows:
+        conversation_id = _as_text(username).strip()
+        if conversation_id and not int(is_hidden or 0):
+            sessions[conversation_id] = int(last_ts or 0)
+    return sessions
+
+
+# 微信 4.2 实测：被用户折叠的群聊，contact.flag 带这个位（54 个全部对上）。
+FOLDED_CONTACT_FLAG = 0x10000000
+
+
+def folded_usernames(storage_dir: Any = None, key: Any = None, *, allow_scan: bool = True) -> set[str]:
+    """contact.db 里被用户折叠的会话 ID 集合；读不到返回空集（等于都不折叠）。"""
+    log = _logger(None)
+    storage = locate_storage(storage_dir)
+    if storage is None:
+        return set()
+    contact = storage / "contact" / "contact.db"
+    if not contact.exists():
+        return set()
+    try:
+        resolved = _resolve_names_key(storage, key, log, contact, allow_scan=allow_scan)
+        if not resolved:
+            return set()
+        with _temp_db(decrypt_database(contact, None, resolved)) as connection:
+            rows = connection.execute(
+                "SELECT username FROM contact WHERE flag & %d" % FOLDED_CONTACT_FLAG
+            ).fetchall()
+    except Exception as exc:
+        log.warning("读取微信折叠标记失败（%s）：%s", contact.name, exc)
+        return set()
+    return {_as_text(row[0]).strip() for row in rows if _as_text(row[0]).strip()}
+
+
 def fetch_messages(
     storage_dir: Any = None,
     groups: Iterable[str] = None,

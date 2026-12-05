@@ -3962,12 +3962,14 @@ class TaskApiTest(unittest.TestCase):
         ), mock.patch(
             "noticehub.web.webapp.wechat_saved_key", return_value=b"k" * 32
         ), mock.patch(
-            "noticehub.web.webapp.wechat_conversation_activity",
-            return_value={"w1@chatroom": 300, "w3@chatroom": 100},
+            "noticehub.web.webapp.wechat_session_timestamps",
+            return_value={"w1@chatroom": 300, "w2@chatroom": 100, "w3@chatroom": 200},
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_folded_usernames", return_value=set()
         ):
             result = self._get("/api/wechat/groups", "secret")
         self.assertTrue(result["ok"])
-        # 有发言时间的按时间倒序，没读到的按名称排在后面。
+        # 会话列表带最后消息时间：按时间倒序，联系人库里的顺序不影响。
         self.assertEqual([row["id"] for row in result["groups"]], ["w1@chatroom", "w3@chatroom", "w2@chatroom"])
 
     def test_wechat_groups_activity_failure_keeps_name_order(self) -> None:
@@ -3979,14 +3981,19 @@ class TaskApiTest(unittest.TestCase):
         ), mock.patch(
             "noticehub.web.webapp.wechat_saved_key", return_value=b"k" * 32
         ), mock.patch(
+            "noticehub.web.webapp.wechat_session_timestamps", return_value={}
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_folded_usernames", return_value=set()
+        ), mock.patch(
             "noticehub.web.webapp.wechat_conversation_activity", side_effect=RuntimeError("synthetic")
         ):
             result = self._get("/api/wechat/groups", "secret")
         self.assertTrue(result["ok"])
         self.assertEqual([row["id"] for row in result["groups"]], ["w2@chatroom", "w1@chatroom"])
 
-    def test_wechat_groups_drop_strangers_without_message_records(self) -> None:
-        # 联系人库里有大量群成员之类的陌生人：只保留群聊、有消息记录的会话和已订阅的。
+    def test_wechat_groups_drop_strangers_and_service_accounts(self) -> None:
+        # 联系人库里有大量群成员之类的陌生人：只列微信会话列表里真实存在的会话；
+        # 公众号、openim 客服即使在会话列表里也不是可订阅的会话。
         self.settings.llm_enabled = False
         storage = Path(self.tmp.name)
         with mock.patch("noticehub.web.webapp.wechat_locate_storage", return_value=storage), mock.patch(
@@ -4000,12 +4007,35 @@ class TaskApiTest(unittest.TestCase):
         ), mock.patch(
             "noticehub.web.webapp.wechat_saved_key", return_value=b"k" * 32
         ), mock.patch(
-            "noticehub.web.webapp.wechat_conversation_activity",
-            return_value={"g1@chatroom": 200, "wxid_friend": 100},
+            "noticehub.web.webapp.wechat_session_timestamps",
+            return_value={"g1@chatroom": 200, "wxid_friend": 100, "gh_notice": 50},
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_folded_usernames", return_value=set()
         ):
             result = self._get("/api/wechat/groups", "secret")
         self.assertTrue(result["ok"])
         self.assertEqual([row["id"] for row in result["groups"]], ["g1@chatroom", "wxid_friend"])
+
+    def test_wechat_groups_hide_folded_but_keep_subscribed(self) -> None:
+        # 折叠的会话不显示；已订阅的折叠会话保留，免得悄悄退订。
+        self.settings.llm_enabled = False
+        self.settings.wechat_group_whitelist = ("g2@chatroom",)
+        storage = Path(self.tmp.name)
+        with mock.patch("noticehub.web.webapp.wechat_locate_storage", return_value=storage), mock.patch(
+            "noticehub.web.webapp.wechat_group_names",
+            return_value={"g1@chatroom": "正常群", "g2@chatroom": "折叠但已订阅", "g3@chatroom": "折叠群"},
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_saved_key", return_value=b"k" * 32
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_session_timestamps",
+            return_value={"g1@chatroom": 100, "g2@chatroom": 300, "g3@chatroom": 200},
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_folded_usernames", return_value={"g2@chatroom", "g3@chatroom"}
+        ):
+            result = self._get("/api/wechat/groups", "secret")
+        self.assertTrue(result["ok"])
+        self.assertEqual([row["id"] for row in result["groups"]], ["g2@chatroom", "g1@chatroom"])
+        self.assertTrue(result["groups"][0]["selected"])
 
     def test_wechat_groups_keep_saved_subscription_even_without_activity(self) -> None:
         self.settings.llm_enabled = False
@@ -4016,6 +4046,10 @@ class TaskApiTest(unittest.TestCase):
             return_value={"wxid_saved": "已订阅的人", "wxid_stranger": "群里的人"},
         ), mock.patch(
             "noticehub.web.webapp.wechat_saved_key", return_value=b"k" * 32
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_session_timestamps", return_value={}
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_folded_usernames", return_value=set()
         ), mock.patch(
             "noticehub.web.webapp.wechat_conversation_activity", return_value={}
         ):

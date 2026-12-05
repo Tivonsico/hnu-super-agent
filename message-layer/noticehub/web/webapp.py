@@ -38,6 +38,8 @@ from noticehub.receivers.wechat_receiver import WechatScanError
 from noticehub.receivers.wechat_receiver import group_names as wechat_group_names
 from noticehub.receivers.wechat_receiver import message_store_conversations as wechat_message_store_conversations
 from noticehub.receivers.wechat_receiver import conversation_activity as wechat_conversation_activity
+from noticehub.receivers.wechat_receiver import session_timestamps as wechat_session_timestamps
+from noticehub.receivers.wechat_receiver import folded_usernames as wechat_folded_usernames
 from noticehub.receivers.wechat_receiver import saved_key as wechat_saved_key
 from noticehub.receivers.wechat_receiver import verify_message_store as wechat_verify_message_store
 from noticehub.receivers.wechat_receiver import locate_storage as wechat_locate_storage
@@ -3199,33 +3201,65 @@ class _Handler(
             "groups": len(names),
         })
         LOGGER.info("微信群名读取完成：%d 个群，耗时 %.1f 秒", len(names), elapsed)
-        groups = [
-            {"id": gid, "name": name, "alias": aliases.get(gid, ""), "selected": gid in whitelist}
-            for gid, name in sorted(names.items(), key=lambda item: str(item[1]))
-        ]
+        # 会话列表以 session.db 为准：它就是微信会话列表本身，天然带最后消息时间，
+        # 联系人库里的上万陌生人在这里不存在。session.db 读不到时退回消息分片的
+        # 活跃时间，再退回纯名称序。排序等 suggest、过滤走完再统一做。
+        activity_key = key if key is not None else (wechat_saved_key() or None)
+        sessions: dict[str, int] = {}
+        folded: set[str] = set()
+        activity: dict[str, int] = {}
+        if storage is not None and activity_key is not None:
+            try:
+                sessions = wechat_session_timestamps(storage, activity_key)
+                folded = wechat_folded_usernames(storage, activity_key)
+            except Exception:  # noqa: BLE001 - 这些都是增强，不是列表的前提
+                LOGGER.warning("读取微信会话列表或折叠标记失败，退回消息库索引", exc_info=True)
+                sessions, folded = {}, set()
+            if not sessions:
+                try:
+                    activity = wechat_conversation_activity(storage, activity_key)
+                except Exception:  # noqa: BLE001
+                    LOGGER.warning("读取微信会话活跃时间失败，退回按名称排序", exc_info=True)
+                    activity = {}
+        timeline = sessions or activity
+        if sessions:
+            base_ids = list(dict.fromkeys([*sessions, *names]))
+            groups = [
+                {"id": gid, "name": names.get(gid) or gid, "alias": aliases.get(gid, ""), "selected": gid in whitelist}
+                for gid in base_ids
+            ]
+        else:
+            groups = [
+                {"id": gid, "name": name, "alias": aliases.get(gid, ""), "selected": gid in whitelist}
+                for gid, name in sorted(names.items(), key=lambda item: str(item[1]))
+            ]
         suggest_source = suggest_error = ""
         if not message_index_fallback:
             groups, suggest_source, suggest_error = _suggest_external_groups(settings, self.server.store, "wechat", groups)
-        # 按最后发言时间排：最近在用的会话浮到最上面，没读到消息记录的按名字排在后面。
-        # 活跃时间读不到（分片被占、密钥只对联系人库有效等）就维持名称序，绝不让排序搞挂列表。
-        activity: dict[str, int] = {}
-        activity_key = key if key is not None else (wechat_saved_key() or None)
-        if storage is not None and activity_key is not None:
-            try:
-                activity = wechat_conversation_activity(storage, activity_key)
-            except Exception:  # noqa: BLE001 - 排序是增强，不是列表的前提
-                LOGGER.warning("读取微信会话活跃时间失败，退回按名称排序", exc_info=True)
-                activity = {}
-        # 联系人库里有大量群成员之类的陌生人：订阅列表只放「群聊 + 有本地消息记录的会话」，
-        # 已保存的订阅和填过备注的始终保留。活跃时间整个读不到时按群聊 + 已订阅收窄，
-        # 和上万的陌生人列表相比，宁可少列也不让用户没法挑。
+        # 过滤：折叠的会话不显示（已订阅/填过备注的除外，免得悄悄退订）；
+        # 公众号、openim 客服、品牌服务占位、折叠文件夹占位也不是可订阅的会话。
+        # 有会话列表时按列表收窄，没有时退回「群聊 + 有消息记录」。
         keep_ids = set(whitelist) | {gid for gid, alias in aliases.items() if str(alias).strip()}
-        groups = [
-            row for row in groups
-            if str(row["id"]).endswith("@chatroom") or str(row["id"]) in activity or str(row["id"]) in keep_ids
-        ]
-        if activity:
-            groups.sort(key=lambda item: (-activity.get(str(item["id"]), 0), str(item.get("name") or "")))
+
+        def _listed(row: dict[str, Any]) -> bool:
+            gid = str(row["id"])
+            if gid in keep_ids:
+                return True
+            if gid in folded:
+                return False
+            if gid.startswith("gh_") or "@openim" in gid or gid.startswith("@placeholder_"):
+                return False
+            if gid in ("brandsessionholder", "brandservicesessionholder"):
+                return False
+            if sessions:
+                return gid in sessions
+            if activity:
+                return gid.endswith("@chatroom") or gid in activity
+            return gid.endswith("@chatroom")
+
+        groups = [row for row in groups if _listed(row)]
+        if timeline:
+            groups.sort(key=lambda item: (-timeline.get(str(item["id"]), 0), str(item.get("name") or "")))
         payload: dict[str, Any] = {"ok": True, "groups": groups, "suggest_source": suggest_source, "suggest_error": suggest_error}
         if message_index_fallback:
             payload["notice"] = "联系人库暂不可读，已列出可从消息库接收的会话。列表显示会话 ID，可在订阅中设置备注。"
