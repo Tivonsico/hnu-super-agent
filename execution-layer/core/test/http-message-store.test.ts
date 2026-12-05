@@ -1,6 +1,9 @@
 import assert from "node:assert/strict"
 import { createServer } from "node:http"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import type { AddressInfo } from "node:net"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { test } from "node:test"
 import { HttpMessageStore } from "../src/http-message-store.ts"
 
@@ -27,17 +30,27 @@ test("消息层 HTTP 读取消息包、批读原文和授权下载", async t => 
   })
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve))
   t.after(() => server.close())
-  const store = new HttpMessageStore("http://127.0.0.1:" + (server.address() as AddressInfo).port, "test-token", "fixture")
+  const origin = "http://127.0.0.1:" + (server.address() as AddressInfo).port
+  const root = await mkdtemp(join(tmpdir(), "hnu-message-token-"))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const tokenFile = join(root, "web-token")
+  await writeFile(tokenFile, " fixture\r\n")
+  const store = new HttpMessageStore(origin, "test-token", "", tokenFile)
   assert.deepEqual(await store.readPackage("中文包"), packageBatch)
   assert.deepEqual(await store.readPackage("legacy"), batch)
   assert.deepEqual(await store.readRawInBatch(["raw-1"]), batch)
   assert.equal(await store.download("raw-1"), "/tmp/file")
+  assert.equal(await store.download("cached", false), "/tmp/file")
   assert.deepEqual(await store.readPackage("missing"), { code: "REF_NOT_FOUND" })
+  const cachedOnly = new HttpMessageStore(origin)
+  assert.equal(await cachedOnly.download("cached"), "/tmp/file")
   assert.deepEqual(calls, [
     ["GET", "/api/packages/" + encodeURIComponent("中文包"), "fixture", undefined, ""],
     ["GET", "/api/packages/legacy", "fixture", undefined, ""],
     ["POST", "/api/raw/batch", "fixture", undefined, { raw_ids: ["raw-1"] }],
     ["POST", "/api/raw/download", "fixture", "Bearer test-token", { raw_id: "raw-1", authorized: true }],
+    ["POST", "/api/raw/download", "fixture", "Bearer test-token", { raw_id: "cached", authorized: false }],
     ["GET", "/api/packages/missing", "fixture", undefined, ""],
+    ["POST", "/api/raw/download", undefined, undefined, { raw_id: "cached", authorized: false }],
   ])
 })

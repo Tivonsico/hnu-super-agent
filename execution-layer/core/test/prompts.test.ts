@@ -1,12 +1,19 @@
-import { test } from "node:test"
+import { test, type TestContext } from "node:test"
 import assert from "node:assert/strict"
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
   desiredContextSlots, formatRouterEnv, formatTurnEnvelope, formatWorkerEnv, planContextDelta,
 } from "../src/context.ts"
-import { loadPrompts, loadRoleTemplate, loadSharedPrompt, loadTurnGuidance } from "../src/prompts.ts"
+import { Files } from "../src/files.ts"
+import { loadRolePrompt, loadRoleTemplate, loadSharedPrompt, loadTurnGuidance } from "../src/prompts.ts"
+
+async function openFiles(t: TestContext) {
+  const dot = await mkdtemp(join(tmpdir(), "hnu-prompts-"))
+  t.after(() => rm(dot, { recursive: true, force: true }))
+  return new Files(dot)
+}
 
 test("独立上下文引擎与分层提示词目录协同工作", async () => {
   const shared = await loadSharedPrompt()
@@ -29,32 +36,37 @@ test("独立上下文引擎与分层提示词目录协同工作", async () => {
   assert.match(envMsg, /^<hnu-turn kind="feedback" accepted_at="2026-12-02T10:00:00Z">\n原操作文件：\/tmp\/op\.json\n\n按反馈改写\n<\/hnu-turn>$/)
 })
 
-test("加载角色模板，命名真实工具与节点", async () => {
-  const p = await loadPrompts(await mkdtemp(join(tmpdir(), "hnu-")))
-  assert.match(p.router, /Router.*归入/)
-  assert.match(p.worker, /Worker.*交付/)
-  assert.ok(!p.router.includes("## 用户记忆（MEMORY.md）"), "无 MEMORY.md 时不加记忆段")
+test("加载角色模板，命名真实工具与节点", async t => {
+  const files = await openFiles(t)
+  const router = await loadRolePrompt(files, "router")
+  const worker = await loadRolePrompt(files, "worker")
+  assert.match(router.prompt, /Router.*归入/)
+  assert.match(worker.prompt, /Worker.*交付/)
+  assert.ok(router.context?.memory === undefined, "无 MEMORY.md 时不加记忆段")
 })
 
-test("有 MEMORY.md 时注入到两个角色且按槽位拆分", async () => {
-  const dot = await mkdtemp(join(tmpdir(), "hnu-"))
-  await writeFile(join(dot, "MEMORY.md"), "用户偏好：回复简短。")
-  const p = await loadPrompts(dot)
-  assert.match(p.router, /回复简短/)
-  assert.match(p.worker, /回复简短/)
+test("有 MEMORY.md 时注入到两个角色且按槽位拆分", async t => {
+  const files = await openFiles(t)
+  await writeFile(join(files.superdot, "MEMORY.md"), "用户偏好：回复简短。")
+  for (const role of ["router", "worker"] as const) {
+    const spec = await loadRolePrompt(files, role)
+    assert.match(spec.context?.memory ?? "", /回复简短/)
+    assert.doesNotMatch(spec.prompt, /回复简短/)
+  }
 })
 
-test("正式记忆文件为空时不注入旧文件", async () => {
-  const dot = await mkdtemp(join(tmpdir(), "hnu-"))
-  const templates = await loadPrompts(dot)
+test("正式记忆文件为空时不注入旧文件", async t => {
+  const files = await openFiles(t)
+  const dot = files.superdot
+  const template = await loadRolePrompt(files, "worker")
   await writeFile(join(dot, "MEMORY.md"), "旧偏好")
   await mkdir(join(dot, "memory"))
   await writeFile(join(dot, "memory", "MEMORY.md"), "")
-  assert.deepEqual(await loadPrompts(dot), templates)
+  assert.deepEqual(await loadRolePrompt(files, "worker"), template)
 })
 
-test("各输入按需取说明，Note 使用单独模板", async () => {
-  const dot = await mkdtemp(join(tmpdir(), "hnu-"))
+test("各输入按需取说明，Note 使用单独模板", async t => {
+  const files = await openFiles(t)
   const [feedback, recovery, review, native] = await Promise.all(
     (["feedback", "recover", "route-review", "native"] as const).map(loadTurnGuidance))
   assert.match(feedback, /指向的成果/)
@@ -62,12 +74,12 @@ test("各输入按需取说明，Note 使用单独模板", async () => {
   assert.doesNotMatch(feedback, /工作区材料|publishConfirmedNote/)
   assert.match(review, /这次的回答/)
   assert.match(native, /直接发来的内容/)
-  assert.doesNotMatch((await loadPrompts(dot)).worker, /publishConfirmedNote|反馈指向的成果/)
+  assert.doesNotMatch((await loadRolePrompt(files, "worker")).prompt, /publishConfirmedNote|反馈指向的成果/)
   const note = await loadRoleTemplate("note")
   assert.match(note, /Dreamer/)
   assert.match(note, /user_words/)
   for (const kind of ["route", "route-review", "route-finish", "package", "attach", "supplement", "feedback",
-    "resume", "recover", "merge", "download", "notification", "native", "worker-finish", "dreamer-review"] as const) {
+    "resume", "recover", "merge", "download", "notification", "native", "worker-finish"] as const) {
     assert.ok((await loadTurnGuidance(kind)).length > 0, `turn guidance ${kind} should be non-empty`)
   }
 })

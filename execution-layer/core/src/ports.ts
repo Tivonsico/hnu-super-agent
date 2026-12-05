@@ -7,8 +7,8 @@ export type { ContextMap, ContextSlot }
 export interface MessageStore {
   readPackage(packageId: string): Promise<RawBatch | StoreError<"INVALID_INPUT" | "REF_NOT_FOUND" | "STORE_UNAVAILABLE">>
   readRawInBatch(rawIds: string[]): Promise<RawBatch | StoreError<"INVALID_INPUT" | "STORE_UNAVAILABLE">>
-  // 宿主核对授权后调用，由消息层下载或返回已有副本的绝对路径
-  download(rawId: string): Promise<string | StoreError<"INVALID_INPUT" | "REF_NOT_FOUND" | "AUTHORIZATION_REQUIRED" | "CONFLICT" | "STORE_UNAVAILABLE">>
+  // authorized 为 false 时只返回已有副本的绝对路径。
+  download(rawId: string, authorized?: boolean): Promise<string | StoreError<"INVALID_INPUT" | "REF_NOT_FOUND" | "AUTHORIZATION_REQUIRED" | "CONFLICT" | "STORE_UNAVAILABLE">>
 }
 
 // 一个 HNU 工具：参数 JSON Schema 与执行函数。DSH 适配层把它注册为 ToolDefinition。
@@ -18,8 +18,6 @@ export type Tool = {
   parameters: Record<string, unknown>
   execute(args: unknown): Promise<unknown>
 }
-
-export type ContextSlot = "env" | "template" | "skills" | "memory" | "custom"
 
 export type AgentSpec = {
   sessionId: string
@@ -32,6 +30,7 @@ export type AgentSpec = {
   guidanceMeta?: string[]
   guidance?: string
   tools: Tool[]
+  paths?: { readFiles?: string[]; readDirectories?: string[] }
   worker?: AgentSpec
 }
 
@@ -51,5 +50,6 @@ export interface AgentLoop {
   exists(sessionId: string): Promise<boolean>
   create(spec: AgentSpec): Promise<Agent>
   resume(spec: AgentSpec): Promise<Agent>
+  cancel?(sessionId: string): Promise<void>
   readRelayRefs(sessionId: string, noteId: string): Promise<EvidenceRef[]>
 }

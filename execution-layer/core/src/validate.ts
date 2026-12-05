@@ -2,11 +2,11 @@
 // 06 的 schema 里 allOf/contains/$ref 这类关键字不在 DSH 的参数校验子集里，
 // 所以这些约束放在工具执行时检查，违规回 INVALID_INPUT，引用查不到回 REF_NOT_FOUND。
 import { promises as fs } from "node:fs"
-import { join } from "node:path"
+import { basename, join } from "node:path"
+import { ID, NODE_ID } from "./ids.ts"
 import type { AppendTicketNoteArgs, CreateTicketArgs, MergeTicketsArgs } from "./io.ts"
 import type { EvidenceRef, Note, StoreError } from "./types.ts"
 
-const ID = /^[A-Za-z0-9][A-Za-z0-9_-]*$/
 const REF_KINDS = ["package", "message", "attachment", "artifact", "ticket", "node", "note", "operation"]
 
 export type WriteErr = StoreError<"INVALID_INPUT" | "REF_NOT_FOUND" | "STORE_UNAVAILABLE">
@@ -47,7 +47,7 @@ export function nodeShape(ticketId: string, n: unknown): NodeCheck {
   if (!n || typeof n !== "object") return { code: "INVALID_INPUT" }
   const node = n as Record<string, unknown>
   const kinds = ["input", "result", "blocked", "unblocked", "note"]
-  if (typeof node.node_id !== "string" || !node.node_id.startsWith(`${ticketId}/`) || !ID.test(node.node_id.split("/")[1] ?? ""))
+  if (typeof node.node_id !== "string" || !node.node_id.startsWith(`${ticketId}/`) || !NODE_ID.test(node.node_id))
     return { code: "INVALID_INPUT" }
   if (!kinds.includes(node.kind as string) || typeof node.text !== "string" || !/\S/.test(node.text) || !Array.isArray(node.refs))
     return { code: "INVALID_INPUT" }
@@ -79,14 +79,25 @@ export async function checkAppend(args: AppendTicketNoteArgs, ctx: AppendCtx): P
   const bad = nodeRefs(shape.node.kind, shape.node.refs)
   if (bad) return bad
   for (const ref of shape.node.refs) {
-    if (ref.kind === "artifact" && !(await staged(ctx.workspace, "artifacts", ctx.ticketId, ref.id))) return { code: "REF_NOT_FOUND" }
+    if (ref.kind === "artifact") {
+      const name = artifactName(ctx.ticketId, ref.id)
+      if (!name) return { code: "INVALID_INPUT" }
+      if (!await fs.access(join(ctx.workspace, "artifacts", name)).then(() => true, () => false)) return { code: "REF_NOT_FOUND" }
+    }
     if (ref.kind === "note" && (!ID.test(ref.id) || ref.id !== ctx.noteId)) return { code: "INVALID_INPUT" }
   }
   return shape
 }
 
-const staged = (workspace: string, dir: string, ticketId: string, id: string): Promise<boolean> =>
-  fs.access(join(workspace, dir, id.startsWith(`${ticketId}/`) ? id.slice(ticketId.length + 1) : id)).then(() => true, () => false)
+export function isFileName(value: unknown): value is string {
+  return typeof value === "string" && !!value.trim() && value !== "." && value !== ".." &&
+    !value.includes("\0") && !value.includes("\\") && basename(value) === value
+}
+
+export function artifactName(ticketId: string, id: string): string | undefined {
+  const name = id.startsWith(ticketId + "/") ? id.slice(ticketId.length + 1) : id
+  return isFileName(name) ? name : undefined
+}
 
 export type CreateCtx = { packageId: string; ticketId: string; searched: boolean }
 

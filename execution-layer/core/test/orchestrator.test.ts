@@ -236,7 +236,6 @@ test("确认先保存成果回执，Note 未发布时重启后只补交一份", 
   const request = { operation: "confirm", operation_id: "u-026", ticket_id: tid, node_id: result } as const
   const nodeId = `${tid}/operation-${request.operation_id}`
   assert.deepEqual(await o.confirm(request), { code: "OK", operation_id: request.operation_id, ticket_id: tid, node_id: nodeId })
-  await o.waitForConfirmedNotes()
   await o.stopConfirmedNotes()
   assert.equal(loop.deliveries.filter(d => d.sessionId === workerSessionId(tid) && d.mode === "steer" && JSON.parse(d.text).kind === "confirm").length, 1)
   assert.deepEqual((await o.getTicket(tid))?.note_refs, [])
@@ -364,9 +363,10 @@ test("持久接管立即回执，重复唤醒只派一次，失败后重启继�
   const receipts = await Promise.all([o.notify({ id: pkg }), o.notify({ id: pkg })])
   assert.deepEqual(receipts.map(r => r.code), ["OK", "REPLAYED"])
   assert.equal(await files.getRecord("package-done", pkg), undefined)
+  while (!loop.deliveries.length) await new Promise(resolve => setTimeout(resolve, 5))
+  const stopped = o.stopPackages()
   release()
-  await o.waitForPackageWork()
-  await o.stopPackages()
+  await stopped
   assert.equal(loop.deliveries.length, 1)
   const resumed = new Orchestrator({ superdot: dot, files, loop, store: new MessageTools(store), prompts: { router: "R", worker: "W" } })
   await resumed.resumePackages()
@@ -384,8 +384,8 @@ test("拒绝归入已隐藏的工单，也拒绝交付与当次唤醒不符的�
   const attach = (pkg: string): Turn => async () => ({ text: JSON.stringify({ ticket_id: tid, package_ref: { id: pkg } }) })
   const { o, files, loop } = await setup({
     [routerSessionId("base")]: [createTurn(tid)],
-    [routerSessionId("mismatch")]: [attach("another-package")],
-    [routerSessionId("hidden")]: [attach("hidden")],
+    [routerSessionId("mismatch")]: Array(4).fill(attach("another-package")),
+    [routerSessionId("hidden")]: Array(4).fill(attach("hidden")),
   })
   await o.notify({ id: "base" })
   await o.waitForPackageWork()

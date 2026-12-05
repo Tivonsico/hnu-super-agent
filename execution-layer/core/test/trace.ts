@@ -1,17 +1,15 @@
+import { Readable } from "node:stream"
 // 无侵入执行流采集器、静态数据集 Store、可控 FakeLoop 与真实 DSH 栈启动器。
 // 仅在 test/ 层通过端口装饰器捕获全程轨迹，不修改 src/ 任何一行代码。
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
-import { EventEmitter } from "node:events"
 import { Context } from "@deepseek-ai/cordis"
 import AgentLoop from "@deepseek-ai/dsh-agent-loop"
-import { mountAgentLoopTestDependencies } from "@deepseek-ai/dsh-agent-loop-testkit"
 import * as Jsonl from "@deepseek-ai/dsh-session-persistence-jsonl"
 import * as DeepSeekApiKey from "@deepseek-ai/dsh-llm-deepseek-api-key"
-import * as ToolFs from "@deepseek-ai/dsh-tool-fs"
-import * as ToolFsSearch from "@deepseek-ai/dsh-tool-fs-search"
 import { LlmAdapter, ToolCallId, type GenerateOptions, type StreamChunk } from "@deepseek-ai/dsh-llm"
+import { turnParts } from "../src/context.ts"
 import { Http, route, type Reply } from "../src/http.ts"
 import { DshAgentLoop } from "../src/dsh/loop.ts"
 import { Files } from "../src/files.ts"
@@ -20,6 +18,7 @@ import { Orchestrator } from "../src/orchestrator.ts"
 import type { Agent, AgentLoop as LoopPort, AgentSpec, MessageStore, RunEnd, Tool } from "../src/ports.ts"
 import type { RawRecord } from "../src/types.ts"
 import { loadApiKey } from "./api-key.ts"
+import { mountWorkerTools } from "./dsh-stack.ts"
 import type { AssertionResult, BenchCase, BenchRecord, TraceActor, TraceEvent, TraceKind } from "./types.ts"
 
 // —— 全程执行轨迹记录器 ——
@@ -178,6 +177,12 @@ export function traceLoop<T extends LoopPort>(inner: T, tracer: Tracer): T {
           return wrapAgent(spec.role, spec.sessionId, a)
         }
       }
+      if (prop === "cancel" && target.cancel) {
+        return async (id: string) => {
+          tracer.emit("host", "cancel", "取消活跃 Worker", { target: "worker", summary: id })
+          await target.cancel?.(id)
+        }
+      }
       if (prop === "resume") {
         return async (spec: AgentSpec) => {
           tracer.emit("host", "session", `续用 ${ROLE_LABEL[spec.role]} 会话`, {
@@ -330,7 +335,7 @@ export async function buildDatasetStore(c: BenchCase, rootDir: string): Promise<
 }
 
 // —— 可控确定性 FakeLoop（用于离线核心与时机冲突场景） ——
-export type Delivery = { sessionId: string; requestId: string; text: string; mode: "queue" | "steer" }
+export type Delivery = { sessionId: string; requestId: string; text: string; mode: "queue" | "steer"; parts: ReturnType<typeof turnParts> }
 export type Turn = (ctx: {
   binding: any
   tool: (name: string, args: unknown) => Promise<unknown>
@@ -361,7 +366,7 @@ export class FakeLoop implements LoopPort {
 
   private agent(spec: AgentSpec): Agent {
     const loop = this
-    const queue: { requestId: string; text: string }[] = []
+    const queue: Delivery[] = []
     let running: Promise<RunEnd> | undefined
     let lastEnd: RunEnd = { ok: true, text: "ignore" }
 
@@ -382,7 +387,7 @@ export class FakeLoop implements LoopPort {
           const n = loop.seen[scriptKey] ?? 0
           loop.seen[scriptKey] = n + 1
           const turn = turns[n]
-          const binding = JSON.parse(item.text)
+          const binding = JSON.parse(item.parts[0].text)
           const out = turn ? await turn({ binding, tool, spec, signal: ac.signal }) : undefined
           lastEnd = {
             ok: out?.ok ?? !ac.signal.aborted,
@@ -400,8 +405,9 @@ export class FakeLoop implements LoopPort {
 
     return {
       async send(requestId, text, mode) {
-        loop.deliveries.push({ sessionId: spec.sessionId, requestId, text, mode })
-        queue.push({ requestId, text })
+        const delivery = { sessionId: spec.sessionId, requestId, text, mode, parts: turnParts(spec, text) }
+        loop.deliveries.push(delivery)
+        queue.push(delivery)
         if (!running) running = drain().finally(() => { running = undefined })
       },
       cancel() { loop.cancelLive(spec.sessionId) },
@@ -453,10 +459,7 @@ export function createFakeWebServer() {
         if (!best || p.length > best.path.length) best = { path: p, handler: h }
       }
       if (!best) return { status: 404, body: "" }
-      const req = Object.assign(new EventEmitter(), {
-        method, url, headers,
-        async *[Symbol.asyncIterator]() { if (body !== undefined) yield Buffer.from(body) },
-      })
+      const req = Object.assign(Readable.from(body === undefined ? [] : [Buffer.from(body)]), { method, url, headers })
       let status = 200
       let out = ""
       const res = {
@@ -475,9 +478,8 @@ export async function bootMockDsh(handler: MockStep) {
   await mkdir(superdot, { recursive: true })
   const ctx = new Context()
   await ctx.plugin(Jsonl, { root: join(superdot, "session-logs"), compression: "none" })
-  await mountAgentLoopTestDependencies(ctx, { workingDirectory: true })
+  await mountWorkerTools(ctx, superdot)
   ctx.llm.registerAdapter(["mock", "deepseek-official"], new MockLlm(handler))
-  await ctx.plugin(ToolFs, {})
   await ctx.plugin(AgentLoop, { agents: [] })
   return { root, superdot, ctx, dispose: () => ctx.fiber.dispose() }
 }
@@ -520,10 +522,8 @@ export async function bootLiveEnv(c: BenchCase, tracer: Tracer) {
 
   const ctx = new Context()
   await ctx.plugin(Jsonl, { root: join(superdot, "session-logs"), compression: "none" })
-  await mountAgentLoopTestDependencies(ctx, { workingDirectory: true })
+  await mountWorkerTools(ctx, superdot)
   await ctx.plugin(DeepSeekApiKey, {})
-  await ctx.plugin(ToolFs, {})
-  await ctx.plugin(ToolFsSearch, {})
   await ctx.plugin(AgentLoop, { agents: [] })
 
   const files = new Files(superdot)

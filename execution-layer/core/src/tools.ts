@@ -1,18 +1,16 @@
 // 构造 Router / Worker 的 HNU 工具定义。原生工具由 HNU 的 DSH 预设提供，
 // 适配层只做工具名限制。此处注册的是执行层自有工具，绑定到当轮上下文。
-import { basename } from "node:path"
-import { ID } from "./files.ts"
-import { key } from "./ids.ts"
+import { ID, NODE_ID, key } from "./ids.ts"
 import type { MessageTools } from "./message-tools.ts"
 import type { Notifications } from "./notifications.ts"
-import type { readNoteWithEvidence } from "./note-evidence.ts"
+import type { readNoteWithEvidence } from "./confirmed-note-evidence.ts"
 import type { Tickets } from "./tickets.ts"
 import type { Tool } from "./ports.ts"
 import type { AppendTicketNoteArgs, Notification } from "./io.ts"
-import { checkAppend, checkCreate, checkMerge, explain } from "./validate.ts"
+import { checkAppend, checkCreate, checkMerge, explain, isFileName } from "./validate.ts"
 
 const str = { type: "string", minLength: 1, pattern: "\\S" }
-const id = { type: "string", pattern: "^[A-Za-z0-9][A-Za-z0-9_-]*$" }
+const id = { type: "string", pattern: ID.source }
 const obj = (properties: object, required: string[]) =>
   ({ type: "object", properties, required, additionalProperties: false })
 
@@ -69,7 +67,8 @@ const recordNotification = (ctx: RouterCtx | WorkerCtx, origin: string, delivere
     }
     if (n.code === "ERROR") return ctx.notices.record({ ...n, origin })
     if (n.code !== "ROUTE_REVIEW" || n.package_ref?.id !== ctx.packageId ||
-        n.options?.some(option => !/^(create|ignore|attach:[A-Za-z0-9][A-Za-z0-9_-]*)$/.test(option.value)))
+        n.options?.some(({ value }) => value !== "create" && value !== "ignore" &&
+          !(value.startsWith("attach:") && ID.test(value.slice("attach:".length)))))
       return { code: "INVALID_INPUT", detail: "ROUTE_REVIEW 的选项值使用 create、ignore 或 attach:工单ID。" }
     const saved = await ctx.notices.record({ ...n, origin })
     if (saved.code === "OK" || saved.code === "REPLAYED") ctx.reviewed?.()
@@ -153,7 +152,7 @@ async function appendWorkerNode(args: AppendTicketNoteArgs, ctx: WorkerCtx, requ
         return { code: "REPLAYED" }
     }
   }
-  const r = await ctx.tickets.append({ ticket_id: ctx.ticketId, node: checked.node }, ctx.workspace, requireUnblocked)
+  const r = await ctx.tickets.append({ ticket_id: ctx.ticketId, node: checked.node }, ctx.workspace, requireUnblocked, true)
   if ("blocked_node_ids" in r && r.blocked_node_ids?.length)
     return { ...r, detail: "先向用户说明缺什么，解除卡点后再发布正式成果。" }
   return r.code === "OK" || r.code === "REPLAYED" ? r : { ...r, detail: explain(r) }
@@ -162,7 +161,7 @@ async function appendWorkerNode(args: AppendTicketNoteArgs, ctx: WorkerCtx, requ
 function workerNode(kind: string, text: string, references: string) {
   return obj({
     kind: { const: kind },
-    node_id: { type: "string", pattern: "^[A-Za-z0-9][A-Za-z0-9_-]*/[A-Za-z0-9][A-Za-z0-9_-]*$" },
+    node_id: { type: "string", pattern: NODE_ID.source },
     text: { ...str, description: text },
     refs: {
       type: "array", description: references,
@@ -191,7 +190,8 @@ export function workerTools(ctx: WorkerCtx): Tool[] {
       execute: async a => {
         const { raw_id } = a as { raw_id: string }
         if (typeof raw_id !== "string" || !raw_id.trim()) return { code: "INVALID_INPUT" }
-        if (!await ctx.authorizeDownload(raw_id)) {
+        const authorized = await ctx.authorizeDownload(raw_id)
+        if (!authorized) {
           const batch = await ctx.msg.readRawInBatch({ raw_ids: [raw_id] })
           if (batch.code !== "OK") return batch
           const file = batch.records.find(record => record.ref.id === raw_id)
@@ -200,7 +200,7 @@ export function workerTools(ctx: WorkerCtx): Tool[] {
           if (file.download_state === "UNAVAILABLE") return { code: "CONFLICT" }
           if (file.download_state !== "DOWNLOADED") return { code: "AUTHORIZATION_REQUIRED" }
         }
-        return ctx.msg.askDownloadFile({ raw_id })
+        return ctx.msg.askDownloadFile({ raw_id }, authorized)
       },
     },
     {
@@ -236,7 +236,7 @@ export function workerTools(ctx: WorkerCtx): Tool[] {
         const numeric = typeof value === "number" && Number.isFinite(value)
         const text = numeric ? String(value) : content
         if (typeof text !== "string" || !text.trim()) return { code: "INVALID_INPUT", detail: "提供数值 value 或成品正文 content。" }
-        if (!Array.isArray(artifacts) || artifacts.some(name => !name || typeof name !== "string" || basename(name) !== name || name === "." || name === ".."))
+        if (!Array.isArray(artifacts) || !artifacts.every(isFileName))
           return { code: "INVALID_INPUT" }
         const saved = await appendWorkerNode({ ticket_id: ctx.ticketId, node: {
           node_id, kind: "result", text, refs: artifacts.map(name => ({ kind: "artifact", id: ctx.ticketId + "/" + name })),

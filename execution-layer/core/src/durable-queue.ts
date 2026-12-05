@@ -1,83 +1,111 @@
-// A saved job survives process exit and closes only after dispatch succeeds.
+import { setTimeout } from "node:timers/promises"
 import type { Files } from "./files.ts"
+import { KeyedSerial } from "./serial.ts"
+
+export class DeferredJob extends Error {}
+
+type QueueOptions<T> = {
+  paused?: (id: string, job: T, error: unknown) => Promise<void>
+}
 
 export class DurableQueue<T extends object> {
-  private files: Files
-  private dispatch: (id: string, job: T) => Promise<void>
-  private pending: string
-  private done: string
-  private accepting: Promise<unknown> = Promise.resolve()
-  private work = new Set<Promise<void>>()
-  private scheduled = new Set<string>()
-  private retries = new Map<string, ReturnType<typeof setTimeout>>()
-  private stopped = false
+  private accepting = new KeyedSerial()
+  private work = new Map<string, Promise<void>>()
+  private closing = new AbortController()
+  private paused: string
 
-  constructor(files: Files, pending: string, done: string, dispatch: (id: string, job: T) => Promise<void>) {
+  constructor(
+    files: Files,
+    pending: string,
+    done: string,
+    dispatch: (id: string, job: T) => Promise<void>,
+    options: QueueOptions<T> = {},
+  ) {
     this.files = files
-    this.dispatch = dispatch
     this.pending = pending
     this.done = done
+    this.dispatch = dispatch
+    this.options = options
+    this.paused = pending + "-paused"
   }
 
+  private files: Files
+  private pending: string
+  private done: string
+  private dispatch: (id: string, job: T) => Promise<void>
+  private options: QueueOptions<T>
+
   accept(id: string, job: T): Promise<"OK" | "REPLAYED"> {
-    const result = this.accepting.then(async () => {
-      const taken = await this.prepare(id, job)
-      if (!await this.files.getRecord(this.done, id)) this.schedule(id, job)
-      return taken.state === "fresh" ? "OK" as const : "REPLAYED" as const
+    return this.accepting.run("accept", async () => {
+      const saved = await this.prepare(id, job)
+      await this.schedule(id, job)
+      return saved.state === "fresh" ? "OK" : "REPLAYED"
     })
-    this.accepting = result.catch(() => {})
-    return result
   }
 
   async prepare(id: string, job: T) {
-    const saved = await this.files.saveRecord(this.pending, id, job)
+    const saved = await this.files.saveRecord(this.pending, id, job, true)
     if (saved.state === "conflict") throw new Error("conflicting job")
     return saved
   }
 
-  async resume(ready?: (job: T) => Promise<boolean>, inWriteOrder = false): Promise<void> {
-    for (const id of await this.files.recordIds(this.pending, inWriteOrder)) {
+  async resume(ready?: (job: T) => Promise<boolean>): Promise<void> {
+    for (const id of await this.files.recordIds(this.pending, true)) {
       if (await this.files.getRecord(this.done, id)) continue
       const job = await this.files.getRecord<T>(this.pending, id)
-      if (job && (!ready || await ready(job))) this.schedule(id, job)
+      if (job && (!ready || await ready(job))) await this.schedule(id, job)
     }
   }
 
-  private schedule(id: string, job: T): void {
-    if (this.stopped || this.scheduled.has(id) || this.retries.has(id)) return
-    this.scheduled.add(id)
-    const task = (async () => {
-      try {
-        if (this.stopped || await this.files.getRecord(this.done, id)) return
-        await this.dispatch(id, job)
-        await this.files.putRecord(this.done, id, job)
-      } catch (error) {
-        console.warn(this.pending + " dispatch pending", id, error instanceof Error ? error.message : "dispatch failed")
-        if (!this.stopped) {
-          const timer = setTimeout(() => {
-            this.retries.delete(id)
-            this.schedule(id, job)
-          }, 5000)
-          timer.unref()
-          this.retries.set(id, timer)
-        }
-      } finally {
-        this.scheduled.delete(id)
-      }
-    })()
-    this.work.add(task)
-    void task.then(() => this.work.delete(task))
+  async retry(id: string): Promise<void> {
+    const job = await this.files.getRecord<T>(this.pending, id)
+    if (!job) return
+    await this.work.get(id)
+    await this.files.putRecord(this.paused, id, { paused: false })
+    await this.schedule(id, job)
   }
 
+  private async schedule(id: string, job: T): Promise<void> {
+    if (this.closing.signal.aborted || this.work.has(id) || await this.files.getRecord(this.done, id) ||
+        (await this.files.getRecord<{ paused: boolean }>(this.paused, id))?.paused || this.work.has(id)) return
+    const task = this.run(id, job).finally(() => this.work.delete(id))
+    this.work.set(id, task)
+    void task.catch(error => console.warn(this.pending, id, error instanceof Error ? error.message : error))
+  }
+
+  private async run(id: string, job: T): Promise<void> {
+    const delays = [250, 1000, 4000]
+    for (let attempt = 0; !this.closing.signal.aborted; attempt++) {
+      try {
+        await this.dispatch(id, job)
+        await this.files.putRecord(this.done, id, job)
+        return
+      } catch (error) {
+        if (this.closing.signal.aborted) return
+        const delay = delays[attempt]
+        if (error instanceof DeferredJob || delay === undefined) {
+          if (this.options.paused) {
+            await this.options.paused(id, job, error)
+            await this.files.putRecord(this.paused, id, { paused: true })
+          }
+          return
+        }
+        await setTimeout(delay, undefined, { signal: this.closing.signal }).catch(error => {
+          if (!this.closing.signal.aborted) throw error
+        })
+      }
+    }
+  }
+
+  get busy(): boolean { return this.work.size > 0 }
+
   async idle(): Promise<void> {
-    await this.accepting
-    while (this.work.size) await Promise.all(this.work)
+    await this.accepting.idle()
+    while (this.work.size) await Promise.allSettled(this.work.values())
   }
 
   stop(): Promise<void> {
-    this.stopped = true
-    for (const timer of this.retries.values()) clearTimeout(timer)
-    this.retries.clear()
+    this.closing.abort()
     return this.idle()
   }
 }

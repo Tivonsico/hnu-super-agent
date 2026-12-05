@@ -35,7 +35,7 @@ export class HttpMessageStore implements MessageStore {
     if (payload) headers["Content-Type"] = "application/json"
     if (authorize && this.token) headers.Authorization = "Bearer " + this.token
     try {
-      const webToken = this.webTokenFile ? await readFile(this.webTokenFile, "utf8") : this.webToken
+      const webToken = (this.webTokenFile ? await readFile(this.webTokenFile, "utf8") : this.webToken).trim()
       if (webToken) headers["X-Token"] = webToken
       const res = await fetch(this.origin + path, {
         method: payload ? "POST" : "GET", headers, body: JSON.stringify(payload),
@@ -57,9 +57,8 @@ export class HttpMessageStore implements MessageStore {
     return batch(await this.request("/api/raw/batch", { raw_ids: ids }))
   }
 
-  async download(rawId: string) {
-    if (!this.token) return { code: "AUTHORIZATION_REQUIRED" } as const
-    const { status, body } = await this.request("/api/raw/download", { raw_id: rawId, authorized: true }, true)
+  async download(rawId: string, authorized = true) {
+    const { status, body } = await this.request("/api/raw/download", { raw_id: rawId, authorized: authorized && Boolean(this.token) }, true)
     if (status === 200 && body.code === "OK" && typeof body.file_path === "string" && isAbsolute(body.file_path)) return body.file_path
     if (status === 403 && body.code === "AUTHORIZATION_REQUIRED") return { code: "AUTHORIZATION_REQUIRED" } as const
     if (status === 404 && body.code === "REF_NOT_FOUND") return { code: "REF_NOT_FOUND" } as const

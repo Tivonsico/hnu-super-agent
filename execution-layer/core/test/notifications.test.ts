@@ -49,6 +49,19 @@ test("处理带选项通知：校验答复、置 handled、投递回执", async 
   assert.equal((await n.get("notice-dl-020"))!.answer, "allow")
 })
 
+test("并发投递与重登记不覆盖答复，同一通知只交来源一次", async () => {
+  const { n, got } = await setup()
+  await n.record(dl)
+  const [first, duplicate, registered] = await Promise.all([
+    n.handle(dl.notification_id, "allow"), n.handle(dl.notification_id, "allow"), n.record(dl),
+  ])
+  assert.equal(first.code, "OK")
+  assert.equal(duplicate.code, "REPLAYED")
+  assert.equal(registered.code, "REPLAYED")
+  assert.equal(got.length, 1)
+  assert.equal((await n.get(dl.notification_id))?.answer, "allow")
+})
+
 test("纯告知无选项：只收空对象，回执不带 answer", async () => {
   const { n, got } = await setup()
   const info: Notification = { notification_id: "notice-017", origin: "worker", code: "RESULT_READY", occurred_at: "2026-11-17T20:34:00+08:00", ticket_id: "B", content: "第一版已做好。" }

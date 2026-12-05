@@ -5,19 +5,14 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Context } from "@deepseek-ai/cordis"
 import AgentLoop from "@deepseek-ai/dsh-agent-loop"
-import { mountAgentLoopTestDependencies } from "@deepseek-ai/dsh-agent-loop-testkit"
+import { mountWorkerTools } from "../test/dsh-stack.ts"
 import * as Jsonl from "@deepseek-ai/dsh-session-persistence-jsonl"
 import * as DeepSeekApiKey from "@deepseek-ai/dsh-llm-deepseek-api-key"
-import * as ToolPresent from "@deepseek-ai/dsh-tool-present"
-import * as ToolFs from "@deepseek-ai/dsh-tool-fs"
-import * as ToolFsSearch from "@deepseek-ai/dsh-tool-fs-search"
 import { Files } from "../src/files.ts"
 import { MessageTools } from "../src/message-tools.ts"
 import { DshAgentLoop } from "../src/dsh/loop.ts"
 import { loadApiKey } from "../test/api-key.ts"
-import "../test/compat-paths.mjs"
-
-const { Orchestrator } = await import("../src/orchestrator.ts")
+import { Orchestrator } from "../src/orchestrator.ts"
 
 const { key, url, model } = loadApiKey()
 export const MODEL = model
@@ -47,11 +42,8 @@ export async function makeOrchestrator(store) {
   await mkdir(superdot, { recursive: true })
   const ctx = new Context()
   await ctx.plugin(Jsonl, { root: join(root, "session-logs"), compression: "none" })
-  await mountAgentLoopTestDependencies(ctx, { workingDirectory: true })
+  await mountWorkerTools(ctx, superdot)
   await ctx.plugin(DeepSeekApiKey, {})
-  await ctx.plugin(ToolFs, {})
-  await ctx.plugin(ToolPresent, {})
-  await ctx.plugin(ToolFsSearch, {})
   await ctx.plugin(AgentLoop, { agents: [] })
 
   const loop = new DshAgentLoop(ctx, { provider: "deepseek-official", model: MODEL })

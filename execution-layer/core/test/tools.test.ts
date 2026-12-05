@@ -81,6 +81,12 @@ test("appendTicketNote：成果须在 workspace/artifacts", async t => {
   const result = { ticket_id: "B", node: { node_id: "B/3", kind: "result", text: "v1", refs: [{ kind: "artifact", id: "B/v1.svg" }] } }
   assert.equal((await append.execute(result) as { code: string }).code, "REF_NOT_FOUND")
   await mkdir(join(s.workspace, "artifacts"), { recursive: true })
+  await mkdir(join(s.workspace, "artifacts", "drafts"))
+  await writeFile(join(s.workspace, "artifacts", "drafts", "v1.svg"), "<svg/>")
+  const invalidRef = { ...result.node, refs: [{ kind: "artifact" as const, id: "B/drafts/v1.svg" }] }
+  assert.equal((await append.execute({ ...result, node: invalidRef }) as { code: string }).code, "INVALID_INPUT")
+  assert.deepEqual(await s.files.appendTicketNode({ ticket_id: "B", workspace: s.workspace,
+    node: { ...invalidRef, kind: "result", created_at: "2026-11-17T20:30:01+08:00" } }), { code: "INVALID_INPUT" })
   await writeFile(join(s.workspace, "artifacts", "v1.svg"), "<svg/>")
   assert.deepEqual(await append.execute(result), { code: "OK" })
   const tools = worker(s)
@@ -205,10 +211,25 @@ test("recordNotification 自动补 origin=worker 并落盘", async () => {
   assert.equal(item.id, "notice-1")
 })
 
-test("askDownloadFile 未授权返回 AUTHORIZATION_REQUIRED，授权后返回路径", async () => {
-  const s = await setup()
+test("askDownloadFile 区分授权下载和仅取缓存", async t => {
+  const s = await setup(t)
   assert.deepEqual(await byName(worker(s, "/w", false), "askDownloadFile").execute({ raw_id: "raw-020" }), { code: "AUTHORIZATION_REQUIRED" })
   assert.equal(await byName(worker(s), "askDownloadFile").execute({ raw_id: "raw-020" }), "/dl/raw-020")
+  const cached = new MessageTools({
+    ...store,
+    async readRawInBatch(ids) {
+      const batch = await store.readRawInBatch(ids)
+      if (batch.code !== "OK") return batch
+      return { ...batch, records: batch.records.map(record => record.type === "file"
+        ? { ...record, download_state: "DOWNLOADED" as const } : record) }
+    },
+    async download(id, authorized) {
+      assert.equal(authorized, false)
+      return "/cache/" + id
+    },
+  })
+  assert.equal(await byName(worker({ ...s, msg: cached }, "/w", false), "askDownloadFile")
+    .execute({ raw_id: "raw-020" }), "/cache/raw-020")
 })
 
 test("各角色原生工具白名单按最小权限划分", () => {
