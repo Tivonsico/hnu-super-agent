@@ -227,6 +227,7 @@ function bindChaoxingSettings(card) {
   const save = find('save');
   const result = find('result');
   let selected = [];
+  let savedCourses = [];
   let connected = false;
   let busy = false;
 
@@ -309,6 +310,7 @@ function bindChaoxingSettings(card) {
     const connection = settings.chaoxing_status || {};
     const hasCookie = !!(connection.has_cookie || settings.chaoxing_cookie?.has_cookie);
     selected = (settings.chaoxing_group_whitelist || []).map(String);
+    savedCourses = selected.slice();
     enabled.checked = !!settings.chaoxing_enabled;
     auto.hidden = connection.official_login_supported !== true;
     connected = hasCookie && connection.validation === '有效' && !connection.expired;
@@ -385,12 +387,22 @@ function bindChaoxingSettings(card) {
       throw error;
     }
   }, result);
+  const cancelCourses=el('button','btn','取消更改');
+  cancelCourses.type='button';
+  save.before(cancelCourses);
+  cancelCourses.onclick=()=>{
+    selected=savedCourses.slice();
+    courses.querySelectorAll('input[type=checkbox]').forEach(input=>input.checked=selected.includes(input.value));
+    count.textContent='已选 '+selected.length+' 门';
+    result.textContent='已取消更改。';
+  };
   save.onclick = () => run(save, '保存中…', async () => {
     const data = await send('/api/settings', {
       chaoxing_enabled: enabled.checked,
       chaoxing_group_whitelist: selected,
     });
     if (!data.ok) throw Error(data.error || '课程订阅未保存，请重试。');
+    savedCourses = selected.slice();
     result.textContent = '课程订阅已保存。';
   }, result);
 }
@@ -778,9 +790,12 @@ function saveDingtalkSettings(){var button=document.getElementById('dt-save');if
 document.getElementById('dt-save').onclick=saveDingtalkSettings;
 document.getElementById('dt-reconnect').onclick=saveDingtalkSettings;
     var wxBox=el('section','surface hosting-settings wechat-settings');wxBox.id='wechat-settings-card';wxBox.dataset.settingAnchor='wechat';
-    wxBox.innerHTML='<h2 class="section-title">微信接入</h2><p id="wx-status" class="setting-note" role="status"></p><label class="preference"><input type="checkbox" id="wx-enabled"><span>自动读取已订阅会话</span></label><div class="wb-actions"><button id="wx-load-groups" class="btn" type="button">检测本机微信</button><button id="wx-cancel-groups" class="btn" type="button" hidden>取消读取</button></div><div id="wx-suggest-source" class="group-source" hidden></div><div id="wx-groups"></div><button id="wx-save" class="btn primary" type="button">保存订阅</button><p id="wx-result" class="setting-note" role="status"></p><details id="wx-connection"><summary>本机连接设置</summary><label class="field"><span>数据库解密密钥</span><input id="wx-key" type="password" autocomplete="off"></label><button id="wx-key-save" class="btn" type="button">保存密钥</button><p id="wx-key-status" class="setting-note" role="status"></p><label class="field"><span>微信数据目录（默认自动查找）</span><input id="wx-dir-input" type="text"></label><button id="wx-dir-save" class="btn" type="button">保存目录</button><p id="wx-dir-status" class="setting-note" role="status"></p></details>';
+    wxBox.innerHTML='<h2 class="section-title">微信接入</h2><p id="wx-status" class="setting-note" role="status"></p><label class="preference"><input type="checkbox" id="wx-enabled"><span>自动读取已订阅会话</span></label><div class="wb-actions"><button id="wx-load-groups" class="btn primary" type="button">检测本机微信</button><button id="wx-cancel-groups" class="btn" type="button" hidden>取消读取</button></div><div id="wx-suggest-source" class="group-source" hidden></div><div id="wx-groups"></div><button id="wx-save" class="btn primary" type="button">保存订阅</button><p id="wx-result" class="setting-note" role="status"></p><details id="wx-connection"><summary>本机连接设置</summary><p class="cx-hint">Windows 上不用填密钥，点「检测本机微信」就能一键读取。macOS 上暂时读不了微信进程：先用 <a href="https://github.com/TANGandXUE/wcdb-key-tool" target="_blank" rel="noreferrer">wcdb-key-tool</a> 取出密钥（需要管理员密码，按它的说明操作），再粘贴到下面；填了密钥就只用密钥。</p><label class="field"><span>数据库解密密钥</span><input id="wx-key" type="password" autocomplete="off"></label><button id="wx-key-save" class="btn" type="button">保存密钥</button><p id="wx-key-status" class="setting-note" role="status"></p><label class="field"><span>微信数据目录（默认自动查找）</span><input id="wx-dir-input" type="text"></label><button id="wx-dir-save" class="btn" type="button">保存目录</button><p id="wx-dir-status" class="setting-note" role="status"></p></details>';
     root.appendChild(wxBox);
     var wxSelected=[];var wxAliases={};
+    // 最近一次点「检测本机微信」没读成的原因：按钮在「微信接入」卡片，错误节点在「微信监听与规则」卡片，
+    // 所以状态行也要留着它，直到下一次检测成功。
+    var lastWechatError='';
     // C：已保存白名单里的群即使没拉到列表也要有行可操作——渲染成「id + 移除」，
     // 移除只改本地选中集合，等用户点「保存微信设置/保存钉钉设置」才生效，不偷偷自动保存。
     function groupSelectionIds(kind){return (kind==='wechat'?wxSelected:dtSelected)||[];}
@@ -856,14 +871,31 @@ document.getElementById('dt-reconnect').onclick=saveDingtalkSettings;
         appendSavedGroupRow(kind,box,id);
       }
     }
-    function renderWechatGroups(payload){renderGroupPicker('wechat',payload);}
+    function renderWechatGroups(payload){
+      var enabled=document.getElementById('wx-enabled');
+      // 检测成功就算连上了：开关跟着打开，点「保存订阅」时一起保存（和新手引导里勾会话即启用一致）。
+      if(enabled&&!enabled.checked&&Array.isArray(payload.groups)&&payload.groups.length)enabled.checked=true;
+      renderGroupPicker('wechat',payload);
+    }
     function refreshWechatStatus() {
       return api('/api/wechat/status').then(function (value) {
         var status = wxBox.querySelector('#wx-status');
+        var connected = !!(value.manual_key || value.saved_key);
+        // 这台机器取不到密钥、又没填：点了「检测本机微信」也只会得到一句读不了。按钮先灰着，原因写在状态行。
+        var blocked = value.supported !== false && value.auto_key === false && !connected;
+        var load = document.getElementById('wx-load-groups');
+        var cancel = document.getElementById('wx-cancel-groups');
+        // 读取进行中按钮归 setupGroupPull 管，这里不把它点亮。
+        if (load && !(cancel && !cancel.hidden)) load.disabled = blocked;
         status.textContent = value.supported === false
           ? '本机微信读取支持 macOS 和 Windows。'
-          : (value.scan_state === 'error' ? (value.error_hint || value.state) : (value.running ? value.state : ''));
-        setWechatKeyStatus(value.manual_key ? '解密密钥已配置。' : '', value.manual_key ? 'ok' : '');
+          : (value.scan_state === 'error' ? (value.error_hint || value.state)
+            : (value.running ? value.state
+              : (blocked ? '这台电脑不能自动读取微信密钥。展开「本机连接设置」，按里面的说明填入密钥后再检测。'
+                : (connected ? '已连接本机微信。勾选要读取的会话，再点「保存订阅」。' : lastWechatError))));
+        var keyText = value.manual_key ? '解密密钥已配置。'
+          : (value.saved_key ? '密钥已自动读取并存在本机，下次连接不用再授权。' : '');
+        setWechatKeyStatus(keyText, keyText ? 'ok' : '');
         return value;
       }).catch(function (error) { wxBox.querySelector('#wx-status').textContent = error.message; });
     }
@@ -964,7 +996,10 @@ function saveWechatKey() {
     rulesCard.innerHTML='<h2 class="section-title">通用封包与关键词</h2>'
       +'<form class="package-rule" id="channel-screening"><fieldset disabled>'
       +'<h3>通用封包规则</h3>'+windowFields('')
-      +'<h3>通用关键词</h3><div data-keyword-library></div><small data-keyword-count></small>'
+      +'<h3>通用关键词</h3><label class="field">筛选模式<select name="keyword_mode">'
+      +'<option value="keywords">关键词模式</option><option value="no_keywords">无关键词模式</option></select></label>'
+      +'<p class="setting-note" data-no-keywords-note hidden>按已订阅的会话和发送者接收消息，跳过通用及专属关键词。</p>'
+      +'<div data-keyword-library></div><small data-keyword-count></small>'
       +screeningChannels.map(([key,label,anchor]) => {
         const qq = key === 'qq';
         return '<section hidden data-screening-channel="'+key+'" id="rules-'+key+'" aria-label="'+label+'规则">'
@@ -993,8 +1028,13 @@ function saveWechatKey() {
       return value.split(/[,，\n]/).map(function (word) { return word.trim(); }).filter(Boolean);
     }
     const fields = screeningForm.elements;
-    let savedQQ, keywordLibrary;
+    let savedQQ, savedScreening, keywordLibrary;
+    const categoryReset = [];
     const activeWords = new Set();
+    function showKeywordMode() {
+      screeningForm.querySelector('[data-no-keywords-note]').hidden = fields.keyword_mode.value !== 'no_keywords';
+    }
+    fields.keyword_mode.onchange = showKeywordMode;
     const channelPanels = Object.fromEntries(screeningChannels.map(([key]) => [key, screeningForm.querySelector('#rules-'+key)]));
     function showInheritance(key) {
       const custom = channelPanels[key].querySelector('[data-custom="'+key+'"]');
@@ -1022,7 +1062,11 @@ function saveWechatKey() {
     Promise.all([api('/api/settings/screening'), api('/api/settings/package-rule')]).then(([data, qq]) => {
       if (!screeningForm.isConnected) return;
       const screening = data.screening;
+      savedScreening = structuredClone({...screening, mode:screening.mode || "keywords"});
+      fields.keyword_mode.value = savedScreening.mode;
+      showKeywordMode();
       keywordLibrary = data.keyword_library || {'学业': [], '行动': [], '通知': [...screening.keywords], '紧急': []};
+      savedScreening.keyword_library = structuredClone(keywordLibrary);
       screening.keywords.forEach(word => activeWords.add(word));
       const library = screeningForm.querySelector('[data-keyword-library]');
       const wordButtons = new Map();
@@ -1112,6 +1156,7 @@ function saveWechatKey() {
         };
         edit.onclick = () => { deleting = !deleting; render(); };
         tools.append(selectWordsButton(() => words), input, add, edit);
+        categoryReset.push(() => {words.splice(0,words.length,...(savedScreening.keyword_library[category] || [])); deleting=false; input.value=''; render();});
         group.append(summary, tools, choices);
         library.append(group);
         render();
@@ -1145,13 +1190,23 @@ function saveWechatKey() {
         keywords:key==='qq'?[]:screeningWords(fields[key+'-keywords'].value),
         senders:key==='qq'?[]:screeningWords(fields[key+'-senders'].value)
       }]));
-      const payload = {keywords:Array.from(activeWords), keyword_library:keywordLibrary, windows:readWindows(''), channels};
+      const payload = {mode:fields.keyword_mode.value, keywords:Array.from(activeWords), keyword_library:keywordLibrary, windows:readWindows(''), channels};
       const qq = readQQ();
-      if (JSON.stringify(qq) !== savedQQ) payload.qq_rule = qq;
+      if (!savedScreening || screeningFields.disabled) return;
+      const channel = event.submitter?.closest('[data-screening-channel]')?.dataset.screeningChannel;
+      if (channel) {
+        payload.mode = savedScreening.mode;
+        payload.keywords = savedScreening.keywords;
+        payload.keyword_library = savedScreening.keyword_library || {};
+        payload.windows = savedScreening.windows;
+        payload.channels = {...savedScreening.channels, [channel]:channels[channel]};
+      } else payload.channels = savedScreening.channels;
+      if (channel === 'qq' && JSON.stringify(qq) !== savedQQ) payload.qq_rule = qq;
       screeningFields.disabled = true;
       try {
         await api('/api/settings/screening', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)});
-        savedQQ = JSON.stringify(qq);
+        savedScreening = structuredClone(payload);
+        if (payload.qq_rule) savedQQ = JSON.stringify(qq);
         status.textContent = '规则已保存';
       } catch (error) {
         status.textContent = '保存失败：'+error.message;
@@ -1159,6 +1214,23 @@ function saveWechatKey() {
         screeningFields.disabled = false;
       }
     };
+    function rulesFooter(save, reset) {
+      const footer=el('div','editor-footer');
+      const cancel=el('button','btn','取消更改');
+      cancel.type='button';
+      cancel.onclick=()=>{if(savedScreening && !screeningFields.disabled)reset();};
+      save.before(footer);
+      footer.append(cancel,save);
+    }
+    rulesFooter(screeningFields.querySelector('button[type=submit]'),()=>{
+      for(const [name] of screeningWindows) fields[name].value=savedScreening.windows[name];
+      fields.keyword_mode.value = savedScreening.mode;
+      showKeywordMode();
+      activeWords.clear();
+      savedScreening.keywords.forEach(word=>activeWords.add(word));
+      categoryReset.forEach(restore=>restore());
+      screeningStatus.textContent='已取消更改。';
+    });
     // 规则编辑器：一条规则一张卡片，用户看不到 JSON。规则存在 <data_dir>/rules.json，页面直接读写。
     // 数据变换（后端规则 <-> 卡片）全在 js/lab-rules.js 的 NhLabRules 里，这里只管渲染和读表单。
     var rulesEditor=document.getElementById('lab-rules-editor');
@@ -1314,11 +1386,20 @@ function saveWechatKey() {
     setupGroupPull({
       path:'/api/wechat/groups?setup=1',boxId:'wx-groups',buttonId:'wx-load-groups',cancelButtonId:'wx-cancel-groups',
       idleButtonText:'检测本机微信',busyButtonText:'等待授权…',busyCopy:'正在检测：若弹出系统授权框，输密码后等它扫完，别重复点…',
-      render:renderWechatGroups,after:refreshWechatStatus,
+      // 按钮在「微信接入」卡片，会话列表在「微信监听与规则」卡片：读到会话就带人过去，没读到就把原因留在接入卡片的状态行。
+      render:function(payload){
+        lastWechatError='';
+        renderWechatGroups(payload);
+        var subscription=document.querySelector('#tab-settings [data-goto="wechat-subscriptions"]');
+        if(subscription)subscription.click();
+      },
+      after:refreshWechatStatus,
       renderError:function(result){
         var box=document.getElementById('wx-groups');
         box.replaceChildren(groupEmptyNode('wechat',result));
         syncSavedGroupRows('wechat');
+        var note=box.querySelector('.gsel-empty .setting-note');
+        lastWechatError=note?note.textContent:'';
       }
     });
     refreshWechatStatus();
@@ -1364,9 +1445,9 @@ document.getElementById('wx-save').onclick=function(){var boxes=document.querySe
       button.dataset.selectList = selector;
       return button;
     }
-    var wxLoad = document.getElementById('wx-load-groups');
+    // 「检测本机微信」留在「微信接入」卡片里，和 QQ 接入的「查找本机 QQ」对齐；这里只挪订阅相关的控件。
     placeSubscriptionCard('wechat-subscriptions', '微信监听与规则', wxBox, [
-      document.getElementById('wx-enabled').closest('label'), manualGroup('wechat'), wxLoad.parentElement, selectAllGroups('#wx-groups'), document.getElementById('wx-suggest-source'), document.getElementById('wx-groups'),
+      document.getElementById('wx-enabled').closest('label'), manualGroup('wechat'), selectAllGroups('#wx-groups'), document.getElementById('wx-suggest-source'), document.getElementById('wx-groups'),
       document.getElementById('wx-save'), document.getElementById('wx-result')
     ]);
     placeSubscriptionCard('dingtalk-subscriptions', '钉钉监听与规则', dtBox, [
@@ -1389,6 +1470,20 @@ document.getElementById('wx-save').onclick=function(){var boxes=document.querySe
       const status = el('p');
       status.setAttribute('role', 'status');
       panel.append(save, status);
+      rulesFooter(save,()=>{
+        const rule=savedScreening.channels[key];
+        const qq=key==='qq'?JSON.parse(savedQQ):null;
+        fields[key+'-inherit'].checked=!rule.inherit;
+        for(const [name] of screeningWindows) fields[key+'-'+name].value=(qq || rule.windows || savedScreening.windows)[name];
+        fields[key+'-keywords'].value=(qq?qq.keywords:rule.keywords).join('，');
+        fields[key+'-senders'].value=(qq?qq.sender_ids:rule.senders).join('，');
+        if(qq){
+          panel.querySelectorAll('[name=role]').forEach(input=>input.checked=qq.roles.includes(input.value));
+          fields.include_self.checked=qq.include_self;
+        } else fields[key+'-enabled'].checked=rule.enabled;
+        showInheritance(key);
+        status.textContent='已取消更改。';
+      });
       panel.querySelectorAll('input,button').forEach(control => control.setAttribute('form', 'channel-screening'));
       host.append(panel);
     });
@@ -1562,21 +1657,8 @@ document.getElementById('wx-save').onclick=function(){var boxes=document.querySe
     +'<label class="theme-option"><input name="pref-font-scale" type="radio" value="default"><span class="theme-option-body"><strong>默认</strong></span></label>'
     +'<label class="theme-option"><input name="pref-font-scale" type="radio" value="large"><span class="theme-option-body"><strong>偏大</strong></span></label>'
     +'<label class="theme-option"><input name="pref-font-scale" type="radio" value="xlarge"><span class="theme-option-body"><strong>很大</strong></span></label>'
-    +'<p id="pref-font-scale-note" class="setting-note">只影响这一台设备的浏览器</p></fieldset>'
-    +'<fieldset id="pref-theme" class="theme-choice-list"><legend>主题</legend>'
-    +'<label class="theme-option"><input name="pref-theme" type="radio" value="auto"><span class="theme-option-body"><strong>跟随系统</strong></span></label>'
-    +'<label class="theme-option"><input name="pref-theme" type="radio" value="light"><span class="theme-option-body"><strong>浅色</strong></span></label>'
-    +'<label class="theme-option"><input name="pref-theme" type="radio" value="dark"><span class="theme-option-body"><strong>深色</strong></span></label>'
-    +'<p id="pref-theme-note" class="setting-note">仅保存在此浏览器</p></fieldset>'
+    +'<p id="pref-font-scale-note" class="setting-note">保存在本机 SuperDot</p></fieldset>'
     +'<fieldset class="preference-list local-preferences"><legend>界面动效</legend><label class="preference"><input id="pref-motion-enabled" type="checkbox"><span><strong>轻微动效</strong><small id="pref-motion-note"></small></span></label></fieldset>'
-    +'<fieldset id="pref-accent" class="theme-choice-list"><legend>强调色</legend>'
-    +'<div class="accent-swatches" role="radiogroup" aria-label="强调色">'
-    +'<button type="button" class="accent-swatch" role="radio" aria-checked="true" data-accent="#2459D3" data-accent-soft="#EAF0FF" aria-label="蓝色" title="蓝色" style="background:#2459D3"></button>'
-    +'<button type="button" class="accent-swatch" role="radio" aria-checked="false" data-accent="#8B5E74" data-accent-soft="#EFE1E7" aria-label="梅紫" title="梅紫" style="background:#8B5E74"></button>'
-    +'<button type="button" class="accent-swatch" role="radio" aria-checked="false" data-accent="#B0713F" data-accent-soft="#F3E4D6" aria-label="赭橙" title="赭橙" style="background:#B0713F"></button>'
-    +'<button type="button" class="accent-swatch" role="radio" aria-checked="false" data-accent="#5E7B8B" data-accent-soft="#DFE7EB" aria-label="黛蓝" title="黛蓝" style="background:#5E7B8B"></button>'
-    +'<button type="button" class="accent-swatch" role="radio" aria-checked="false" data-accent="#6E6A5E" data-accent-soft="#E6E4DD" aria-label="石墨" title="石墨" style="background:#6E6A5E"></button>'
-    +'</div><p class="setting-note">用在主按钮、选中态与焦点环。</p></fieldset>'
     +'<fieldset id="pref-notice-tint" class="theme-choice-list"><legend>通知颜色</legend>'
     +'<div class="accent-swatches" role="radiogroup" aria-label="通知颜色">'
     +'<button type="button" class="accent-swatch" role="radio" aria-checked="true" data-tint="" aria-label="跟随纸面" title="跟随纸面" style="background:var(--paper-raise)"></button>'
@@ -1585,7 +1667,7 @@ document.getElementById('wx-save').onclick=function(){var boxes=document.querySe
     +'<button type="button" class="accent-swatch" role="radio" aria-checked="false" data-tint="#B0713F" aria-label="赭橙" title="赭橙" style="background:color-mix(in srgb,#B0713F 30%,var(--paper-raise))"></button>'
     +'<button type="button" class="accent-swatch" role="radio" aria-checked="false" data-tint="#5E7B8B" aria-label="黛蓝" title="黛蓝" style="background:color-mix(in srgb,#5E7B8B 30%,var(--paper-raise))"></button>'
     +'<button type="button" class="accent-swatch" role="radio" aria-checked="false" data-tint="#6E6A5E" aria-label="石墨" title="石墨" style="background:color-mix(in srgb,#6E6A5E 30%,var(--paper-raise))"></button>'
-    +'</div><p class="setting-note">右上角悬浮通知那层磨砂玻璃的底色，与强调色同一套色；颜色会和纸面调和，玻璃质感不变。只保存在此浏览器。</p></fieldset>';
+    +'</div><p class="setting-note">右上角悬浮通知那层磨砂玻璃的底色。</p></fieldset>';
   function petSwitches(pairs, attribute) {
     return pairs.map(function (pair) {
       return '<label class="preference"><input type="checkbox" '+attribute+'="'+pair[0]+'"> '+pair[1]+'</label>';
@@ -1605,6 +1687,7 @@ document.getElementById('wx-save').onclick=function(){var boxes=document.querySe
     +'<div id="pet-native-options" hidden>'
     +petGroup('外观与交互',
       '<label class="field"><span>桌宠大小（像素）</span><input type="number" min="1" step="1" data-pet-native="size"></label>'
+      +'<label class="field"><span>自动动作间隔（分钟）</span><input type="number" min="1" max="60" step="1" required data-pet-native="idleActionMinutes"></label>'
       +petSwitches([['fixedEnabled','固定位置'],['confineToScreen','限制在屏幕内'],['trayEnabled','显示托盘图标'],
         ['clickSoundEnabled','点击音效'],['balanceEnabled','定时显示余额'],['whisperEnabled','自动碎碎念'],
         ['workStatusEnabled','显示工作状态'],['whisperImageEnabled','碎碎念配图'],['chatImageEnabled','对话配图'],
@@ -1676,7 +1759,9 @@ document.getElementById('wx-save').onclick=function(){var boxes=document.querySe
       showDesktopPet(data);
       if (payload.action === 'preview') desktopPetStatus.textContent = '试播已发给桌宠';
     }).catch(function (error) {
-      if (payload.key === 'size') petPanel.querySelector('[data-pet-native="size"]').value = petStatus.native.size;
+      if (petStatus && (payload.key === 'size' || payload.key === 'idleActionMinutes')) {
+        petPanel.querySelector('[data-pet-native="'+payload.key+'"]').value = petStatus.native[payload.key];
+      }
       if (petStatus) showDesktopPet(petStatus);
       desktopPetStatus.textContent = error.message;
     }).finally(function () { petSaveInProgress = false; petPanel.disabled = !petStatus; });
@@ -1712,7 +1797,7 @@ document.getElementById('wx-save').onclick=function(){var boxes=document.querySe
     if (petPanel.isConnected && !petSaveInProgress && petStatus !== event.detail &&
         (petStatus === null || JSON.stringify(petStatus) !== JSON.stringify(event.detail))) showDesktopPet(event.detail);
   });
-  root.appendChild(themeBox); initFontScalePreference(); initThemePreference(); initAccentPreference(); initNoticeTintPreference();
+  root.appendChild(themeBox); initFontScalePreference(); initNoticeTintPreference();
   loadDesktopPet();
   var hostingBox = document.createElement('div'); hostingBox.className='hosting-settings hosting-panel'; hostingBox.dataset.settingAnchor='hosting';
   hostingBox.innerHTML = `<h2 class="section-title">运行设置</h2>
@@ -1737,7 +1822,7 @@ document.getElementById('wx-save').onclick=function(){var boxes=document.querySe
       <label class="field"><span>启动时补收已订阅群的消息</span><input id="pref-catchup-enabled" type="checkbox" disabled></label>
       <label class="field"><span>向前补收的天数</span><input id="pref-catchup-days" type="number" disabled min="1" max="365" step="1" value="1"></label>
       <div class="settings-row-actions">
-        <button id="pref-catchup-save" class="btn" type="button" disabled>保存补收设置</button>
+        <button id="pref-catchup-cancel" class="btn" type="button" disabled>取消更改</button><button id="pref-catchup-save" class="btn primary" type="button" disabled>保存补收设置</button>
         <p id="pref-catchup-result" role="status" aria-live="polite"></p>
       </div>
     </div>`;
@@ -1773,8 +1858,8 @@ document.getElementById('wx-save').onclick=function(){var boxes=document.querySe
         <label class="field"><span>机器人地址</span><input id="push-robot-urls" type="password" autocomplete="off" spellcheck="false"></label>
       </details>
       <div class="settings-row-actions">
-        <button id="push-save" class="btn primary" type="button">保存推送设置</button>
-        <button id="push-test" class="btn" type="button" hidden>发送测试消息</button>
+
+        <button id="push-test" class="btn" type="button" hidden>发送测试消息</button><button id="push-cancel" class="btn" type="button">取消更改</button><button id="push-save" class="btn primary" type="button">保存推送设置</button>
       </div>
       <p id="push-result" role="status" aria-live="polite"></p>
       <details id="push-manage" class="settings-extra" hidden><summary>管理已保存的推送设置</summary>
@@ -1813,9 +1898,9 @@ document.getElementById('wx-save').onclick=function(){var boxes=document.querySe
         <p id="llm-help-note"><a id="llm-api-site" target="_blank" rel="noreferrer" hidden></a></p>
       </details>
       <div class="llm-actions llm-wide">
-        <button id="llm-save" class="btn primary" type="submit" disabled>保存配置</button>
+
         <button id="llm-off" class="btn" type="button" disabled>停用配置</button>
-        <p id="llm-result" role="status" aria-live="polite"></p>
+        <p id="llm-result" role="status" aria-live="polite"></p><button id="llm-cancel" class="btn" type="button" disabled>取消更改</button><button id="llm-save" class="btn primary" type="submit" disabled>保存配置</button>
       </div>
     </form>`;
   root.appendChild(aiBox);
@@ -2096,8 +2181,9 @@ document.getElementById('wx-save').onclick=function(){var boxes=document.querySe
   function setPreferences(values){preferenceNames.forEach(function(name){document.getElementById('pref-'+name).checked=!!values[name];});}
   function setPreferencesBusy(busy){preferenceNames.forEach(function(name){document.getElementById('pref-'+name).disabled=busy;});}
    function setCatchup(values){document.getElementById('pref-catchup-enabled').checked=!!values.catchup_enabled;document.getElementById('pref-catchup-days').value=String(values.catchup_days);}
-   function setCatchupBusy(busy){document.getElementById('pref-catchup-enabled').disabled=busy;document.getElementById('pref-catchup-days').disabled=busy;document.getElementById('pref-catchup-save').disabled=busy;}
+   function setCatchupBusy(busy){document.getElementById('pref-catchup-cancel').disabled=busy;document.getElementById('pref-catchup-enabled').disabled=busy;document.getElementById('pref-catchup-days').disabled=busy;document.getElementById('pref-catchup-save').disabled=busy;}
    function saveCatchup(){var days=Number(document.getElementById('pref-catchup-days').value);if(!Number.isInteger(days)||days<1||days>365){document.getElementById('pref-catchup-result').textContent='补收天数必须在 1 到 365 之间。';return;}var values={catchup_enabled:document.getElementById('pref-catchup-enabled').checked,catchup_hours:days*24};setCatchupBusy(true);document.getElementById('pref-catchup-result').textContent='正在保存…';api('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(values)}).then(function(result){if(!result.ok)throw new Error(result.error||'服务端未保存设置');savedCatchup={catchup_enabled:values.catchup_enabled,catchup_days:days};document.getElementById('pref-catchup-result').textContent='已保存。仅在下次启动时应用。';showFeedback('历史消息设置已保存','success');}).catch(function(error){if(savedCatchup)setCatchup(savedCatchup);document.getElementById('pref-catchup-result').textContent='保存失败：'+error.message;showFeedback('历史消息设置未保存：'+error.message,'error',saveCatchup);}).then(function(){setCatchupBusy(false);});}
+   document.getElementById('pref-catchup-cancel').onclick=()=>{if(savedCatchup)setCatchup(savedCatchup);document.getElementById('pref-catchup-result').textContent='已取消更改。';};
    document.getElementById('pref-catchup-save').onclick=saveCatchup;
   function savePreferences(values){setPreferencesBusy(true);showFeedback('正在保存设置…','loading');return api('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(values)}).then(function(result){if(!result.ok)throw new Error(result.error||'服务端未保存设置');savedPreferences=values;setHostingResult('设置已保存');showFeedback('设置已保存','success');}).catch(function(error){if(savedPreferences)setPreferences(savedPreferences);setHostingResult('保存失败：'+error.message);showFeedback('设置未保存：'+error.message,'error',function(){savePreferences(values);});}).then(function(){setPreferencesBusy(false);});}
   setPreferencesBusy(true);
@@ -2122,6 +2208,10 @@ document.getElementById('wx-save').onclick=function(){var boxes=document.querySe
   function applyPushState(state,channels){if(!state)return;pushFields.forEach(function(pair){var input=pushInput(pair);var item=state[pair[0]];if(!input)return;input.placeholder=(item&&item.set)?('已配置：'+item.masked.join('、')+'（留空保留）'):'';});var list=(channels||[]).map(pushChannelName);document.getElementById('push-result').textContent='当前渠道：'+(list.join('、')||'未配置');document.getElementById('push-test').hidden=!list.length;document.getElementById('push-manage').hidden=!pushFields.some(function(pair){return state[pair[0]]&&state[pair[0]].set;});}
   function savePushSettings(all){var values={};pushFields.forEach(function(pair){var input=pushInput(pair);if(!input)return;var text=input.value.trim();if(text||all)values[pair[0]]=text;});var resultBox=document.getElementById('push-result');if(!Object.keys(values).length){resultBox.textContent='请先填写要保存的渠道信息。';return;}resultBox.textContent='正在保存…';api('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(values)}).then(function(result){if(!result.ok)throw new Error(result.error||'服务端未保存设置');pushFields.forEach(function(pair){var input=pushInput(pair);if(input)input.value='';});applyPushState(result.push, result.channels);resultBox.textContent='已保存。当前渠道：'+(((result.channels||[]).map(pushChannelName)).join('、')||'未配置')+'。';showFeedback('推送设置已保存','success');}).catch(function(error){resultBox.textContent='保存失败：'+error.message;showFeedback('推送设置未保存：'+error.message,'error',function(){savePushSettings(all);});});}
   document.getElementById('push-save').onclick=function(){savePushSettings(false);};
+  document.getElementById('push-cancel').onclick=function(){
+    pushFields.forEach(pair=>{const field=pushInput(pair);field.value='';delete field.dataset.nhDirty;delete settingsUnsaved[field.id];});
+    document.getElementById('push-result').textContent='已取消更改。';
+  };
   document.getElementById('push-clear').onclick=function(){if(!window.confirm('确定清空全部推送通道配置吗？清空后「截止提醒」将发不出去。'))return;savePushSettings(true);};
   function applyPushHelp(map){if(!map)return;var links=document.querySelectorAll('a.push-help[data-help]');for(var i=0;i<links.length;i++){var url=safeUrl(map[links[i].getAttribute('data-help')]);if(url){links[i].href=url;links[i].rel='noreferrer';}}}
   function testPush(){var box=document.getElementById('push-result');box.textContent='正在发送测试消息…';return api('/api/settings/test-push',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(function(result){var list=result.results||[];if(!list.length){box.textContent=result.error||'还没有配置任何推送通道：先在上面填好并保存。';return;}var text=list.map(function(item){return (item.ok?'收到：':'失败：')+item.channel+(item.ok?'':(' · '+(item.error||'原因不明')));}).join('；');box.textContent=result.ok?('测试消息已发送：'+text):('部分渠道发送失败：'+text);if(result.ok)showFeedback('测试消息已发出','success');}).catch(function(error){box.textContent='测试失败：'+error.message;});}
@@ -2171,10 +2261,10 @@ document.getElementById('wx-save').onclick=function(){var boxes=document.querySe
     llmEndpoint.value = endpoint || item.endpoint || '';
     llmEndpoint.required = item.id === 'custom';
     llmForm.querySelector('#llm-endpoint-row').hidden = !llmEndpoint.required;
-    var savedKey = llmState && llmState.key_set && llmState.provider === item.id;
+    var savedKey = llmState && llmState.key_set && llmState.key_valid !== false && llmState.provider === item.id;
     llmForm.querySelector('#llm-key-row').hidden = !item.needs_key;
-    llmKey.required = item.needs_key && !savedKey;
-    llmKey.placeholder = savedKey ? '已保存 ' + llmState.key_masked : '';
+    llmKey.required = Boolean(item.needs_key);
+    llmKey.placeholder = savedKey ? '当前 ' + llmState.key_masked + '，保存时重新填写' : '填写此模型的 API Key';
     llmKey.value = '';
     setLlmLink('llm-help-link', item.key_url);
     var siteUrl = safeUrl(item.api_site_url) || safeUrl(item.key_url);
@@ -2196,7 +2286,8 @@ document.getElementById('wx-save').onclick=function(){var boxes=document.querySe
     llmProviderSelect.value = state.provider;
     if (!llmProviderSelect.value) llmProviderSelect.value = 'custom';
     renderLlmProvider(state.model || undefined, state.endpoint);
-    llmResult.textContent = state.enabled ? '' : '配置已停用。';
+    llmResult.textContent = !state.enabled ? '配置已停用。'
+      : state.key_set && state.key_valid === false ? '已保存的 API Key 格式无效，请重新填写。' : '';
   }
   function saveLlm(payload, message) {
     llmResult.textContent = '正在保存…';
@@ -2220,11 +2311,15 @@ document.getElementById('wx-save').onclick=function(){var boxes=document.querySe
     syncCustomLlmModel();
     if (!llmModelSelect.value) llmModelInput.focus();
   };
+  llmKey.addEventListener('input', function () {
+    var key = llmKey.value.replace(/\s+/g, '');
+    if (llmKey.value !== key) llmKey.value = key;
+  });
   llmForm.onsubmit = function (event) {
     event.preventDefault();
     var item = llmProvider();
     var model = llmModelSelect.value || llmModelInput.value.trim();
-    var key = llmKey.value.trim();
+    var key = llmKey.value.replace(/\s+/g, '');
     var endpoint = llmEndpoint.value.trim();
     var field, message;
     if (!model) {
@@ -2246,6 +2341,11 @@ document.getElementById('wx-save').onclick=function(){var boxes=document.querySe
     if (item.needs_key && key) payload.llm_api_key = key;
     if (item.id === 'custom') payload.llm_endpoint = endpoint;
     saveLlm(payload, '配置已保存。');
+  };
+  llmForm.querySelector('#llm-cancel').onclick = function () {
+    applyLlmState(llmState);
+    for (const field of llmForm.elements) { delete field.dataset.nhDirty; delete settingsUnsaved[field.id]; }
+    llmResult.textContent = '已取消更改。';
   };
   llmOff.onclick = function () { saveLlm({llm_provider:'off'}, '配置已停用。'); };
   // 先恢复其它设置的输入。AI 配置的选项要等服务商清单返回后再恢复。

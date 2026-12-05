@@ -1,3 +1,39 @@
+diff --git a/dsh-pet/runtime/electron-helper/events.js b/dsh-pet/runtime/electron-helper/events.js
+index 0f7d578..ffd0d65 100644
+--- a/dsh-pet/runtime/electron-helper/events.js
++++ b/dsh-pet/runtime/electron-helper/events.js
+@@ -96,6 +96,10 @@ PetSprite.prototype.onWorkTick = function onWorkTick(snapshot, tick) {
+   if (this.sleeping) return;
+   // 循环语义：终态播一遍回 idle；非终态多候选档位播一遍 → ended 轮换到下一候选；
+   // 非终态单候选档位无限循环。
++  if (this.superdotEdge) {
++    if (stateChanged) this.playOnce(name);
++    return;
++  }
+   const rotating = !terminal && Array.isArray(slot) && slot.length > 1;
+   if (terminal || rotating) this.playOnce(name);
+   else this.switchTo(name, false); // 进行中循环播（单动画/单候选档位）
+diff --git a/dsh-pet/runtime/electron-helper/renderer.js b/dsh-pet/runtime/electron-helper/renderer.js
+index 9ea700f..5b7bc7e 100644
+--- a/dsh-pet/runtime/electron-helper/renderer.js
++++ b/dsh-pet/runtime/electron-helper/renderer.js
+@@ -93,7 +93,15 @@ async function boot() {
+     sprites = [new PetSprite(pet)];
+     window.__dshPetDebug.configOk = true;
+     window.__dshPetDebug.spriteCount = sprites.length;
+-    for (const s of sprites) s.playIdle();
++    for (const s of sprites) {
++      if (s.superdotEdge) {
++        const idle = s.animations.idle[0];
++        if (idle) s.switchTo(idle, true, undefined, undefined, true);
++        else s.scheduleSuperdotIdle();
++      } else {
++        s.playIdle();
++      }
++    }
+     startLoops();
+   } catch (e) {
+     const msg = '配置加载失败：' + (e && e.message ? String(e.message) : String(e));
 diff --git a/dsh-pet/runtime/electron-helper/index.html b/dsh-pet/runtime/electron-helper/index.html
 index 56e017a..a13fca2 100644
 --- a/dsh-pet/runtime/electron-helper/index.html
@@ -19,7 +55,7 @@ index 56e017a..a13fca2 100644
      <script src="./renderer.js"></script>
    </body>
 diff --git a/dsh-pet/runtime/electron-helper/sprite.js b/dsh-pet/runtime/electron-helper/sprite.js
-index 0e1fb8c..de41ce4 100644
+index 0e1fb8c..e4966d3 100644
 --- a/dsh-pet/runtime/electron-helper/sprite.js
 +++ b/dsh-pet/runtime/electron-helper/sprite.js
 @@ -98,10 +98,12 @@ class PetSprite {
@@ -28,7 +64,7 @@ index 0e1fb8c..de41ce4 100644
      this.bindEvents();
 +    this.mountSuperdot();
    }
- 
+
    dispose() {
      this.ac.abort();
 +    this.disposeSuperdot();
@@ -37,9 +73,9 @@ index 0e1fb8c..de41ce4 100644
      this.inputRegionElements.clear();
 @@ -159,6 +161,7 @@ class PetSprite {
    }
- 
+
    sendBounds(px, py) {
-+    if (this.superdotDock) { this.reportSuperdotDock(); return; }
++    if (this.superdotDock) return;
      this.pos = { x: Math.round(px), y: Math.round(py) };
      // 窗口落位与上报：系统把窗口钳回工作区时，钳掉的量转成本体在窗口内的偏移（见 fitWindow）
      const fit = this.fitWindow();
@@ -52,10 +88,18 @@ index 0e1fb8c..de41ce4 100644
      // 只在显示时重摆（漫游逐帧调本函数，没显示提示时不做无谓的 DOM 写入）。
      if (this.tipOn) this.renderTip();
 diff --git a/dsh-pet/runtime/electron-helper/sprite/bubble.js b/dsh-pet/runtime/electron-helper/sprite/bubble.js
-index e7d4900..8804b8b 100644
+index e7d4900..1710d8c 100644
 --- a/dsh-pet/runtime/electron-helper/sprite/bubble.js
 +++ b/dsh-pet/runtime/electron-helper/sprite/bubble.js
-@@ -58,13 +58,14 @@ Object.assign(PetSprite.prototype, {
+@@ -50,6 +50,7 @@ Object.assign(PetSprite.prototype, {
+     window.__dshPetDebug.tooltipOn = this.tipOn;
+   },
+   renderBubble() {
++    if (this.superdotDock) return;
+     // 待办面板占气泡槽且优先级最高：它是用户主动打开的窗口，其余气泡一律让位。
+     // 面板是外部塞进来的 DOM，重建 innerHTML 会把它自己抹掉，所以这一段只补显隐与让位。
+     this.bubble.classList.toggle('dsh-pet-todo-bubble', this.todoOpen);
+@@ -58,13 +59,14 @@ Object.assign(PetSprite.prototype, {
        this.bubble.classList.add('is-on');
        window.__dshPetDebug.lastBubbleTitle = '待办事项';
        this.syncInputBusy();
@@ -72,10 +116,111 @@ index e7d4900..8804b8b 100644
      const balanceOn = !!(this.bubbleOn && this.balanceView);
      const envOn = !!(this.envOn && this.envState);
 diff --git a/dsh-pet/runtime/electron-helper/sprite/input.js b/dsh-pet/runtime/electron-helper/sprite/input.js
-index f5b4b30..96ea6b0 100644
+index f5b4b30..f1ad1d0 100644
 --- a/dsh-pet/runtime/electron-helper/sprite/input.js
 +++ b/dsh-pet/runtime/electron-helper/sprite/input.js
-@@ -238,6 +238,7 @@ Object.assign(PetSprite.prototype, {
+@@ -71,12 +71,6 @@ Object.assign(PetSprite.prototype, {
+     this.stopThrow(); // 空中抓取：从当前落点开始新拖拽（this.pos 实时）
+     this.stopDragFollow();
+     this.stopMove();
+-    this.dragTrail = [];
+-    // 弹弓：按下时记时刻、按下时比对——间隔 = 两次按下之间的距离，与这次拖了多久无关，
+-    // 也没有「待拉」状态或超时清理。
+-    const pressNow = performance.now();
+-    const sling = pressNow - this.lastPressAt < S.SLINGSHOT_DOUBLE_MS;
+-    this.lastPressAt = sling ? 0 : pressNow; // 命中就清掉，免得连点三下弹两次
+     this.hit.classList.add('dragging');
+     // 收起悬浮提示：拖拽期间指针始终在身体内，不主动收提示会跟着宠物一路飘（松手后由 onPointerUp 复位）
+     this.setTip(false);
+@@ -99,11 +93,6 @@ Object.assign(PetSprite.prototype, {
+     // 拖拽信号：主进程兜底通道按光标与窗口矩形判定，而窗口比身体大一圈；拖拽中宠物滞后于光标，
+     // 光标可能出窗 → 翻回穿透 → 收不到 pointermove/pointerup。这里上报「我正在用输入」。
+     this.syncInputBusy();
+-    // 弹弓：把本次是否拉弓与按下时的宠物中心补进同一次拖拽状态。放在上报之后是为了不稀释
+-    // 源码守卫（它要求 busy 必须在建立状态后紧跟着上报）。
+-    this.dragState.sling = sling;
+-    this.dragState.anchorX = this.pos.x + this.halfW;
+-    this.dragState.anchorY = this.pos.y + this.halfH;
+   },
+
+   onPointerMove(e) {
+@@ -121,10 +110,6 @@ Object.assign(PetSprite.prototype, {
+       }
+       this.syncInputBusy(); // 拖拽成立：主进程兜底通道闭嘴（见 inputBusy）
+     }
+-    // 记录指针轨迹（screenX/Y 采样，速度一致；初速估算用；÷scale 进 CSS 系）
+-    const now = performance.now();
+-    this.dragTrail.push({ t: now, x: toLocal(e.screenX), y: toLocal(e.screenY) });
+-    this.dragTrail = S.trimTrail(this.dragTrail, now);
+     // 弹簧目标 = 按下时的宠物位置 + 指针屏幕增量（窗口怎么动都不影响坐标），由 rAF 逐帧追赶
+     this.dragTarget = { x: d.petX + dx, y: d.petY + dy };
+     this.startDragFollow();
+@@ -174,59 +159,11 @@ Object.assign(PetSprite.prototype, {
+       if (!this.sleeping && !this.resumeWorkStatusAnim()) {
+         if (this.animations.idle.length) this.playOnce(S.pick(this.animations.idle, this.anim));
+       }
+-      // 释放位置 = 弹簧跟随后的实际包围盒左上角（不是指针目标：滞后时落点应跟随宠物实际位置）
+-      const px = this.pos.x;
+-      const py = this.pos.y;
+-      if (d.sling) {
+-        // 弹弓：力度 = 拉距（与手速无关），方向 = 拉的反方向；拉向量用宠物实际中心算
+-        // （弹簧有滞后，用户看到的是宠物被拉出去多远）。之后与甩抛走同一条 startThrow。
+-        const pullX = px + this.halfW - d.anchorX;
+-        const pullY = py + this.halfH - d.anchorY;
+-        const dist = Math.hypot(pullX, pullY);
+-        const rawPower = S.slingshotPower(dist, this.size);
+-        const v = S.slingshotVelocity(S.pullAngle(pullX, pullY), rawPower, this.physics.throwPower);
+-        this.dragTrail = [];
+-        console.log(
+-          '[dsh-pet] ' +
+-            new Date().toTimeString().slice(0, 8) +
+-            ' pet=' +
+-            this.pet.id +
+-            ' sling dist=' +
+-            Math.round(dist) +
+-            ' power=' +
+-            rawPower.toFixed(2) +
+-            ' vx=' +
+-            Math.round(v.vx) +
+-            ' vy=' +
+-            Math.round(v.vy),
+-        );
+-        this.startThrow(px, py, v.vx, v.vy);
+-      } else {
+-        // 初速估算：够快就抛掷，否则原地放下
+-        const vel = S.estimateReleaseVelocity(this.dragTrail, performance.now(), this.physics);
+-        this.dragTrail = [];
+-        if (vel) {
+-          console.log(
+-            '[dsh-pet] ' +
+-              new Date().toTimeString().slice(0, 8) +
+-              ' pet=' +
+-              this.pet.id +
+-              ' release vx=' +
+-              Math.round(vel.vx) +
+-              ' vy=' +
+-              Math.round(vel.vy) +
+-              ' |v|=' +
+-              Math.round(Math.hypot(vel.vx, vel.vy)),
+-          );
+-          this.startThrow(px, py, vel.vx, vel.vy);
+-        } else {
+-          // customPos 语义 = 宠物中心的比例（position() 用 rx*W - halfW 还原左上角），松手无边界夹取
+-          this.customPos = { rx: (px + this.halfW) / VIEW.w, ry: (py + this.halfH) / VIEW.h };
+-          this.position();
+-          // 释放后的最终窗口位置：冒烟断言「释放不位移」用
+-          window.__dshPetDebug.lastDragRelease = { x: this.pos.x, y: this.pos.y };
+-        }
+-      }
++      // 松手时固定在最后显示的位置，后续重排仍使用这个落点。
++      const { x, y } = this.pos;
++      this.customPos = { rx: (x + this.halfW) / VIEW.w, ry: (y + this.halfH) / VIEW.h };
++      this.position();
++      window.__dshPetDebug.lastDragRelease = { x: this.pos.x, y: this.pos.y };
+     }
+   },
+
+@@ -238,6 +175,7 @@ Object.assign(PetSprite.prototype, {
     * 这是渲染端专有的知识，主进程无从推断；同时上报控件矩形，菜单/聊天框外仍继续穿透。
     */
    inputBusy() {
@@ -83,7 +228,7 @@ index f5b4b30..96ea6b0 100644
      // 可点的气泡（余额翻页、工作气泡跳会话、说话气泡戳破）同样是来源：它们长在窗口里、靠窗口级 click 触发，
      // 却悬在平时穿透的余量区，正需要借 busy + 控件矩形把它们圈出来。
      return (
-@@ -245,6 +246,7 @@ Object.assign(PetSprite.prototype, {
+@@ -245,6 +183,7 @@ Object.assign(PetSprite.prototype, {
        this.menuOpen ||
        this.chatOpen ||
        this.todoOpen ||
@@ -91,7 +236,7 @@ index f5b4b30..96ea6b0 100644
        this.balanceClickable() ||
        this.workClickable() ||
        this.whisperClickable()
-@@ -291,7 +293,9 @@ Object.assign(PetSprite.prototype, {
+@@ -291,7 +230,9 @@ Object.assign(PetSprite.prototype, {
      const rects = [];
      // 控件矩形 = 主进程允许接收点击的区域，矩形外继续穿透。可点的余额气泡悬在余量区，不登记就点不到。
      const controls = [
@@ -102,7 +247,7 @@ index f5b4b30..96ea6b0 100644
      ];
      for (const el of this.inputRegionElements) {
        if (!controls.includes(el)) {
-@@ -331,6 +335,10 @@ Object.assign(PetSprite.prototype, {
+@@ -331,6 +272,10 @@ Object.assign(PetSprite.prototype, {
     * 光标离开身体时 pointerleave 未必派发，提示会赖在屏幕上不走；几何判定与穿透翻转同源才只有一种口径。
     */
    onMouseMove(e) {
@@ -113,7 +258,7 @@ index f5b4b30..96ea6b0 100644
      // 拖拽态下所有按键已松开：说明 pointerup/pointercancel/lostpointercapture 全丢了，
      // 就地按松手收尾，否则 dragState.active 与 inputBusy 永久为 true（穿透永不恢复）。
      if (this.dragState.active && e.buttons === 0) {
-@@ -362,7 +370,10 @@ Object.assign(PetSprite.prototype, {
+@@ -362,7 +307,10 @@ Object.assign(PetSprite.prototype, {
      // 光标存视口坐标（窗口原点 + 窗口内坐标）：窗口随宠物移动时贴光标不会漂。必须在 setTip 之前
      // 更新——setTip 变显隐时会立刻渲染一次，晚一步就会用上一次的光标摆位。
      if (inBody) this.tipCursor = { x: this.pos.x - this.winOffset.x + wx, y: this.pos.y - this.winOffset.y + wy };
@@ -125,8 +270,8 @@ index f5b4b30..96ea6b0 100644
      // 悬浮提示与可交互判定同源（同一个 inBody）：进身体出现，离开收起
      this.setTip(inBody);
      // 跟随光标：位置依赖光标，每次移动都要重摆（setTip 只在显隐变化时渲染）
-@@ -441,6 +452,7 @@ Object.assign(PetSprite.prototype, {
- 
+@@ -441,6 +389,7 @@ Object.assign(PetSprite.prototype, {
+
    /** 悬停快捷键：按住 M 说话、L 开对话、S 截图、Z 切换睡/醒、D 开关待办、1-4 切显示位置。 */
    onHotkey(e) {
 +    if (this.superdotDock) return;
@@ -304,7 +449,7 @@ index 3d20406..c4e2174 100644
        // 点宠物本体不收起：拖它走是常见需求，收起就没法一边看清单一边挪位置。
        keepOpenOn: (target) => typeof target?.closest === 'function' && target.closest('.pet-hit') !== null,
 diff --git a/dsh-pet/runtime/electron-helper/sprite/window-fit.js b/dsh-pet/runtime/electron-helper/sprite/window-fit.js
-index eb4ae54..d63ea73 100644
+index eb4ae54..1a76ec1 100644
 --- a/dsh-pet/runtime/electron-helper/sprite/window-fit.js
 +++ b/dsh-pet/runtime/electron-helper/sprite/window-fit.js
 @@ -30,6 +30,7 @@ Object.assign(PetSprite.prototype, {
@@ -322,20 +467,40 @@ index eb4ae54..d63ea73 100644
 +    this.positionSuperdot();
      return { x: fit.x, y: fit.y, width, height, offsetX: fit.offsetX, offsetY: fit.offsetY };
    },
- 
+
+@@ -73,7 +75,7 @@ Object.assign(PetSprite.prototype, {
+     // 完整状态一次捎带：size/bottomPad 让静止宠物从首帧起就登记进碰撞站场；
+     // vx/vy 带当前速度（飞行中实时值、静止/拖拽 = 0），避免落地后残留旧速度干扰碰撞动量。
+     const fly = this.throwState;
+-    window.petBridge.setBounds(
++    const bounds = [
+       toScreen(fit.x + VIEW.x),
+       toScreen(fit.y + VIEW.y),
+       toScreen(fit.width),
+@@ -88,6 +90,9 @@ Object.assign(PetSprite.prototype, {
+       // 偏移变大，只能按上报值算，不能按「窗口宽/4」反推（见 spriteHitRect）。
+       toScreen(fit.offsetX),
+       toScreen(fit.offsetY),
+-    );
++    ];
++    if (bounds.every((value, index) => value === this.lastWindowBounds?.[index])) return;
++    this.lastWindowBounds = bounds;
++    window.petBridge.setBounds(...bounds);
+   },
+ });
 diff --git a/dsh-pet/runtime/electron-helper/superdot.css b/dsh-pet/runtime/electron-helper/superdot.css
 new file mode 100644
-index 0000000..338a126
+index 0000000..db20199
 --- /dev/null
 +++ b/dsh-pet/runtime/electron-helper/superdot.css
-@@ -0,0 +1,77 @@
+@@ -0,0 +1,100 @@
 +.superdot-pet-stack {
 +  position: fixed;
 +  z-index: 5;
 +  box-sizing: border-box;
 +  padding: 5px 5px 8px;
 +
-+  color: #273953;
++  color: var(--pet-ink,#273953);
 +  font: 13px/1.45 system-ui, sans-serif;
 +  pointer-events: auto;
 +}
@@ -353,9 +518,9 @@ index 0000000..338a126
 +  flex: 0 0 auto;
 +  margin-inline: 2px;
 +  padding: 8px 11px;
-+  border: 1px solid #d5dfed;
++  border: 1px solid var(--pet-line,#d5dfed);
 +  border-radius: 12px;
-+  background: #fbfdff;
++  background: var(--pet-surface,#fbfdff);
 +  box-shadow: 0 2px 6px #18253b2b;
 +  overflow-wrap: anywhere;
 +}
@@ -365,8 +530,8 @@ index 0000000..338a126
 +  left: calc(var(--superdot-tail, 50%) - 9px);
 +  width: 8px;
 +  height: 8px;
-+  border-right: 1px solid #d5dfed;
-+  border-bottom: 1px solid #d5dfed;
++  border-right: 1px solid var(--pet-line,#d5dfed);
++  border-bottom: 1px solid var(--pet-line,#d5dfed);
 +  background: inherit;
 +  content: '';
 +  transform: rotate(45deg);
@@ -377,41 +542,64 @@ index 0000000..338a126
 +  transform: rotate(225deg);
 +}
 +.superdot-pet-bubble[data-kind="action"] {
-+  border-color: #adbfdd;
-+  background: #f0f5fd;
++  border-color: var(--pet-line,#adbfdd);
++  background: var(--pet-base,#f0f5fd);
 +}
 +.superdot-pet-bubble[data-kind="problem"] {
 +  border-color: #e1b7ac;
-+  background: #fff8f5;
++  background: var(--pet-base,#fff8f5);
 +}
 +.superdot-pet-bubble button,
 +.dsh-pet-todo .superdot-note-submit {
 +  margin-top: 0;
 +  padding: 3px 7px;
-+  border: 1px solid #bac9e1;
++  border: 1px solid var(--pet-line,#bac9e1);
 +  border-radius: 5px;
-+  background: #fff;
-+  color: #284c81;
++  background: var(--pet-surface,#fff);
++  color: var(--pet-accent,#284c81);
 +  font: inherit;
 +  cursor: pointer;
 +}
 +.superdot-pet-bubble button:focus-visible,
-+.dsh-pet-todo .superdot-note-submit:focus-visible { outline: 2px solid #315a9a; }
++.dsh-pet-todo .superdot-note-submit:focus-visible { outline: 2px solid var(--pet-accent,#315a9a); }
 +.dsh-pet-todo .superdot-note-submit { font-size: .846em; }
 +
 +.superdot-edge {
-+  box-sizing: border-box; position: fixed; z-index: 9; width: 22px; height: 22px;
-+  border: 1px solid #a6bad6; border-radius: 8px; background: #f5f9ff; color: #294b77;
-+  font: 18px/1 system-ui,sans-serif; padding: 0; cursor: pointer; pointer-events: auto;
++  box-sizing: border-box; position: fixed; z-index: 9;
++  display: grid; place-items: center; width: 34px; height: 22px;
++  border: 0; background: transparent; color: #e9f0ff;
++  padding: 0; cursor: pointer; pointer-events: auto;
 +}
++.superdot-edge:is([data-side="left"], [data-side="right"]) { width: 22px; height: 34px; }
++.superdot-edge::before {
++  content: ""; position: absolute; inset: 3px 2px; pointer-events: none;
++  border: 1px solid #9cb4dc; border-radius: 999px; background: var(--pet-accent,#293c5d);
++}
++.superdot-edge:is([data-side="left"], [data-side="right"])::before { inset: 2px 3px; }
++.superdot-edge:hover::before { background: #3b537c; }
++.superdot-edge:focus-visible { outline: none; }
++.superdot-edge:focus-visible::before { box-shadow: 0 0 0 2px #b5ccf4; }
++.superdot-edge::after {
++  content: ""; width: 5px; height: 5px; z-index: 1; pointer-events: none;
++  border: solid currentColor; border-width: 0 1.5px 1.5px 0;
++  transform: rotate(var(--edge-arrow));
++}
++.superdot-edge[data-side="bottom"], body.superdot-folded > .superdot-edge[data-side="top"] { --edge-arrow: 45deg; }
++.superdot-edge[data-side="left"], body.superdot-folded > .superdot-edge[data-side="right"] { --edge-arrow: 135deg; }
++.superdot-edge[data-side="top"], body.superdot-folded > .superdot-edge[data-side="bottom"] { --edge-arrow: 225deg; }
++.superdot-edge[data-side="right"], body.superdot-folded > .superdot-edge[data-side="left"] { --edge-arrow: 315deg; }
 +.superdot-edge[hidden], body.superdot-folded > :not(.superdot-edge) { display: none !important; }
 +body.superdot-folded > .superdot-edge { inset: 0 !important; width: 100%; height: 100%; }
++body.superdot-folded > .superdot-edge[data-side="left"]::before { left: 0; border-radius: 0 999px 999px 0; }
++body.superdot-folded > .superdot-edge[data-side="right"]::before { right: 0; border-radius: 999px 0 0 999px; }
++body.superdot-folded > .superdot-edge[data-side="top"]::before { top: 0; border-radius: 0 0 999px 999px; }
++body.superdot-folded > .superdot-edge[data-side="bottom"]::before { bottom: 0; border-radius: 999px 999px 0 0; }
 diff --git a/dsh-pet/runtime/electron-helper/superdot.js b/dsh-pet/runtime/electron-helper/superdot.js
 new file mode 100644
-index 0000000..8539032
+index 0000000..a064c79
 --- /dev/null
 +++ b/dsh-pet/runtime/electron-helper/superdot.js
-@@ -0,0 +1,311 @@
+@@ -0,0 +1,366 @@
 +/* SuperDot's work-order bubbles are independent of the native chat and note panels. */
 +'use strict';
 +
@@ -503,30 +691,71 @@ index 0000000..8539032
 +    const poll = async () => {
 +      const snapshot = await requestSuperdot('state');
 +      if (this.ac.signal.aborted) return;
-+      if (snapshot.ok && Array.isArray(snapshot.bubbles)) {
-+        const wasActive = this.superdotState?.active;
-+        const hadSnapshot = this.superdotState !== undefined;
-+        const previousIds = new Set(this.superdotState?.bubbles.map((item) => item.id));
-+        this.superdotState = snapshot;
-+        this.superdotOnline = true;
-+        if (wasActive !== snapshot.active) this.renderBubble();
-+        if (!snapshot.active) this.superdotSpoken.clear();
-+        for (const item of snapshot.bubbles) {
-+          if (snapshot.active && item.speak && !this.superdotSpoken.has(item.id)) {
-+            this.superdotSpoken.add(item.id);
-+            if (hadSnapshot && !this.sleeping && !this.superdotDock) S.speakNotice(item.text);
-+          }
-+        }
-+        const cue = snapshot.active && snapshot.bubbles.find((item) =>
-+          !previousIds.has(item.id) && ((hadSnapshot && ['created', 'result', 'problem'].includes(item.kind)) ||
-+            item.id.startsWith('preview:')));
-+        if (cue && !this.superdotDock) this.playSuperdotCue(cue.kind);
-+      }
-+      this.superdotOnline = snapshot.ok === true;
-+      this.renderSuperdot(this.superdotOnline);
-+      this.superdotTimer = window.setTimeout(poll, 1000);
++      this.applySuperdotSnapshot(snapshot);
++      this.superdotTimer = window.setTimeout(poll, 20_000);
 +    };
 +    void poll();
++  },
++
++  cancelSuperdotIdle() {
++    if (this.superdotIdleTimer == null) return;
++    window.clearTimeout(this.superdotIdleTimer);
++    this.superdotIdleTimer = null;
++  },
++
++  scheduleSuperdotIdle() {
++    this.cancelSuperdotIdle();
++    if (!this.superdotEdge || this.superdotDock || this.sleeping || this.frozen) return;
++    const minutes = this.superdotIdleMinutes ?? 5;
++    this.superdotIdleTimer = window.setTimeout(() => {
++      this.superdotIdleTimer = null;
++      if (this.dragState.active || this.menuOpen || this.chatOpen || this.todoOpen) {
++        this.scheduleSuperdotIdle();
++      } else {
++        this.playIdle();
++      }
++    }, minutes * 60_000);
++  },
++
++  applySuperdotSnapshot(snapshot) {
++    if (snapshot.palette) {
++      const style = document.documentElement.style;
++      for (const name of ['surface','base','ink','accent']) {
++        const color = snapshot.palette[name];
++        if (/^#[0-9a-f]{6}$/i.test(color)) style.setProperty('--pet-' + name,color);
++      }
++      style.setProperty('--pet-line','color-mix(in srgb,var(--pet-ink) 24%,var(--pet-surface))');
++    }
++    const previous = this.superdotState;
++    this.superdotOnline = snapshot.ok === true;
++    const minutes = snapshot.idleActionMinutes;
++    if (this.superdotOnline && Number.isInteger(minutes) && minutes >= 1 && minutes <= 60 &&
++        minutes !== this.superdotIdleMinutes) {
++      this.superdotIdleMinutes = minutes;
++      if (this.superdotIdleTimer != null) this.scheduleSuperdotIdle();
++    }
++    if (this.superdotOnline && Array.isArray(snapshot.bubbles)) {
++      this.superdotState = snapshot;
++      if (!snapshot.active) this.superdotSpoken.clear();
++      const previousIds = new Set(previous?.bubbles.map(item => item.id));
++      for (const item of snapshot.active ? snapshot.bubbles : []) {
++        if (item.speak && !this.superdotSpoken.has(item.id)) {
++          this.superdotSpoken.add(item.id);
++          if (previous && !this.sleeping && !this.superdotDock) S.speakNotice(item.text);
++        }
++      }
++      const cue = snapshot.active && snapshot.bubbles.find(item =>
++        !previousIds.has(item.id) && ((previous && ['created', 'result', 'problem'].includes(item.kind)) ||
++          item.id.startsWith('preview:')));
++      if (cue && !this.superdotDock) this.playSuperdotCue(cue.kind);
++    }
++    if (this.superdotDock) return;
++    if (previous?.active !== this.superdotState?.active) this.renderBubble();
++    const key = JSON.stringify([this.superdotOnline, !!this.sleeping,
++      this.superdotState?.active, this.superdotState?.bubbles]);
++    if (this.superdotRenderKey === key) return;
++    this.superdotRenderKey = key;
++    this.renderSuperdot(this.superdotOnline);
 +  },
 +
 +  playSuperdotCue(kind) {
@@ -539,6 +768,7 @@ index 0000000..8539032
 +  },
 +
 +  disposeSuperdot() {
++    this.cancelSuperdotIdle();
 +    window.clearTimeout(this.superdotTimer);
 +    window.clearTimeout(this.superdotErrorTimer);
 +    this.superdotLayoutObserver?.disconnect();
@@ -566,7 +796,7 @@ index 0000000..8539032
 +  },
 +
 +  renderSuperdot(isCurrent) {
-+    if (!this.superdotCard) return;
++    if (!this.superdotCard || this.superdotDock) return;
 +    const snapshot = this.superdotState;
 +    const bubbles = snapshot?.active ? snapshot.bubbles : [];
 +    const visible = bubbles.filter(item => !this.superdotIgnored.has(item.id) &&
@@ -620,7 +850,21 @@ index 0000000..8539032
 +    this.superdotDock = this.superdotDock ? null : edge.side;
 +    document.body.classList.toggle('superdot-folded', !!this.superdotDock);
 +    S.setVoiceSuspended(!!this.superdotDock);
-+    this.refreshSuperdotBounds();
++    this.lastWindowBounds = null;
++    if (this.superdotDock) {
++      this.cancelSuperdotIdle();
++      this.stopSquash();
++      this.videoA.pause();
++      this.videoB.pause();
++      this.reportSuperdotDock();
++    } else {
++      this.renderBubble();
++      this.renderSuperdot(this.superdotOnline);
++      const video = this.front === 0 ? this.videoA : this.videoB;
++      if (this.superdotStill) this.scheduleSuperdotIdle();
++      else if (!this.frozen && video.ended) video.onended?.();
++      else if (!this.frozen && video.src) void video.play().catch(() => {});
++    }
 +    this.syncInputBusy();
 +    this.setInteractive(!!this.superdotDock);
 +  },
@@ -645,11 +889,9 @@ index 0000000..8539032
 +
 +  updateSuperdotEdge(side, folded) {
 +    const button = this.superdotEdge;
-+    const arrows = folded ? { left:'›', right:'‹', top:'⌄', bottom:'⌃' } : { left:'‹', right:'›', top:'⌃', bottom:'⌄' };
 +    const label = folded ? '展开桌宠' : '贴边收起';
 +    button.hidden = false;
 +    button.dataset.side = side;
-+    button.textContent = arrows[side];
 +    button.title = label;
 +    button.setAttribute('aria-label', label);
 +  },
@@ -666,16 +908,17 @@ index 0000000..8539032
 +    }
 +    this.updateSuperdotEdge(edge.side, false);
 +    const hit = this.hit.getBoundingClientRect();
-+    const x = edge.side === 'left' ? hit.left - 22 : edge.side === 'right' ? hit.right : (hit.left + hit.right)/2 - 11;
-+    const y = edge.side === 'top' ? hit.top - 22 : edge.side === 'bottom' ? hit.bottom : (hit.top + hit.bottom)/2 - 11;
-+    this.superdotEdge.style.left = Math.max(area.x, Math.min(x, area.x + area.w - 22)) + 'px';
-+    this.superdotEdge.style.top = Math.max(area.y, Math.min(y, area.y + area.h - 22)) + 'px';
++    const { width, height } = this.superdotEdge.getBoundingClientRect();
++    const x = edge.side === 'left' ? hit.left - width : edge.side === 'right' ? hit.right : (hit.left + hit.right - width) / 2;
++    const y = edge.side === 'top' ? hit.top - height : edge.side === 'bottom' ? hit.bottom : (hit.top + hit.bottom - height) / 2;
++    this.superdotEdge.style.left = Math.max(area.x, Math.min(x, area.x + area.w - width)) + 'px';
++    this.superdotEdge.style.top = Math.max(area.y, Math.min(y, area.y + area.h - height)) + 'px';
 +    if (wasHidden) this.syncInputBusy();
 +    else this.syncInputRegions();
 +  },
 +
 +  refreshSuperdotBounds() {
-+    if (this.pos) this.sendBounds(this.pos.x, this.pos.y);
++    if (this.pos && !this.superdotDock) this.sendBounds(this.pos.x, this.pos.y);
 +  },
 +
 +  // Compute the full card bounds in display coordinates before fitting the transparent Electron window.
@@ -1525,3 +1768,138 @@ index d9525f2..2b938b7 100644
  .scroll>*{width:100%;max-width:var(--dsh-content-width);margin-left:auto;margin-right:auto}
  /* 对话面板自己管内边距与滚动，这里只负责给它一个确定高度的容器；宽度与配置页对齐。 */
  .pet-chat-host{display:flex;flex:1;flex-direction:column;min-height:0;overflow:hidden;width:100%;max-width:var(--dsh-content-width);margin-left:auto;margin-right:auto}
+diff --git a/dsh-pet/runtime/electron-helper/sprite/init.js b/dsh-pet/runtime/electron-helper/sprite/init.js
+index 28cfc5d..57e7d0e 100644
+--- a/dsh-pet/runtime/electron-helper/sprite/init.js
++++ b/dsh-pet/runtime/electron-helper/sprite/init.js
+@@ -32,12 +32,8 @@ Object.assign(PetSprite.prototype, {
+     // 交互/移动
+     this.dragState = { active: false, dragging: false, sx: 0, sy: 0, petX: 0, petY: 0 };
+     this.justDragged = false;
+-    // 上一次按下的时刻（0 = 还没记过）：弹弓的判定依据是两次按下之间隔了多久，与松手时间无关。
+-    this.lastPressAt = 0;
+     this._interactive = null; // 已上报的可交互状态（setInteractive 去重用）
+     this._inputBusy = null; // 已上报的"正在用输入"状态（syncInputBusy 去重用）
+-    // 拖拽抛掷物理（纯计算在 shared）：弹簧跟随包围盒左上角，松手按指针轨迹估速 → 抛掷
+-    this.dragTrail = []; // 指针轨迹采样（screenX/Y + performance.now()，初速估算用）
+     this.dragTarget = null;
+     this.dragVel = { vx: 0, vy: 0 };
+     this.dragFollow = null; // 弹簧跟随 rAF handle
+diff --git a/dsh-pet/runtime/electron-helper/sprite/playback.js b/dsh-pet/runtime/electron-helper/sprite/playback.js
+index f7bff76..adcbff1 100644
+--- a/dsh-pet/runtime/electron-helper/sprite/playback.js
++++ b/dsh-pet/runtime/electron-helper/sprite/playback.js
+@@ -8,8 +8,12 @@
+ 'use strict';
+
+ Object.assign(PetSprite.prototype, {
+-  switchTo(next, nextOnce, playbackId, url) {
++  switchTo(next, nextOnce, playbackId, url, still = false) {
+     if (!next) return;
++    if (this.superdotDock) {
++      if (playbackId) this.reportPlayback(playbackId, 'cancelled', 'folded');
++      return;
++    }
+     // 「当前在播哪一段」只在这里写：ended 分流、回空闲补丁、随机链避重都读它。
+     // 交给调用方维护时 switchTo(x, false) 会留下过期值，events.js 判「是不是工作动画」就永远不成立。
+     this.anim = next;
+@@ -29,6 +33,8 @@ Object.assign(PetSprite.prototype, {
+       }
+       return;
+     }
++    this.cancelSuperdotIdle();
++    this.superdotStill = still;
+     const gen = ++this.gen;
+     this.pending = { anim: next, once: nextOnce, gen };
+     const target = this.front === 0 ? this.videoB : this.videoA;
+@@ -39,7 +45,8 @@ Object.assign(PetSprite.prototype, {
+     el.src = url || this.assetBase + encodeURIComponent(next) + (S.ANIMATION_EXT || '.webm');
+     el.loop = !nextOnce;
+     el.muted = true;
+-    el.autoplay = true;
++    el.autoplay = !still;
++    if (still) el.preload = 'auto';
+     el.playsInline = true;
+     el.onended = nextOnce ? () => this.handleEnded() : () => this.restartLoop(el);
+     // 加载兜底（同浏览器端 10s 超时）：素材加载失败或卡住时必须释放 pending，否则它永久挂起——
+@@ -47,6 +53,7 @@ Object.assign(PetSprite.prototype, {
+     const loadGuard = (why) => {
+       if (!this.pending || this.pending.gen !== gen) return;
+       this.pending = null;
++      if (this.superdotEdge) this.scheduleSuperdotIdle();
+       console.warn('[dsh-pet] 素材加载失败 pet=' + this.pet.id + ' anim=' + next + '：' + why + '（已释放本次切换）');
+       // 播放回执：这一段没能播起来 → 如实回 failed（而不是让调用方干等到 timeout）
+       if (playbackId) {
+@@ -81,6 +88,18 @@ Object.assign(PetSprite.prototype, {
+       this.pending = null;
+       this.playback = playbackId || null;
+       el.style.transform = this.facing === 'right' ? 'scaleX(-1)' : '';
++      if (this.superdotDock) {
++        el.pause();
++        this.playback = null;
++        this.pendingSquash = false;
++        if (playbackId) this.reportPlayback(playbackId, 'cancelled', 'folded');
++        return;
++      }
++      if (still) {
++        el.pause();
++        this.scheduleSuperdotIdle();
++        return;
++      }
+       el.play()
+         .then(() => {
+           // 只有 play() 兑现才代表确实开始出画（loadeddata 只代表可解码）
+@@ -110,6 +129,7 @@ Object.assign(PetSprite.prototype, {
+    * 不换源：换源会重建整条播放链，代价更大，还可能在同一处再次截断。
+    */
+   restartLoop(el) {
++    if (this.superdotDock) return;
+     el.currentTime = 0;
+     void el.play().catch(() => {});
+   },
+@@ -140,6 +160,7 @@ Object.assign(PetSprite.prototype, {
+     const el = this.front === 0 ? this.videoA : this.videoB;
+     const stamp = '[dsh-pet] ' + new Date().toTimeString().slice(0, 8) + ' pet=' + this.pet.id;
+     if (next) {
++      this.cancelSuperdotIdle();
+       // 停住正在播的那一段：宿主停不掉一段视频，完全静止只能由渲染端执行；只堵随机链入口不够，
+       // 那个入口要等动画播完才被调用。
+       this.stopMove();
+@@ -309,7 +330,8 @@ Object.assign(PetSprite.prototype, {
+         this.sleeping = false;
+         this.sleepSet = null;
+         this.sleepPhase = null;
+-        this.playIdle();
++        if (this.superdotEdge) this.scheduleSuperdotIdle();
++        else this.playIdle();
+         return;
+       }
+       // loop 段本不该有 ended；真收到说明前台被别的动画（本地菜单点播）顶掉过，接回睡姿，别停在末帧
+@@ -324,6 +346,11 @@ Object.assign(PetSprite.prototype, {
+     // 恢复档位」：持锁者每投一次带 anim 的气泡，说话动画播完就把工作状态动画点回来。
+     // 播放回执已在上面上报，不受这一行影响。
+     if (this.frozen) return;
++    if (this.superdotEdge) {
++      if (this.animations.turn.includes(this.anim)) this.facing = this.facing === 'left' ? 'right' : 'left';
++      this.scheduleSuperdotIdle();
++      return;
++    }
+     const { animations } = { animations: this.animations };
+     // 事件动画播完：回 idle（与 drag/clicks 同分支，不进随机链）；气泡由定时器自动消失，与动画解耦
+     const isEvent = S.isEventAnim(animations.events, this.anim);
+@@ -368,6 +395,7 @@ Object.assign(PetSprite.prototype, {
+   // 互动/事件动画播完后恢复工作状态档位循环：非终态 → 按当前档位重选动画（避开当前段）；
+   // 终态/空闲 → false 不接管，调用方走原逻辑。
+   resumeWorkStatusAnim() {
++    if (this.superdotEdge) return false;
+     // 占用锁：冻结期间不许由这条路把工作状态动画点回来——它读的是实时 workState，与 workTick 无关，
+     // 持锁者每投一次带 anim 的气泡，说话动画播完就会走到这里。解冻路径是先置 frozen=false 再调它。
+     if (this.frozen) return false;
+@@ -396,6 +424,6 @@ Object.assign(PetSprite.prototype, {
+   resumeSleepAnim() {
+     if (!this.sleeping) return false;
+     const el = this.front === 0 ? this.videoA : this.videoB;
+-    if (el) el.play().catch(() => {});
++    if (el && !this.superdotDock) el.play().catch(() => {});
+     return true;
+   },

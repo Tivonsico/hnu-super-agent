@@ -42,7 +42,9 @@ from noticehub.receivers.wechat_receiver import scan_error_hint as wechat_scan_e
 from noticehub.receivers.wechat_receiver import last_key_failure as wechat_last_key_failure
 from noticehub.receivers.wechat_receiver import legacy_client_running as wechat_legacy_client_running
 from noticehub.receivers.wechat_receiver import manual_key as wechat_manual_key
-from noticehub.receivers.wechat_receiver import resolve_key as wechat_resolve_key
+from noticehub.receivers.wechat_receiver import resolve_account_key as wechat_resolve_account_key
+from noticehub.receivers.wechat_receiver import saved_key as wechat_saved_key
+from noticehub.receivers.wechat_receiver import auto_key_possible as wechat_auto_key_possible
 from noticehub.receivers.wechat_receiver import READER_PLATFORMS as WECHAT_READER_PLATFORMS
 from noticehub.receivers.wechat_receiver import reader_platform as wechat_reader_platform
 from noticehub.receivers.wechat_receiver import clear_storage_cache as wechat_clear_storage_cache
@@ -1062,7 +1064,7 @@ def _run_job(kind: str, worker: Any, cancel_event: threading.Event) -> None:
             result = {"ok": False, "error": "后台任务返回格式无效"}
     except Exception as error:  # noqa: BLE001
         LOGGER.exception("后台%s任务失败", kind)
-        result = {"ok": False, "error": str(error) or "后台任务失败"}
+        result = {"ok": False, "error": _redact_secrets(str(error)) or "后台任务失败"}
     with _JOB_LOCK:
         state = _JOB_STATE[kind]
         cancelled = cancel_event.is_set() or bool(result.get("cancelled"))
@@ -2015,6 +2017,10 @@ class _Handler(
             "error_category": error_category,
             "error_hint": wechat_scan_error_hint(error_category),
             "manual_key": bool(str(getattr(settings, "wechat_key", "") or "").strip()),
+            # 连接时自动取到并保存在本机的密钥：同样只回有没有，不带原文。
+            "saved_key": wechat_saved_key() is not None,
+            # 这台机器能不能自己取到密钥：不能、又没填密钥时，页面把「检测本机微信」灰掉。
+            "auto_key": wechat_auto_key_possible(),
             "state": state,
             "hint": "" if available or not supported else "请打开并登录桌面微信，再重新检测。",
             # macOS 没授权时给一条能自己跑的命令：弹窗不灵时不至于卡死。
@@ -2568,9 +2574,24 @@ class _Handler(
         self._reply(200, FLOATBALL_PAGE_HTML.encode("utf-8"), "text/html; charset=utf-8", "no-store")
         return
 
+    def _route_ui_preferences(self, path: str) -> None:
+        if self.command == "GET":
+            self._json(200, {"ok": True, "preferences": self.store.ui_preferences()})
+            return
+        try:
+            payload = self._product_body()
+            if "migrate" in payload and type(payload["migrate"]) is not bool:
+                raise ValueError("显示设置无效")
+            saved = self.store.save_ui_preferences(payload.get("patch"), migrate=payload.get("migrate", False))
+        except ValueError as error:
+            self._json(400, {"ok": False, "error": str(error)})
+            return
+        self._json(200, {"ok": True, "preferences": saved})
+
     # GET / / /index.html
     def _route_get_(self, path: str) -> None:  # noqa: N802 - 路由处理
-        page = PAGE_HTML
+        preferences = json.dumps(self.store.ui_preferences(), ensure_ascii=True).replace("<", "\\u003c")
+        page = PAGE_HTML.replace("/* SERVER_UI_PREFERENCES */{}", preferences, 1)
         if getattr(self.server.settings, "napcat_mode", "shell") == "framework":
             page = page.replace("<body>", '<body data-qq-mode="framework">', 1)
         self._html(page)
@@ -2904,6 +2925,27 @@ class _Handler(
         self._ics(render_calendar_ics(self.store))
         return
 
+    def _route_get_api_history_groups(self, path: str) -> None:
+        from noticehub.receivers.local_history import subscribed_groups
+
+        settings = self.server.settings
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        source = query.get("source", ["qq"])[0]
+        try:
+            groups = subscribed_groups(settings, source)
+        except ValueError as error:
+            self._json(400, {"ok": False, "error": str(error)})
+            return
+        names = self.store.group_names(groups)
+        if source == "qq":
+            names.update(settings.group_aliases)
+        elif source == "wechat":
+            names.update(settings.wechat_group_aliases)
+        self._json(200, {"ok": True, "groups": [
+            {"group_id": group, "name": names.get(group) or group, "selected": True}
+            for group in groups
+        ]})
+
     # GET /api/history/fetch/status
     def _route_get_api_history_fetch_status(self, path: str) -> None:  # noqa: N802 - 路由处理
         from noticehub.receivers.qq.import_jobs import poll_job
@@ -2954,9 +2996,18 @@ class _Handler(
                 return
             items = self.store.inbox_feed(source=source, q=q, limit=limit + 1, offset=offset, day=day,
                                           package_id=package_id, msg_id=msg_id, archived=query.get("archived") == ["1"])
+            ids = [item["package_id"] for item in items[:limit] if item.get("delivery_state") == "accepted"]
+            states = {}
+            if ids and self.server.execution.configured:
+                status, result = self.server.execution.request("/api/router/package-status", {"ids": ids})
+                if status == 200 and isinstance(result.get("states"), dict):
+                    states = result["states"]
             names = self.store.group_names([item["group_id"] for item in items[:limit] if item.get("group_id")])
             settings = self.server.settings
             for item in items[:limit]:
+                outcome = states.get(item.get("package_id"))
+                if outcome in ("linked", "ignored", "failed"):
+                    item["state"] = outcome
                 group_id = item.get("group_id")
                 if group_id:
                     aliases = {"qq": settings.group_aliases, "wechat": settings.wechat_group_aliases}.get(item["source"], {})
@@ -3090,8 +3141,9 @@ class _Handler(
             if not category and not key:
                 # 没手填密钥就自己读：Windows 扫微信进程内存，macOS 走 Mach 扫描
                 #（读别的进程要一次管理员授权，权限不足会带着 needs_admin 回到这里）。
+                # 拿账号级密钥而不是某一个库的密钥：会话库和消息库各带各的盐，要按它分别派生。
                 try:
-                    key = wechat_resolve_key(storage)
+                    key = wechat_resolve_account_key(storage)
                     auto_scanned = bool(key)
                 except WechatScanError as error:
                     # 真实原因（比如「授权没走通（…）」+ 诊断日志路径）优先；
@@ -3719,28 +3771,40 @@ class _Handler(
 
     # POST /api/history/fetch
     def _route_post_api_history_fetch(self, path: str) -> None:  # noqa: N802 - 路由处理
+        from noticehub.receivers import local_history
         from noticehub.receivers.qq.import_jobs import start_history_backfill
 
         try:
+            settings = self.server.settings
             payload = self._json_body()
-            _parse_groups(payload.get("groups"))
+            source = payload.get("source", "qq")
+            if not isinstance(source, str):
+                raise ValueError("历史导入渠道无效")
+            allowed = local_history.subscribed_groups(settings, source)
+            selected = _parse_groups(payload.get("groups"))
             since = _parse_day(payload.get("since"))
             until = _parse_day(payload.get("until"), end=True)
             if since and until and since > until:
                 raise ValueError("开始日期不能晚于结束日期")
+            if not set(selected).issubset(allowed):
+                raise ValueError("请选择已订阅的会话或课程")
+            if source != "qq" and (since is None or until is None):
+                raise ValueError("请选择开始和结束日期")
         except ValueError as error:
             self._json(400, {"ok": False, "error": str(error)}); return
-        if catchup is None:
+        if source == "qq" and catchup is None:
             self._json(503, {"ok": False, "error": "历史消息导入暂不可用"}); return
         try:
-            settings = self.server.settings  # type: ignore[attr-defined]
             def import_history(**kwargs):
-                result = catchup.backfill_range(settings, self.store, **kwargs)
+                if source == "qq":
+                    result = catchup.backfill_range(settings, self.store, **kwargs)
+                else:
+                    result = local_history.import_range(settings, self.store, source=source, **kwargs)
                 if payload.get("classify") is True and not kwargs["cancel"]():
                     kwargs["progress"]("classifying", 0, 0, "正在筛选导入的消息")
                     import_screening.classify_messages(
                         settings, self.store, groups=kwargs["groups"], since=kwargs["since"],
-                        until=kwargs["until"], limit=20000, cancel=kwargs["cancel"], source="onebot-catchup",
+                        until=kwargs["until"], limit=20000, cancel=kwargs["cancel"], source=local_history.SOURCES[source],
                     )
                 return result
 

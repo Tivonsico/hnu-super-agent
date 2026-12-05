@@ -328,7 +328,7 @@ curl.exe -s -X POST "http://127.0.0.1:8766/api/dingtalk/scan?token=<token>"
 
 行为要点：
 
-- **`/api/wechat/groups` 有副作用**：先让微信存储位置探测缓存失效，再真读一次群名（首次要扫微信内存，可能好几分钟），并把结果写进进程内的读取状态（`webapp.py:3254`、`:3274`）。它不是纯查询接口，别在轮询里调。
+- **`/api/wechat/groups` 有副作用**：先让微信存储位置探测缓存失效，再真读一次群名（没配密钥时要先取密钥：Windows 扫微信进程内存，通常几秒；macOS 上系统完整性保护开着时直接返回 `protected_process`，不会弹授权框），并把结果写进进程内的读取状态（`webapp.py:3254`、`:3274`）。它不是纯查询接口，别在轮询里调。取到的密钥会写进 `data/wechat_key.json`。
 - 0 个群时一并返回 `error`、`error_category`、`error_hint`——分类由 `wechat_receiver` 出，`error_hint` 是给用户看的下一步。
 - `POST /api/wechat/scan` 与 `/api/dingtalk/scan` **共用同一个处理方法**（`routes.py:119`），按路径前缀区分来源。
 
@@ -585,8 +585,9 @@ F:\notice-hub\qq-live-digest.exe --env F:\notice-hub\.env run
 | `NOTICEHUB_WECHAT_GROUP_WHITELIST` | 列表 | 空 | 要读的微信群 | 保存即生效 |
 | `NOTICEHUB_WECHAT_GROUP_ALIASES` | 映射 | 空 | 微信群 id→中文名 | 保存即生效 |
 | `NOTICEHUB_WECHAT_SCAN_INTERVAL_SECONDS` | int | `300` | 微信扫描间隔（最小 30） | 保存即生效 |
-| `NOTICEHUB_WECHAT_KEY` | 字符串 | 空 | 手填的微信数据库 raw key（64 位十六进制） | 保存即生效 |
+| `NOTICEHUB_WECHAT_KEY` | 字符串 | 空 | 手填的微信数据库 raw key（64 位十六进制）。Windows 上留空会自动读取并存在 `data/wechat_key.json`；填了就只用它 | 保存即生效 |
 | `NOTICEHUB_WECHAT_DIR` | 字符串 | 空 | 微信文件目录（改过存储位置时手填） | 保存即生效 |
+| `NOTICEHUB_WECHAT_TRY_ADMIN` | 字符串 | 空 | 只管 macOS：系统完整性保护开着时默认不弹管理员授权，填 `1` 强制试一次 | 重启生效 |
 | `NOTICEHUB_CHAOXING_ENABLED` | bool | `0` | 启用学习通同步 | 保存即生效 |
 | `NOTICEHUB_CHAOXING_COOKIE` | 字符串 | 空（回退 `data/chaoxing.cookie`） | 学习通登录信息 | 保存即生效 |
 | `NOTICEHUB_CHAOXING_GROUP_WHITELIST` | 列表 | 空 | 学习通课程/群白名单 | 保存即生效 |

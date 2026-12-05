@@ -169,7 +169,7 @@ def _identity(url, expected):
         return False
 
 
-def ensure_execution_runtime(runtime_dir=None, *, message_url, port=DEFAULT_PORT, execution_token=None, web_token=None):
+def ensure_execution_runtime(runtime_dir=None, *, message_url, port=DEFAULT_PORT, execution_token=None, web_token=None, model_env_file=None):
     """Return a ready loopback execution host. Never attach to an unrelated listener."""
     parsed = urlsplit(message_url)
     if parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "localhost", "::1"} or parsed.path not in {"", "/"} or parsed.username or parsed.query or parsed.fragment:
@@ -207,6 +207,8 @@ def ensure_execution_runtime(runtime_dir=None, *, message_url, port=DEFAULT_PORT
                ("HOME", "PATH", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP", "SystemRoot", "USERPROFILE")}
         env.update(DSH_HOME=str(root / "dsh"), SUPERDOT_RUNTIME_ID=expected["id"],
                    SUPERDOT_CALLBACK_TOKEN_FILE=str(root / "callback.token"))
+        if model_env_file:
+            env["SUPERDOT_MODEL_ENV_FILE"] = str(Path(model_env_file).resolve())
         endpoint_file = root / "model-endpoint.txt"
         if endpoint_file.is_file():
             endpoint = endpoint_file.read_text().strip()

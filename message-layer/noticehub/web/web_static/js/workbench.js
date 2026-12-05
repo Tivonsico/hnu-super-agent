@@ -68,12 +68,8 @@ window.superdotWorkbench = (function () {
     return ['ignored', 'terminated', 'hidden', 'merged'].includes(order.state);
   }
 
-  var hiddenKey = 'superdot:workbench:hidden';
-  var hiddenOrders = new Set();
-  try {
-    var storedHidden = JSON.parse(localStorage.getItem(hiddenKey) || '[]');
-    if (Array.isArray(storedHidden)) hiddenOrders = new Set(storedHidden);
-  } catch (error) {}
+  var hiddenOrders = new Set(Object.entries(uiPreferences.hidden_orders || {})
+    .filter(function (item) { return item[1]; }).map(function (item) { return item[0]; }));
 
   function hiddenId(order) { return (order.ticket ? 'ticket:' : 'local:') + order.id; }
   function isHidden(order) { return hiddenOrders.has(hiddenId(order)); }
@@ -82,7 +78,7 @@ window.superdotWorkbench = (function () {
     var wasHidden = isHidden(order);
     if (wasHidden) hiddenOrders.delete(hiddenId(order));
     else hiddenOrders.add(hiddenId(order));
-    try { localStorage.setItem(hiddenKey, JSON.stringify(Array.from(hiddenOrders))); } catch (error) {}
+    void saveUiPreference({hidden_orders: {[hiddenId(order)]: !wasHidden}});
     status.textContent = wasHidden ? '工单已恢复显示。' : '工单已隐藏，可在归档工单恢复显示。';
     if (wasHidden && !closed(order)) {
       archive = false;
@@ -890,12 +886,13 @@ window.superdotWorkbench = (function () {
     }
     var url = '/api/artifacts/' + parts.map(encodeURIComponent).join('/');
     var link = node('a', 'btn wb-file-button', '下载 ' + filename);
-    link.href = url;
+    var downloadUrl = url + '?download=1';
+    link.href = downloadUrl;
     link.download = filename;
     link.addEventListener('click', function (event) {
       if (typeof token !== 'string' || !token) return;
       event.preventDefault();
-      fetch(url, {headers: {'X-Token': token}}).then(function (response) {
+      fetch(downloadUrl, {headers: {'X-Token': token}}).then(function (response) {
         if (!response.ok) throw new Error('成果文件下载失败，请刷新工单后重试。');
         return response.blob();
       }).then(function (blob) {
@@ -906,6 +903,16 @@ window.superdotWorkbench = (function () {
         window.setTimeout(function () { URL.revokeObjectURL(download.href); }, 30000);
       }).catch(showExecutionError);
     });
+    var office = /\.(docx?|xlsx?|pptx?)$/i.test(filename);
+    if (office || /\.(pdf|png|jpe?g|gif|webp)$/i.test(filename)) {
+      var browserActions = node('span', 'wb-file-actions');
+      var view = node('a', 'btn wb-file-button', '查看 ' + filename);
+      view.href = office ? url + "?preview=1" : url;
+      view.target = '_blank';
+      view.rel = 'noopener';
+      browserActions.append(view, link);
+      return browserActions;
+    }
     if (!/\.(md|markdown|txt|csv|json|log)$/i.test(filename)) return link;
     var actions = node('span', 'wb-file-actions');
     actions.append(button('预览 ' + filename, 'btn', async function () {
@@ -1058,7 +1065,7 @@ window.superdotWorkbench = (function () {
       }
       var references = node('ul', 'wb-node-refs');
       entry.refs.forEach(function (ref) {
-        if (ref.kind === 'ticket') {
+        if (ref.kind === 'ticket' && (entry.kind === 'merge_in' || entry.kind === 'merge_out')) {
           var related = node('li', '');
           related.append(button(entry.kind === 'merge_out' ? '打开合并后的工单' : '查看并入的工单', 'btn', function () { open(ref.id).catch(showExecutionError); }));
           references.append(related);

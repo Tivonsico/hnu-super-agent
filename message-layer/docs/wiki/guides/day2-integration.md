@@ -45,4 +45,4 @@
 
 前端通过消息服务同源转发 `GET /api/tickets`、`GET /api/tickets/{id}`、`POST /api/tickets/actions`、`GET /api/notifications` 和 `POST /api/notifications/{id}/handle`。网络失败后重试工单操作需沿用原 `operation_id` 及原参数。存储、工单或通知的正式部署地址由各模块交接时提供。
 
-同机部署可设置 `NOTICEHUB_EXECUTION_DATA_ROOT` 为执行宿主的 `<superdot>` 绝对目录。浏览器通过 `GET /api/artifacts/{ticket_id}/{filename}` 下载指定版本。服务先按执行接口核对成果节点中的引用，再从 `<superdot>/artifacts/{id}` 读取已发布文件。分机部署需要可共享的成果目录。
+同机部署可设置 `NOTICEHUB_EXECUTION_DATA_ROOT` 为执行宿主的 `<superdot>` 绝对目录。浏览器通过 `GET /api/artifacts/{ticket_id}/{filename}` 查看指定版本的 PDF 或常见图片。追加 `?preview=1` 可将 Word、Excel 和 PowerPoint 原件通过本机 LibreOffice 转为 PDF 预览。追加 `?download=1` 可下载原件。服务先按执行接口核对成果节点中的引用，再从 `<superdot>/artifacts/{id}` 读取已发布文件。分机部署需要可共享的成果目录。

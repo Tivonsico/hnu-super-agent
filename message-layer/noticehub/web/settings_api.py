@@ -14,9 +14,11 @@ import re
 import sys
 import tempfile
 from http.server import ThreadingHTTPServer
+from urllib.parse import urlsplit
 from pathlib import Path
 from typing import Any
 
+from noticehub.bootstrap.settings import normalize_llm_api_key
 from noticehub.platform.config import DEFAULT_VISION_MODEL, Settings, split_list, remove_env_keys, update_env_file
 from noticehub.receivers.wechat_receiver import parse_manual_key as wechat_parse_manual_key
 from noticehub.receivers.wechat_receiver import clear_storage_cache as wechat_clear_storage_cache
@@ -128,9 +130,13 @@ def _push_setting_state(settings: Settings) -> dict[str, Any]:
         }
     return state
 
+_API_KEY_PATTERN = re.compile(r"[!-~]+")
+
+
 def _llm_setting_state(settings: Settings) -> dict[str, Any]:
     """回给页面的脱敏状态：当前选的哪家、模型名、key 只给尾 4 位。"""
-    key = str(settings.dashscope_api_key or "")
+    key = normalize_llm_api_key(str(settings.dashscope_api_key or ""))
+    key_valid = bool(_API_KEY_PATTERN.fullmatch(key))
     return {
         "enabled": bool(settings.llm_enabled),
         "active": bool(settings.llm_active),
@@ -140,7 +146,8 @@ def _llm_setting_state(settings: Settings) -> dict[str, Any]:
         "vision": bool(settings.vision_active),
         "vision_model": str(settings.vision_model or ""),
         "key_set": bool(key),
-        "key_masked": _mask_push_secret(key) if key else "",
+        "key_valid": key_valid,
+        "key_masked": _mask_push_secret(key) if key_valid else "",
         "timeout": int(settings.llm_timeout or 60),
     }
 
@@ -154,16 +161,28 @@ def _llm_setting_updates(payload: dict[str, Any], settings: Settings) -> tuple[d
     raw_key = payload.get("llm_api_key")
     if raw_key is not None and isinstance(raw_key, (dict, bool, int, float)):
         raise ValueError("API Key 格式不正确")
-    api_key = str(raw_key or "").strip()
+    api_key = normalize_llm_api_key(str(raw_key or ""))
     if provider_id == "off":
         return {"NOTICEHUB_LLM": "0"}, {"llm_enabled": False}
-    if provider.get("needs_key") and not (api_key or str(settings.dashscope_api_key or "").strip()):
+    if provider.get("needs_key") and not api_key:
         raise ValueError("请填写所选服务商的 API Key")
+    if provider.get("needs_key") and not re.fullmatch(r"[\x21-\x7e]+", api_key):
+        raise ValueError("API Key 格式无效，请只粘贴服务商提供的原始 Key")
     endpoint = str(payload.get("llm_endpoint") or provider.get("endpoint") or "").strip()
-    if not endpoint.lower().startswith(("http://", "https://")):
-        raise ValueError("接口地址要以 http:// 或 https:// 开头")
+    try:
+        url = urlsplit(endpoint)
+        valid = (url.scheme in {"http", "https"} and bool(url.hostname)
+                 and url.username is None and url.password is None
+                 and not any(char.isspace() or char in "?#\\\\" for char in endpoint)
+                 and (url.port is None or url.port > 0))
+    except ValueError:
+        valid = False
+    if not valid:
+        raise ValueError("请输入完整的 HTTP(S) 接口地址，地址中不能包含账号、密码、查询参数或片段")
     models = provider.get("models") or []
     model = str(payload.get("llm_model") or next(iter(models), "")).strip()
+    if any(c in value for value in (model, endpoint, api_key) for c in "\r\n\x00"):
+        raise ValueError("模型配置只能填写单行文本")
     if not model:
         raise ValueError("请选择模型或填写模型 ID")
     vision_model = str(provider.get("vision_model") or "")
@@ -179,9 +198,9 @@ def _llm_setting_updates(payload: dict[str, Any], settings: Settings) -> tuple[d
         "dashscope_model": model,
         "vision_model": vision_model or DEFAULT_VISION_MODEL,
     }
-    if api_key:
-        updates["NOTICEHUB_LLM_API_KEY"] = api_key
-        applied["dashscope_api_key"] = api_key
+    current_key = api_key if provider.get("needs_key") else ""
+    updates["NOTICEHUB_LLM_API_KEY"] = current_key
+    applied["dashscope_api_key"] = current_key
     return updates, applied
 
 

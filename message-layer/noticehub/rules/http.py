@@ -72,11 +72,13 @@ class RuleRoutes:
 
     def _route_get_screening(self, path: str) -> None:
         if self._product_host_allowed():
-            from noticehub.rules.package import default_keyword_library
+            from noticehub.rules.package import KEYWORD_LIBRARY_EXPANDED, default_keyword_library, expand_keyword_library
 
             import json
             saved = self.store.meta_get("keyword_library")
             library = json.loads(saved) if saved else default_keyword_library()
+            if saved and not self.store.meta_get(KEYWORD_LIBRARY_EXPANDED):
+                library = expand_keyword_library(library)
             screening = self.store.get_screening()
             known = {word for words in library.values() for word in words}
             library["通知"] = [*library["通知"], *(w for w in screening["keywords"] if w not in known)]

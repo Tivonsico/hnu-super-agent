@@ -64,4 +64,24 @@ test -e .env || cp .env.example .env
 
 先在收件箱检查命中的原消息包，再到工作台查看对应工单。若已运行独立执行宿主，在消息服务的 .env 中设置 NOTICEHUB_EXECUTION_URL。更换 Web 端口可设置 NOTICEHUB_WEB_PORT。
 
+## 借鉴的开源项目
+
+SuperDot 用到或参考了下面这些项目。它们归各自的作者所有，许可证以各自的仓库为准。
+
+| 项目 | 用在哪里 |
+| --- | --- |
+| [NapCat](https://github.com/NapNeko/NapCatQQ) | QQ 接入。消息服务通过它的 OneBot 接口收群消息、读群列表和群聊历史。它要由使用者自己装进桌面 QQ，本仓库不含它的代码。上游已在 2026-11-12 停止发布。 |
+| [群务台 notice-hub](https://github.com/ExpertKT/notice-hub) | 消息服务的前身。`message-layer` 由它发展而来，沿用它的 PolyForm Noncommercial 许可。 |
+| [dsh-pet](https://github.com/PC2005-cloud/dsh-pet) | 桌面桌宠。`message-layer/packaging/desktop-pet/` 是针对它 0.4.9 版的接入补丁，界面里的部分鲸鱼娘贴图也取自它。代码采用 MIT，角色形象采用 CC BY-NC-SA 4.0，出处见 [NOTICE.md](message-layer/noticehub/web/web_static/whale/NOTICE.md)。 |
+| [dsh-superagent](https://github.com/deepseek-ai/dsh-superagent-prototype) | 执行层的原型。SuperDot 的 Router / Worker 编排和工单流程沿用它的设计，`execution-layer/dsh-superagent-prototype/` 是它的副本，随执行插件一起安装，MIT 许可。 |
+| [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | 执行宿主。`execution-layer/deepseek-harness/` 是它的副本，MIT 许可，基于 [Cordis](https://github.com/cordiverse/cordis)。 |
+
+其余依赖列在 `message-layer/requirements.txt` 和 `execution-layer/deepseek-harness/THIRD_PARTY_NOTICES.md`。
+
+## 许可
+
+本仓库采用 [PolyForm Noncommercial 1.0.0](LICENSE)：个人和非商业使用免费，商业使用需要取得权利人授权。某个目录里另有 LICENSE 的，以那份为准。
+
+SuperDot 供个人学习使用，请只读取本人账号的数据。QQ 接入依赖的 NapCat 要由使用者自己安装，相应风险由使用者承担。QQ、微信、钉钉、学习通是各自公司的产品，与本项目没有关联。
+
 [首图表情包出处 · 鲸鲸计较](https://xn--pssy23gqgbz2d718b.com/works/deepseek202611200001.html)

@@ -100,29 +100,25 @@ def update_env_file(
     except OSError:
         return {"ok": False, "updated": [], "added": [], "error": "无法读取配置文件，请检查文件权限"}
     pending = {str(key): str(value) for key, value in updates.items()}
-    # 写新名时顺手把同后缀的旧名那一行原地改成新名：否则 .env 里会同时留
-    # QQ_DIGEST_X 与 NOTICEHUB_X 两行，用户改了旧行还以为生效。
+    targets = set(pending)
     aliases = {
         LEGACY_ENV_PREFIX + key[len(NEW_ENV_PREFIX):]: key
-        for key in pending
-        if key.startswith(NEW_ENV_PREFIX)
+        for key in pending if key.startswith(NEW_ENV_PREFIX)
     }
+    bom = b"\xef\xbb\xbf" if raw.startswith(b"\xef\xbb\xbf") else b""
+    raw = raw[len(bom):]
     updated: list[str] = []
-    out: list[bytes] = []
+    out: list[bytes] = [bom]
     for line in raw.splitlines(keepends=True):
         text = line.decode("utf-8")
-        key = text.split("=", 1)[0].strip() if "=" in text and not text.lstrip().startswith("#") else ""
-        if key and key in pending:
+        key = text.partition("=")[0].strip() if "=" in text and not text.lstrip().startswith("#") else ""
+        key = aliases.get(key, key)
+        if key not in targets:
+            out.append(line)
+        elif key in pending:
             newline = "\r\n" if text.endswith("\r\n") else "\n" if text.endswith("\n") else ""
             out.append((key + "=" + pending.pop(key) + newline).encode("utf-8"))
             updated.append(key)
-        elif key and key in aliases and aliases[key] in pending:
-            new_key = aliases[key]
-            newline = "\r\n" if text.endswith("\r\n") else "\n" if text.endswith("\n") else ""
-            out.append((new_key + "=" + pending.pop(new_key) + newline).encode("utf-8"))
-            updated.append(new_key)
-        else:
-            out.append(line)
     added: list[str] = []
     if pending:
         if not append_missing:

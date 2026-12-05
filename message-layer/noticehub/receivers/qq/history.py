@@ -31,6 +31,15 @@ def _napcat(settings: Any, client: Any) -> Any:
     )
 
 
+def _history_login_id(api: Any, logger: logging.Logger) -> str:
+    try:
+        login = api.login_info()
+    except Exception as error:  # noqa: BLE001 - 登录信息失败不应影响补采
+        logger.warning("历史补采：读取登录信息失败：%s", error)
+        return ""
+    return str((login or {}).get("user_id") or "")
+
+
 def history_to_record(
     message: dict[str, Any],
     settings: Any,
@@ -40,7 +49,8 @@ def history_to_record(
     include_self: bool = False,
 ) -> dict[str, Any] | None:
     """把 NapCat 历史消息转换成和实时上报一致的消息记录。"""
-    if str(message.get("post_type") or "message") != "message":
+    post_type = str(message.get("post_type") or "message")
+    if post_type not in {"message", "message_sent"}:
         return None
     if str(message.get("message_type") or "group") != "group":
         return None
@@ -53,7 +63,10 @@ def history_to_record(
 
     user_id = str(message.get("user_id") or "")
     self_id = str(message.get("self_id") or "")
-    if user_id and self_id and user_id == self_id and not include_self:
+    is_own = bool(user_id and self_id and user_id == self_id)
+    if post_type == "message_sent" and not is_own:
+        return None
+    if is_own and not include_self:
         return None
 
     content = flatten_message(message.get("message"))
@@ -118,12 +131,7 @@ def backfill(
     stamp = now or _now()
     cutoff = stamp - dt.timedelta(hours=max(1, int(settings.catchup_hours)))
 
-    try:
-        login = api.login_info()
-    except Exception as error:  # noqa: BLE001 - 登录信息失败不应影响补采
-        logger.warning("历史补采：读取登录信息失败：%s", error)
-        login = {}
-    self_id = str((login or {}).get("user_id") or "")
+    self_id = _history_login_id(api, logger)
 
     inserted_total = 0
     ok_groups = 0
@@ -157,7 +165,9 @@ def backfill(
 
         lookup = getattr(api, "member_role", None)
         if lookup and records:
-            known = store.known_message_ids([record["msg_id"] for record in records])
+            known = store.known_message_ids(
+                [record["msg_id"] for record in records], package_managed_only=manages_packages,
+            )
             roles = {}
             for record in records:
                 sender = record["sender_id"]
@@ -237,7 +247,10 @@ def backfill_range(
     details: list[dict[str, Any]] = []
     stopped = False
     limit = max(0, int(max_messages))
+    rule = store.get_package_rule()
+    self_id: str | None = None
     for index, group_id in enumerate(selected):
+        include_self = subscribed_qq_group(group_id, settings.group_whitelist) and includes_own_qq_messages(rule, group_id)
         detail: dict[str, Any] = {
             "group_id": group_id,
             "inserted": 0,
@@ -272,7 +285,13 @@ def backfill_range(
                     stamp = parse_iso(message.get("time"))
                     if stamp is None or (start and stamp < start) or (end and stamp > end):
                         continue
-                    record = history_to_record(message, settings, received_at=stamp, allowed_groups={group_id})
+                    if not message.get("self_id"):
+                        if self_id is None:
+                            self_id = _history_login_id(api, LOGGER)
+                        message = {**message, "self_id": self_id}
+                    record = history_to_record(
+                        message, settings, received_at=stamp, allowed_groups={group_id}, include_self=include_self,
+                    )
                     if record and _insert_history_record(store, record, settings):
                         total_inserted += 1
                         detail["inserted"] += 1

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -38,6 +39,10 @@ def env_value(env: Mapping[str, str], suffix: str, default: str = "") -> str:
     return default
 
 
+def normalize_llm_api_key(value: str) -> str:
+    return "".join(value.split())
+
+
 def build_settings(
     cls: type,
     env: Mapping[str, str] | None,
@@ -69,8 +74,11 @@ def build_settings(
         value = source.get(name)
         return default if value is None else str(value)
 
-    data_dir_text = env_value(source, "DATA_DIR").strip() or str(runtime_root / "data")
-    log_dir_text = env_value(source, "LOG_DIR").strip() or str(runtime_root / "logs")
+    mac_profile = Path.home() / "Library/Application Support/SuperDot" if sys.platform == "darwin" else None
+    default_data = mac_profile / "messages" if mac_profile else runtime_root / "data"
+    default_log = mac_profile / "logs" if mac_profile else runtime_root / "logs"
+    data_dir_text = env_value(source, "DATA_DIR").strip() or str(default_data)
+    log_dir_text = env_value(source, "LOG_DIR").strip() or str(default_log)
     data_dir = Path(data_dir_text).expanduser()
     log_dir = Path(log_dir_text).expanduser()
     topic_ids = tuple(
@@ -131,7 +139,7 @@ def build_settings(
         serverchan_keys=split_list(get("SERVERCHAN_KEYS")),
         pushplus_tokens=split_list(get("PUSHPLUS_TOKENS")),
         webhook_urls=split_list(env_value(source, "WEBHOOKS")),
-        dashscope_api_key=(env_value(source, "LLM_API_KEY").strip() or get("DASHSCOPE_API_KEY").strip()),
+        dashscope_api_key=normalize_llm_api_key(env_value(source, "LLM_API_KEY", get("DASHSCOPE_API_KEY"))),
         dashscope_model=env_value(source, "LLM_MODEL", "qwen-plus").strip() or "qwen-plus",
         dashscope_endpoint=env_value(source, "LLM_ENDPOINT", default_dashscope_endpoint).strip()
         or default_dashscope_endpoint,

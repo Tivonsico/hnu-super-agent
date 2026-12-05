@@ -7,9 +7,20 @@ import logging
 import shutil
 import sqlite3
 import urllib.parse
+from html import escape
+from pathlib import Path
 
 
 LOGGER = logging.getLogger(__name__)
+
+_ARTIFACT_PREVIEW_TYPES = {
+    ".pdf": "application/pdf",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+}
 
 
 class ExecutionRoutes:
@@ -54,6 +65,7 @@ class ExecutionRoutes:
         self._json(200, {"code": "OK", "url": url})
 
     def _route_get_artifact(self, path: str) -> None:
+        from noticehub.execution.office_preview import OFFICE_EXTENSIONS, OfficePreviewError, open_office_preview
         from noticehub.execution.web import open_artifact
 
         if not self._product_host_allowed():
@@ -63,26 +75,47 @@ class ExecutionRoutes:
             self._json(status, result)
             return
         filename, file, size = result
-        with file:
+        query = urllib.parse.urlsplit(self.path).query.split("&")
+        suffix = Path(filename).suffix.lower()
+        if suffix in OFFICE_EXTENSIONS and "preview=1" in query and "download=1" not in query:
             try:
-                self.send_response(200)
-                self.send_header("Content-Type", "application/octet-stream")
-                self.send_header("Content-Length", str(size))
-                self.send_header("Content-Disposition", "attachment; filename*=UTF-8''" + urllib.parse.quote(filename))
-                self.send_header("X-Content-Type-Options", "nosniff")
-                self.send_header("Cache-Control", "no-store")
-                self.end_headers()
-                shutil.copyfileobj(file, self.wfile, 64 * 1024)
-            except (ConnectionError, OSError):
-                self.close_connection = True
+                with file, open_office_preview(file, suffix, size) as (preview, preview_size):
+                    self._send_artifact(Path(filename).with_suffix(".pdf").name, preview, preview_size, "application/pdf")
+            except OfficePreviewError as error:
+                self._html(
+                    '<!doctype html><html lang="zh"><meta charset="utf-8"><title>成果预览</title>'
+                    '<p>' + escape(str(error)) + '</p><a href="?download=1">下载原件</a></html>',
+                    status=error.status,
+                )
+            return
+        preview_type = _ARTIFACT_PREVIEW_TYPES.get(suffix)
+        inline = preview_type is not None and "download=1" not in query
+        with file:
+            self._send_artifact(filename, file, size, preview_type if inline else None)
+
+    def _send_artifact(self, filename, file, size, preview_type) -> None:
+        disposition = "inline" if preview_type else "attachment"
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", preview_type or "application/octet-stream")
+            self.send_header("Content-Length", str(size))
+            self.send_header("Content-Disposition", disposition + "; filename*=UTF-8''" + urllib.parse.quote(filename))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            shutil.copyfileobj(file, self.wfile, 64 * 1024)
+        except (ConnectionError, OSError):
+            self.close_connection = True
 
     def _route_execution_proxy(self, path: str) -> None:
-        from noticehub.execution.web import forward
+        from noticehub.execution.web import ABILITY_PREFIX, MAX_MEMORY_BODY_BYTES, forward
 
         if not self._product_host_allowed():
             return
         limit = 2 * 1024 * 1024
         if self.command == "POST":
+            if path == "/api/memory" or path.startswith(ABILITY_PREFIX):
+                limit = MAX_MEMORY_BODY_BYTES
             origin = self.headers.get("Origin")
             host = self.headers.get("Host", "")
             if origin and origin not in {"http://" + host, "https://" + host}:
@@ -99,7 +132,8 @@ class ExecutionRoutes:
                 self._json(413, {"code": "INVALID_INPUT"})
                 return
         status, result = forward(
-            self.server.execution, self.command, path, self.path, lambda: self._product_body(max_bytes=limit),
+            self.server.execution, self.command, path, self.path,
+            lambda **kwargs: self._product_body(max_bytes=kwargs.get("max_bytes", limit)),
         )
         if status == 200 and self.command == "GET" and path.startswith("/api/tickets"):
             self._add_ticket_conversations(path, result)

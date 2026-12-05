@@ -162,6 +162,10 @@ class ConfigTest(unittest.TestCase):
             "new",
         )
 
+    def test_explicit_empty_llm_key_does_not_use_a_previous_provider_key(self) -> None:
+        config = Settings.from_env(env={"NOTICEHUB_LLM_API_KEY": "", "DASHSCOPE_API_KEY": "old"})
+        self.assertEqual(config.dashscope_api_key, "")
+
     def test_vision_active_requires_a_vision_capable_endpoint(self) -> None:
         # 只有端点自带视觉模型才算开了读图；默认模型挂在别的厂商上就是没开。
         self.assertTrue(Settings.from_env(env={"DASHSCOPE_API_KEY": "k"}).vision_active)
@@ -254,14 +258,19 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(settings.catchup_hours, 12)
         self.assertEqual(settings.catchup_count, 25)
 
-    def test_frozen_defaults_use_runtime_root(self) -> None:
+    def test_frozen_defaults_use_the_platform_profile(self) -> None:
         original = config.RUNTIME_ROOT
         try:
             config.RUNTIME_ROOT = Path("D:/frozen-app")
             settings = Settings.from_env(env={})
-            self.assertEqual(settings.data_dir, Path("D:/frozen-app/data"))
-            self.assertEqual(settings.log_dir, Path("D:/frozen-app/logs"))
-            self.assertEqual(settings.napcat_qr_path, Path("D:/frozen-app/data/qrcode.png"))
+            if sys.platform == "darwin":
+                root = Path.home() / "Library/Application Support/SuperDot"
+                self.assertEqual(settings.data_dir, root / "messages")
+                self.assertEqual(settings.log_dir, root / "logs")
+            else:
+                self.assertEqual(settings.data_dir, Path("D:/frozen-app/data"))
+                self.assertEqual(settings.log_dir, Path("D:/frozen-app/logs"))
+            self.assertEqual(settings.napcat_qr_path, settings.data_dir / "qrcode.png")
         finally:
             config.RUNTIME_ROOT = original
 
@@ -398,6 +407,15 @@ class ConfigTest(unittest.TestCase):
             self.assertTrue(result["ok"], result)
             self.assertEqual(env_path.read_text(encoding="utf-8"), "KEEP=yes\nQQ_DIGEST_GROUPS=a,b\n")
             self.assertEqual(list(Path(tmp).glob(".env.tmp-*")), [])
+
+    def test_model_save_replaces_duplicate_and_legacy_keys_in_bom_file(self) -> None:
+        original = ("\ufeffNOTICEHUB_LLM_API_KEY=first\n# keep\n"
+                    "QQ_DIGEST_LLM_API_KEY=legacy\nNOTICEHUB_LLM_API_KEY=last\n")
+        with _env_file(original) as (_, env_path):
+            result = config.update_env_file(env_path, {"NOTICEHUB_LLM_API_KEY": "current"})
+            self.assertTrue(result["ok"])
+            self.assertEqual(env_path.read_text(encoding="utf-8"), "\ufeffNOTICEHUB_LLM_API_KEY=current\n# keep\n")
+            self.assertEqual(config.parse_env_file(env_path)["NOTICEHUB_LLM_API_KEY"], "current")
 
     def test_update_env_file_keeps_original_when_replace_fails(self) -> None:
         """os.replace 失败（断电/被占用）时，原 .env 必须逐字节保持原样。"""

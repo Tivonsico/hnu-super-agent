@@ -657,7 +657,21 @@ class Store(WorkOrderRepository):
             qq_private = source == "onebot" and route_to_router and event == "PRIVATE_MESSAGE_CREATE"
             qq_input = qq_group or qq_private
             other_input = route_to_router and bool(group_id) and source in {"wechat", "dingtalk", "chaoxing"}
-            if inserted and (qq_input or other_input):
+            position = cursor.lastrowid if inserted else None
+            if (not inserted and subscribed_qq and qq_group and _catchup_transaction is not None):
+                # Manual history import archives the raw row without running package screening.
+                archived = connection.execute(
+                    "SELECT m.rowid, m.received_at FROM messages m"
+                    " WHERE m.msg_id=? AND m.source='onebot-catchup' AND m.event=?"
+                    " AND m.account_id=? AND m.group_id=? AND m.sender_id=? AND m.package_managed=0"
+                    " AND NOT EXISTS (SELECT 1 FROM message_package_coverage c WHERE c.msg_id=m.msg_id)",
+                    (key, event, account_id, group_id, sender_id),
+                ).fetchone()
+                if archived is not None:
+                    position = archived["rowid"]
+                    record["received_at"] = archived["received_at"]
+                    connection.execute("UPDATE messages SET sender_role=? WHERE msg_id=?", (sender_role, key))
+            if position is not None and (qq_input or other_input):
                 entry = connection.execute("SELECT value FROM meta WHERE key=?", (SCREENING_KEY,)).fetchone()
                 screening = parse_screening(json.loads(entry["value"])) if entry is not None else default_screening()
                 qq_rule = None
@@ -672,7 +686,7 @@ class Store(WorkOrderRepository):
                 )
                 if rule is not None:
                     connection.execute("UPDATE messages SET package_managed=1 WHERE msg_id=?", (key,))
-                if message_packages.accept(connection, record, cursor.lastrowid, rule):
+                if message_packages.accept(connection, record, position, rule):
                     route_to_router = False
                     connection.execute("UPDATE messages SET router_eligible=0,package_managed=1 WHERE msg_id=?", (key,))
             if inserted and inbox_mark is not None:
@@ -695,14 +709,15 @@ class Store(WorkOrderRepository):
                 _catchup_transaction[1].append(record)
         return inserted
 
-    def known_message_ids(self, ids: list[str]) -> set[str]:
+    def known_message_ids(self, ids: list[str], *, package_managed_only: bool = False) -> set[str]:
         known = set()
+        scope = " AND package_managed=1" if package_managed_only else ""
         with self._connect() as connection:
             for start in range(0, len(ids), 500):
                 chunk = ids[start:start + 500]
                 placeholders = ",".join("?" for _ in chunk)
                 known.update(row[0] for row in connection.execute(
-                    f"SELECT msg_id FROM messages WHERE msg_id IN ({placeholders})", chunk
+                    f"SELECT msg_id FROM messages WHERE msg_id IN ({placeholders}){scope}", chunk
                 ))
         return known
 
@@ -713,9 +728,42 @@ class Store(WorkOrderRepository):
         inserted: list[dict] = []
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
+            group_id = records[0]["group_id"]
+            account_id = records[0].get("account_id", "")
+            scope = ("onebot", account_id, group_id)
+            live = connection.execute(
+                "SELECT package_id, started_at FROM message_packages"
+                " WHERE source=? AND account_id=? AND group_id=? AND sealed_at IS NULL",
+                scope,
+            ).fetchone()
+            transaction = (connection, inserted)
+            if live is not None:
+                older, remaining = [], []
+                for record in records:
+                    target = older if (record.get("account_id") == account_id and record.get("received_at")
+                                       and iso(record["received_at"]) < live["started_at"]) else remaining
+                    target.append(record)
+                if older:
+                    # Keep the live window intact while earlier history is grouped in the same transaction.
+                    connection.execute("UPDATE message_packages SET sealed_at=? WHERE package_id=?",
+                                       (live["started_at"], live["package_id"]))
+                    for record in older:
+                        self.insert_message(**record, _catchup_transaction=transaction)
+                    connection.execute(
+                        "UPDATE message_packages SET closes_at=min(closes_at, ?)"
+                        " WHERE source=? AND account_id=? AND group_id=? AND sealed_at IS NULL",
+                        (live["started_at"], *scope),
+                    )
+                    message_packages.seal_due(
+                        connection, max(iso(now), live["started_at"]), group_id=group_id,
+                        source="onebot", account_id=account_id,
+                    )
+                    connection.execute("UPDATE message_packages SET sealed_at=NULL WHERE package_id=?",
+                                       (live["package_id"],))
+                    records = remaining
             for record in records:
-                self.insert_message(**record, _catchup_transaction=(connection, inserted))
-            message_packages.seal_due(connection, iso(now), group_id=records[0]["group_id"], source="onebot")
+                self.insert_message(**record, _catchup_transaction=transaction)
+            message_packages.seal_due(connection, iso(now), group_id=group_id, source="onebot")
         for record in inserted:
             self._append_audit(self.messages_audit, record)
         return {record["msg_id"] for record in inserted}
@@ -738,8 +786,9 @@ class Store(WorkOrderRepository):
         screening = parse_screening(raw)
         values = {SCREENING_KEY: screening}
         if "keyword_library" in raw:
-            from noticehub.rules.package import parse_keyword_library
+            from noticehub.rules.package import KEYWORD_LIBRARY_EXPANDED, parse_keyword_library
             values["keyword_library"] = parse_keyword_library(raw["keyword_library"])
+            values[KEYWORD_LIBRARY_EXPANDED] = True
         if qq_rule is not None:
             values[RULE_KEY] = parse_rule(qq_rule)
         with self._connect() as connection:
@@ -1243,13 +1292,13 @@ class Store(WorkOrderRepository):
                 (_json_text(payload), iso(now_local())),
             )
 
-    def chaoxing_sync_state(self) -> dict[str, list[str]]:
+    def chaoxing_sync_state(self) -> dict[str, Any]:
         with self._connect() as connection:
             row = connection.execute(
                 "SELECT value FROM dingtalk_sync WHERE key = 'chaoxing_state'"
             ).fetchone()
         state = _json_object(row["value"]) if row is not None else {}
-        result: dict[str, list[str]] = {}
+        result: dict[str, Any] = {"initialized": state.get("initialized") is True}
         for key in ("notice_ids", "work_ids"):
             value = state.get(key)
             result[key] = _clean_sequence(value) if isinstance(value, (list, tuple)) else []
@@ -1258,7 +1307,7 @@ class Store(WorkOrderRepository):
     def save_chaoxing_sync_state(self, state: Mapping[str, Any] | None) -> int:
         """保存超星同步状态，返回因上限 1000 条而被截掉的条数（0 表示没截）。"""
         source = state if isinstance(state, Mapping) else {}
-        payload: dict[str, list[str]] = {}
+        payload: dict[str, Any] = {"initialized": source.get("initialized") is True}
         truncated = 0
         for key in ("notice_ids", "work_ids"):
             value = source.get(key)
@@ -2152,6 +2201,18 @@ class Store(WorkOrderRepository):
         return key
 
     # -------------------------------------------------------- 元信息与维护
+
+    def ui_preferences(self) -> dict:
+        from noticehub.storage.sqlite import ui_preferences
+
+        with self._connect() as connection:
+            return ui_preferences.read(connection)
+
+    def save_ui_preferences(self, patch: dict, *, migrate: bool = False) -> dict:
+        from noticehub.storage.sqlite import ui_preferences
+
+        with self._connect() as connection:
+            return ui_preferences.update(connection, patch, migrate=migrate)
 
     def meta_get(self, key: str, default: str = "") -> str:
         with self._connect() as connection:

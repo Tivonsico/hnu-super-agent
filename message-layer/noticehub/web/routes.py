@@ -17,6 +17,7 @@ GET_ROUTES: dict[str, tuple[str, bool]] = {
     "/api/execution/status": ("_route_get_execution_status", False),
     "/api/tickets": ("_route_execution_proxy", False),
     "/api/memory": ("_route_execution_proxy", False),
+    "/api/memory/settings": ("_route_execution_proxy", False),
     "/api/memory/entries": ("_route_execution_proxy", False),
     "/api/memory/abilities": ("_route_execution_proxy", False),
     "/api/notifications": ("_route_execution_proxy", False),
@@ -33,6 +34,7 @@ GET_ROUTES: dict[str, tuple[str, bool]] = {
     '/api/groups/suggest': ('_route_get_api_groups_suggest', False),  # GET
     '/api/health': ('_route_get_health', True),  # GET
     '/api/history/fetch/status': ('_route_get_api_history_fetch_status', False),  # GET
+    '/api/history/groups': ('_route_get_api_history_groups', False),  # GET
     '/api/hosting/status': ('_route_get_api_hosting_status', False),  # GET
     '/api/qq/conversations': ('_route_get_api_qq_conversations', False),  # GET
     '/api/inbox': ('_route_get_api_inbox', False),  # GET
@@ -53,6 +55,7 @@ GET_ROUTES: dict[str, tuple[str, bool]] = {
     '/api/ping': ('_route_get_api_ping', True),  # GET
     '/api/qq/groups/status': ('_route_get_api_qq_groups_status', False),  # GET
     '/api/selfcheck': ('_route_get_api_selfcheck', False),  # GET
+    '/api/settings/ui': ('_route_ui_preferences', False),
     '/api/settings': ('_route_get_api_settings', False),  # GET
     '/api/setup/status': ('_route_get_api_setup_status', False),  # GET
     '/api/sync/info': ('_route_get_api_sync_info', False),  # GET
@@ -102,6 +105,7 @@ POST_ROUTES: dict[str, tuple[str, bool]] = {
     "/api/dsh/session": ("_route_open_worker", False),
     "/api/tickets/actions": ("_route_execution_proxy", False),
     "/api/memory": ("_route_execution_proxy", False),
+    "/api/memory/settings": ("_route_execution_proxy", False),
     '/api/chaoxing/auto_cookie': ('_route_post_api_chaoxing_auto_cookie', False),  # POST
     '/api/chaoxing/cookie/validate': ('_route_post_api_chaoxing_cookie_validate', False),  # POST
     '/api/dingtalk/scan': ('_route_post_api_dingtalk_scan', False),  # POST
@@ -128,6 +132,7 @@ POST_ROUTES: dict[str, tuple[str, bool]] = {
     '/api/pair/public': ('_route_post_api_tunnel_start', False),  # POST
     '/api/pair/start': ('_route_post_api_pair_start', True),  # POST
     '/api/session/exchange': ('_route_post_api_session_exchange', True),  # POST
+    '/api/settings/ui': ('_route_ui_preferences', False),
     '/api/settings': ('_route_post_api_settings', False),  # POST
     '/api/settings/test-push': ('_route_post_api_settings_test_push', False),  # POST
     '/api/subscriptions': ('_route_post_api_subscriptions', False),  # POST

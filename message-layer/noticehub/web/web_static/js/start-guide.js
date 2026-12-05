@@ -219,10 +219,12 @@ function initOnboarding() {
     } catch (error) {
       const unsupported = error.category === 'unsupported_platform';
       const needsAdmin = error.category === 'needs_admin';
-      const needsKey = ['missing_key', 'bad_manual_key'].includes(error.category);
+      const needsKey = ['missing_key', 'bad_manual_key', 'protected_process'].includes(error.category);
       note('guide-wechat-status', unsupported ? '暂不支持' : (needsAdmin ? '待授权' : (needsKey ? '待填密钥' : '待接入')));
       wechatConnection.hidden = unsupported;
-      if (needsKey || needsAdmin) {
+      // 授权没走通（点了取消、超时）不用引导去填密钥：再点一次检测就会重新弹授权框。
+      // 只有真的缺密钥，才展开「本机连接设置」并定位到密钥输入框。
+      if (needsKey) {
         wechatConnection.open = true;
         requestAnimationFrame(() => {
           if (node('guide-wechat-panel').hidden) return;

@@ -32,7 +32,9 @@ def configure_console() -> None:
 
 
 def load_settings(args: argparse.Namespace) -> Settings:
-    env_file = Path(args.env).expanduser() if getattr(args, "env", "") else DEFAULT_ENV
+    profile = Path.home() / "Library/Application Support/SuperDot/.env"
+    default_env = profile if sys.platform == "darwin" and profile.is_file() else DEFAULT_ENV
+    env_file = Path(args.env).expanduser() if getattr(args, "env", "") else default_env
     return Settings.from_env(env_file=env_file)
 
 
@@ -66,6 +68,7 @@ def command_run(args: argparse.Namespace) -> int:
 
             ensure_execution_runtime(
                 message_url=f"http://127.0.0.1:{settings.web_port}",
+                model_env_file=settings.env_file,
                 execution_token=settings.execution_token,
                 web_token=TaskWebServer.resolve_token(settings, service.store),
             )
