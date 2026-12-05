@@ -1149,15 +1149,22 @@ def _key_store_path() -> Optional[Path]:
     return _KEY_STORE_DIR / KEY_STORE_NAME if _KEY_STORE_DIR is not None else None
 
 
-def saved_key() -> Optional[bytes]:
-    """上次连接时保存的账号密钥；没设过目录、没存过或文件读不懂都返回 None。"""
+def _read_key_store() -> dict[str, Any]:
     path = _key_store_path()
     if path is None:
-        return None
+        return {}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        return parse_manual_key(data.get("key")) if isinstance(data, dict) else None
-    except (OSError, ValueError, AttributeError):
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def saved_key() -> Optional[bytes]:
+    """上次连接时保存的账号密钥；没设过目录、没存过或文件读不懂都返回 None。"""
+    try:
+        return parse_manual_key(_read_key_store().get("key"))
+    except (ValueError, AttributeError):
         return None
 
 
@@ -1168,22 +1175,17 @@ def clear_saved_key() -> None:
             path.unlink(missing_ok=True)
 
 
-def _save_found_key(key: bytes, storage: Path) -> None:
-    """取到的密钥写进 data 目录：先写临时文件再原子替换，权限只留本机当前用户。"""
+def _write_key_store(data: dict[str, Any]) -> None:
+    """整本写回密钥文件：先写临时文件再原子替换，权限只留本机当前用户。"""
     path = _key_store_path()
-    if path is None or len(key) != 32:
+    if path is None:
         return
-    payload = json.dumps({
-        "key": bytes(key).hex(),
-        "storage": str(storage),
-        "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-    })
     try:
         _KEY_STORE_DIR.mkdir(parents=True, exist_ok=True)
         descriptor, temporary = tempfile.mkstemp(prefix="wechat_key-", dir=str(_KEY_STORE_DIR))
         try:
             with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-                handle.write(payload)
+                handle.write(json.dumps(data))
             os.replace(temporary, path)
         except BaseException:
             with contextlib.suppress(OSError):
@@ -1192,6 +1194,61 @@ def _save_found_key(key: bytes, storage: Path) -> None:
     except OSError:
         # 存不下不算失败：这次照样能用，只是下次连接要重新授权一次。
         LOGGER.warning("微信密钥没能保存，下次连接还要重新授权", exc_info=True)
+
+
+def _save_found_key(key: bytes, storage: Path) -> None:
+    """取到的账号密钥写进 data 目录；已有的库级密钥条目保留。"""
+    if len(key) != 32:
+        return
+    data = _read_key_store()
+    data.update({
+        "key": bytes(key).hex(),
+        "storage": str(storage),
+        "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+    })
+    _write_key_store(data)
+
+
+def saved_target_key(storage: Path, target_db: Any) -> Optional[bytes]:
+    """指定库自己保存过的库级密钥（微信 4.2 起各库密钥互相独立）；没有返回 None。"""
+    relative = _key_cache_id(storage, target_db)[1]
+    if not relative:
+        return None
+    db_keys = _read_key_store().get("db_keys")
+    if not isinstance(db_keys, dict):
+        return None
+    try:
+        return parse_manual_key(db_keys.get(relative))
+    except (ValueError, AttributeError):
+        return None
+
+
+def _save_db_key(storage: Path, key: bytes, target_db: Any) -> None:
+    """库级密钥存进密钥文件的 ``db_keys``，不碰账号密钥那一格。"""
+    relative = _key_cache_id(storage, target_db)[1]
+    if not relative or len(key) != 32:
+        return
+    data = _read_key_store()
+    db_keys = data.get("db_keys")
+    if not isinstance(db_keys, dict):
+        db_keys = {}
+        data["db_keys"] = db_keys
+    db_keys[relative] = bytes(key).hex()
+    data.setdefault("storage", str(storage))
+    data["saved_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    _write_key_store(data)
+
+
+def _persist_found_key(storage: Path, found: bytes, target_db: Any) -> None:
+    """扫到的密钥落盘：能解开消息库的当账号密钥存；只能解开目标库的存到 ``db_keys``。
+
+    微信 4.2 起各库密钥互相独立：联系人库的密钥要是顶掉消息库的账号密钥，
+    下次启动消息就读不了，两把密钥轮流覆盖、每次都得重扫。
+    """
+    if _match_configured_key(storage, found, None) is not None:
+        _save_found_key(found, storage)
+    else:
+        _save_db_key(storage, found, target_db)
 
 
 # --------------------------------------------------------------------------
@@ -1414,6 +1471,15 @@ def _resolve_keys(
             log.info("使用上次连接时保存的微信密钥")
             return stored, usable
         log.warning("上次保存的微信密钥已解不开当前数据库（可能重新登录过），重新获取")
+    if target_db is not None:
+        # 微信 4.2 起各库密钥独立：账号密钥解不开联系人库是常态，先试这个库自己存过的那把。
+        stored_target = saved_target_key(storage, target_db)
+        if stored_target is not None and stored_target != stored:
+            usable = _match_configured_key(storage, stored_target, target_db)
+            if usable is not None:
+                _record_key_failure("", "")
+                log.info("使用上次连接时保存的库级微信密钥")
+                return stored_target, usable
     target = _require_readable_target(storage, target_db, manual=False)
     cache_id = _key_cache_id(storage, target_db)
     with _KEY_CACHE_LOCK:
@@ -1433,7 +1499,7 @@ def _resolve_keys(
         raise WechatScanError(message, category)
     usable = _match_configured_key(storage, found, target_db)
     _cache_key(storage, found, target_db)
-    _save_found_key(found, storage)
+    _persist_found_key(storage, found, target_db)
     return found, usable
 
 
@@ -1660,10 +1726,63 @@ def read_messages_from_db(
     return records
 
 
-def group_names(storage_dir: Any = None, key: Any = None, *, include_direct: bool = False) -> dict[str, str]:
+def _resolve_names_key(storage: Path, key: Any, log: Any, contact: Path, *, allow_scan: bool) -> Optional[bytes]:
+    """联系人库的可用密钥；拿不到返回 None（原因记在 last_key_failure / 日志里）。
+
+    微信 4.2 起各库密钥互相独立，账号密钥解不开联系人库是常态、不是密钥填错，
+    所以这里逐级兜底而不是报错：传入密钥 → 手填密钥 → 保存的账号密钥 →
+    保存的库级密钥 → 进程内缓存 → 扫微信进程内存。
+    ``allow_scan=False``（后台读取器）只试现成密钥，绝不在读消息的空档里扫内存。
+    """
+    candidates: list[bytes] = []
+    if key:
+        candidates.append(bytes(key))
+    try:
+        manual = manual_key()
+    except ValueError:
+        manual = None  # 手填格式错已在取消息密钥时报过，这里不再打断读名称
+    if manual is not None:
+        candidates.append(manual)
+    stored = saved_key()
+    if stored is not None:
+        candidates.append(stored)
+    saved_target = saved_target_key(storage, contact)
+    if saved_target is not None:
+        candidates.append(saved_target)
+    with _KEY_CACHE_LOCK:
+        cached = _KEY_CACHE.get(_key_cache_id(storage, contact))
+    if cached is not None:
+        candidates.append(cached)
+    seen: set[bytes] = set()
+    for candidate in candidates:
+        if candidate in seen:
+            continue
+        seen.add(candidate)
+        usable = _match_configured_key(storage, candidate, contact)
+        if usable is not None:
+            _cache_key(storage, candidate, contact)
+            return usable
+    if not allow_scan:
+        return None
+    try:
+        found = _find_key(storage, log, contact)
+    except WechatScanError as exc:
+        log.warning("没能拿到联系人库密钥：%s", exc)
+        return None
+    if found is None:
+        return None
+    usable = _match_configured_key(storage, found, contact)
+    _cache_key(storage, found, contact)
+    _persist_found_key(storage, found, contact)
+    return usable
+
+
+def group_names(storage_dir: Any = None, key: Any = None, *, include_direct: bool = False, allow_scan: bool = True) -> dict[str, str]:
     """解密 contact/contact.db，返回 ``{群id: 真实群名}``（取 contact.nick_name）。
 
     失败（无库 / 无密钥 / 库损坏）一律返回 ``{}`` 并打日志，绝不抛到外面。
+    微信 4.2 起联系人库有独立密钥：传入的账号密钥解不开时会按保存的库级密钥、
+    进程内存逐级兜底；``allow_scan=False`` 时不扫内存（后台读取器走这条）。
     """
     log = _logger(None)
     storage = locate_storage(storage_dir)
@@ -1675,7 +1794,7 @@ def group_names(storage_dir: Any = None, key: Any = None, *, include_direct: boo
         log.warning("未找到 contact/contact.db（%s）", contact)
         return {}
     try:
-        resolved = resolve_key(storage, key, log, target_db=contact)
+        resolved = _resolve_names_key(storage, key, log, contact, allow_scan=allow_scan)
         if not resolved:
             log.warning("未取得密钥，无法读取 %s", contact.name)
             return {}
@@ -1741,7 +1860,8 @@ def fetch_messages(
 
 def _safe_group_names(storage: Path, key: bytes, logger: Any) -> dict[str, str]:
     try:
-        return group_names(storage, key=key, include_direct=True)
+        # 后台读取器绝不扫内存：检测时拿到的库级密钥已在缓存/密钥文件里，直接试现成的。
+        return group_names(storage, key=key, include_direct=True, allow_scan=False)
     except Exception as exc:  # group_names 自身已兜底，这里再保一层
         _logger(logger).warning("读取微信会话名失败：%s", exc)
         return {}
