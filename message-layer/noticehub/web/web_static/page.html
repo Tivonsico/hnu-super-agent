@@ -290,7 +290,7 @@ html[data-theme=dark] .masthead-row:hover,html[data-theme=dark] .masthead-row:fo
 
 /* ── 4. 版心 ─────────────────────────────────────────────────────── */
 /* 原型是一条 .measure：width:100%;max-width:1440;margin:0 auto;padding:0 clamp(16px,3.2vw,56px)。
-   这里把同一条规矩摊到每个顶层块上，省掉一层包裹 div（.journey 自带内边距，单独算）。 */
+   这里把同一条规矩摊到每个顶层块上，省掉一层包裹 div。 */
 /* 版心容器：这三块是「里面装卡片」的容器，吃 gutter 内边距。
    .summary 不在这里——它自己就是卡片，吃 gutter 会把卡框顶到屏幕边缘。 */
 .top-banner-row,.workspace,.bento{width:100%;max-width:var(--measure);margin-inline:auto;padding-inline:var(--gutter)}
@@ -1281,38 +1281,6 @@ input[type=date],input[type=datetime-local],input[type=month],input[type=time]{p
 .setup-checkup-headline{color:var(--dim)}
 .setup-checkup-hint{color:var(--faint);font-size:var(--fs-2);white-space:pre-wrap;user-select:text}
 .setup-checkup-error{color:var(--bad);font-size:var(--fs-2)}
-.coldstart-guide{
-  display:flex;align-items:center;gap:var(--space-3);padding:var(--space-3) var(--space-4);
-  border:1px solid var(--line);border-radius:var(--r-2);background:var(--paper-raise);
-}
-.coldstart-guide[hidden]{display:none}
-.coldstart-guide-open{color:var(--teal);font-size:var(--fs-3);font-weight:600}
-.coldstart-guide-close{margin-left:auto;width:26px;height:26px;min-height:0;padding:0;border:1px solid var(--line);border-radius:var(--r-2);color:var(--dim);background:transparent}
-/* 「开始使用」改成首启弹窗：遮罩 + 居中卡片，只在第一次打开（没点过"别再提醒"）时出现。
-   之前它是一张常驻页面的天卡片，把下面所有内容顶到一屏之下。 */
-.journey-overlay{
-  position:fixed;inset:0;z-index:var(--z-overlay);
-  display:flex;align-items:center;justify-content:center;padding:var(--space-5);
-  background:rgba(22,32,50,.42);
-}
-.journey-overlay[hidden]{display:none}
-.journey-card{
-  display:grid;grid-template-columns:minmax(0,1fr) minmax(0,300px);gap:var(--space-4);
-  width:min(760px,100%);max-height:86vh;overflow:auto;padding:var(--space-5);
-  border:1px solid var(--line);border-radius:var(--r-3);background:var(--paper-raise);
-  box-shadow:0 20px 48px rgba(22,32,50,.24);
-}
-/* 窄屏把两栏（步骤 / 下一步）收成一栏：规则写在 19 节那条 760 媒体查询里。 */
-.journey-card h2{margin:0 0 var(--space-2);font-family:var(--font-serif);font-size:var(--fs-6)}
-.journey-steps{display:grid;gap:var(--space-2);margin:0;padding:0;list-style:none}
-.journey-step{display:flex;gap:var(--space-2);padding:var(--space-2) var(--space-3);border:1px solid var(--line);border-radius:var(--r-2);background:var(--paper);font-size:var(--fs-3)}
-.journey-step b{flex:none;display:grid;place-items:center;width:20px;height:20px;border-radius:var(--r-circle);background:var(--sand);color:var(--ink);font-size:var(--fs-2)}
-.journey-step small{display:block;margin-top:var(--space-1);color:var(--faint);font-size:var(--fs-2)}
-.journey-step[data-state=done],.journey-step[data-state=current]{border-color:var(--teal);background:var(--teal-soft)}
-.journey-step[data-state=done] b,.journey-step[data-state=current] b{background:var(--teal);color:var(--on-accent)}
-.journey-side{display:flex;flex-direction:column;justify-content:center;min-width:0}
-.journey-next{margin:0;color:var(--dim);font-size:var(--fs-3)}
-.journey-actions{display:flex;flex-wrap:wrap;gap:var(--space-2);margin-top:var(--space-3)}
 .action-feedback{
   display:flex;align-items:center;gap:var(--space-2);width:calc(100% - 2 * var(--gutter));max-width:var(--measure);
   margin:var(--space-3) auto 0;padding:var(--space-2) var(--space-4);
@@ -1571,7 +1539,7 @@ html[data-motion=paused] *,html[data-motion=paused] *::before,html[data-motion=p
 /* ── 18. 暗色微调 ────────────────────────────────────────────────── */
 html[data-theme=dark] .surface,
 html[data-theme=dark] .rail-panel,html[data-theme=dark] .pinned-panel,html[data-theme=dark] .summary,
-html[data-theme=dark] .hosting-settings,html[data-theme=dark] .journey-card{
+html[data-theme=dark] .hosting-settings{
   background:var(--paper-raise);border-color:var(--line);
 }
 html[data-theme=dark] .calendar-day[data-has-events=true]{background:var(--paper-alt)}
@@ -1605,8 +1573,6 @@ html[data-theme=dark] .btn.plain:not(:disabled):hover,
 html[data-theme=dark] .btn.ghost:not(:disabled):hover
 {background:var(--paper-sink);color:var(--ink)}
 /* 托盘离线态/选中态用实色，别叠 wash */
-html[data-theme=dark] .journey-step[data-state=done],
-html[data-theme=dark] .journey-step[data-state=current]{background:var(--paper-sink)}
 
 #tab-settings .preference-list,#tab-settings .settings-group{background:var(--layer-subtle)}
 #tab-settings .preference-list>.preference{padding-inline:0}
@@ -1684,7 +1650,6 @@ html[data-theme=dark] :is(#tab-settings,#tab-inbox,#tab-tasks){color:var(--ink);
   .masthead h1{font-size:var(--fs-8)}
   .bento{grid-template-columns:minmax(0,1fr)}
   .health-list{grid-template-columns:minmax(0,1fr)}
-  .journey-card{grid-template-columns:minmax(0,1fr)}
   .calendar-day{min-height:38px}
   /* 窄屏面板：内联 top/right 由 positionAnnouncePanel() 写（跟铃铛走），
      这里只放宽 max-height 与左右贴边。 */
@@ -2012,25 +1977,7 @@ html[data-theme=cream] #pref-accent{display:none}
     <span class="island-sep" aria-hidden="true"></span>
     <div class="masthead-tools"><button id="announce-bell" class="announce-bell" type="button" aria-label="通知" aria-haspopup="dialog" aria-controls="announce-panel" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M10 21h4"/></svg></button></div>
   </div>
-  <div id="top-banner-row" class="top-banner-row">
-    <div id="coldstart-guide" class="coldstart-guide" role="region" aria-label="首次使用引导" hidden><button id="coldstart-guide-open" class="coldstart-guide-open" type="button">首次使用？先完成 QQ 接入 →</button><button id="coldstart-guide-close" class="coldstart-guide-close" type="button" aria-label="关闭首次使用引导">×</button></div>
-  </div>
 </header>
-<div id="journey" class="journey-overlay" role="dialog" aria-modal="true" aria-labelledby="journey-title" hidden>
-  <section class="journey-card">
-    <div>
-      <h2 id="journey-title">接入进度</h2>
-      <ol id="journey-steps" class="journey-steps"></ol>
-    </div>
-    <div class="journey-side">
-      <p id="journey-next" class="journey-next" role="status" aria-live="polite"></p>
-      <div class="journey-actions">
-        <button id="journey-action" class="btn primary" type="button">继续</button>
-        <button id="journey-dismiss" class="btn" type="button">别再提醒</button>
-      </div>
-    </div>
-  </section>
-</div>
 <div id="notice-modal" class="notice-modal" role="dialog" aria-modal="true" aria-labelledby="notice-modal-title" hidden>
   <div class="notice-modal-card">
     <div class="notice-modal-head"><h2 id="notice-modal-title" class="notice-modal-title"></h2><button id="notice-modal-close" class="notice-modal-close" type="button" aria-label="关闭">×</button></div>
@@ -2961,7 +2908,7 @@ function setupApi(path, options) {
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', wireTabs, {once: true});
 else wireTabs();
 // 引导脚本 guide.js 没加载到时 runAutoSetup 不存在，这个按钮本来也做不了事，别连带炸掉整页。
-if (typeof runAutoSetup === 'function') document.getElementById('auto-setup').onclick=runAutoSetup; document.getElementById('go').onclick=run; document.getElementById('refresh-qr').onclick=refreshQr; document.getElementById('restart-napcat').onclick=runRestart; document.getElementById('napcat-connect').onclick=runConnectNapcat; var coldOpen=document.getElementById('coldstart-guide-open'); if(coldOpen)coldOpen.addEventListener('click',pointToConnect); var coldClose=document.getElementById('coldstart-guide-close'); if(coldClose)coldClose.addEventListener('click',function(){try{localStorage.setItem(COLD_KEY,'1');}catch(error){}updateColdStartGuide();}); document.querySelectorAll('input[name="login-method"]').forEach(function(radio){radio.onchange=function(){document.getElementById('uin').disabled=radio.value!=='uin';};});
+if (typeof runAutoSetup === 'function') document.getElementById('auto-setup').onclick=runAutoSetup; document.getElementById('go').onclick=run; document.getElementById('refresh-qr').onclick=refreshQr; document.getElementById('restart-napcat').onclick=runRestart; document.getElementById('napcat-connect').onclick=runConnectNapcat; document.querySelectorAll('input[name="login-method"]').forEach(function(radio){radio.onchange=function(){document.getElementById('uin').disabled=radio.value!=='uin';};});
 document.getElementById('group-search').addEventListener('input',function(event){if(!event.isComposing)renderGroupFilter();});document.getElementById('group-search').addEventListener('compositionend',renderGroupFilter);document.getElementById('retry-groups').onclick=loadGroups;document.getElementById('clear-groups').onclick=function(){document.querySelectorAll('#groups input[type="checkbox"]').forEach(function(input){input.checked=false;});scheduleBulkSync();};
 document.getElementById('save').onclick=function(){var save=document.getElementById('save');var ids=Array.from(document.querySelectorAll('#groups input:checked'),function(input){return input.value;});var selection={groups:ids.filter(function(id){return !id.startsWith('private:');})};if(document.getElementById('groups').dataset.privateReady==='true')selection.private_ids=ids.filter(function(id){return id.startsWith('private:');}).map(function(id){return id.slice(8);});if(!ids.length&&!window.confirm('未选择任何会话，将清空当前列表的订阅。确认继续？'))return;save.disabled=true;document.getElementById('result').textContent='正在保存…';setupApi('/api/subscriptions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(selection)}).then(function(result){if(!result.applied)throw Error(result.error||'服务端未保存订阅');document.getElementById('result').textContent='订阅已保存并生效';}).catch(function(e){document.getElementById('result').textContent='保存失败：'+e.message;}).then(function(){save.disabled=false;});}; refreshQr(); checkSetup();
 // 未连接时每 5 秒复查登录态；二维码只在 NapCat 换了新图（qr_stamp 变了）时才重取。
@@ -3066,7 +3013,11 @@ function api(path, options) {
         throw new Error(friendlyError('HTTP ' + response.status));
       });
     }
-    return response.json();
+    // 200 也可能是半截响应（服务正在重启、代理截断）：解析失败时把浏览器那句英文堆栈
+    // 换成用户能懂的话，不然横幅里会出现 "Unexpected end of JSON input" 这种原文。
+    return response.json().catch(function () {
+      throw new Error('服务返回的内容不完整，可能正在重启，请稍后重试。');
+    });
   }).then(function (body) {
     if (body && typeof body.error === 'string' && body.error) body.error = friendlyError(body.error);
     return body;

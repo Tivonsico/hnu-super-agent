@@ -1,12 +1,8 @@
 /* 引导与首次设置 —— 从 page.html 原样搬出，逻辑未改。
-   包含：冷启动引导/二维码/NapCat 安装与群订阅、首次风险提示（onboarding）、
-   托管状态胶囊 + 新手引导 journey。
+   包含：二维码/NapCat 安装与群订阅、首次风险提示（onboarding）、托管状态胶囊。
    仍留在 page.html 的部分：上面的 onclick 绑定段、initBrandMark（logo 动画）、
    页尾首次设置向导 IIFE（加载即执行，前移会改变时序）。 */
 
-// —— 冷启动引导：把新用户直接送到二维码入口（纯前端，不新增接口） ——
-var COLD_KEY = 'nh_coldstart_guide_closed';
-var coldState = {tasks: null, qqOnline: false};
 var napcatRunning = false;
 var frameworkOnline = false;
 var frameworkCheckPending = false;
@@ -72,7 +68,6 @@ function checkFrameworkConnection(force) {
       ? 'QQ 已连接' + (status.nickname ? '：' + status.nickname : '')
       : (status.error || '请在桌面 QQ 登录或切换账号。');
     statusLine.title = '';
-    setColdStartQq(online);
     groups.hidden = false;
     if (!online) document.getElementById('groups-connect-link').hidden = false;
     if (shouldLoad) loadGroups();
@@ -139,21 +134,6 @@ function applyQQConnectState(state, accountLabel, statusOwnsMessage) {
   // 下一步说明只在一处：检查期和失败态由 #status 说（它带具体原因/技术细节），稳定后由 #qq-next-step 说。
   var nextStep = document.getElementById('qq-next-step');
   if (nextStep) { nextStep.textContent = plan.nextStep; nextStep.hidden = !plan.nextStep || !!statusOwnsMessage; }
-}
-function updateColdStartGuide() {
-  var bar = document.getElementById('coldstart-guide');
-  if (!bar) return;
-  var closed = false;
-  try { closed = localStorage.getItem(COLD_KEY) === '1'; } catch (error) {}
-  bar.hidden = !(coldState.tasks === 0 && !coldState.qqOnline && !closed);
-}
-function setColdStartTasks(count) {
-  coldState.tasks = count;
-  updateColdStartGuide();
-}
-function setColdStartQq(online) {
-  coldState.qqOnline = !!online;
-  updateColdStartGuide();
 }
 function pointToConnect() {
   var panel = document.getElementById('connect');
@@ -304,7 +284,7 @@ function showFingerprintConfirm(sha, url) {
   };
   steps.parentNode.insertBefore(button, steps.nextSibling);
 }
-function checkShellSetup() { if (window.nhInstallInProgress) return; fetch('/api/napcat/status', {headers:{'X-Token':setupToken}}).then(function(r){return r.json().then(function(x){if(x&&typeof x.napcat_installed!=='undefined'){var dir=document.getElementById('napcat-dir');if(dir&&!dir.value)dir.value=x.napcat_root||'';}if(x&&typeof x.error==='string'&&x.error)x.error=friendlyError(x.error);if(!r.ok)throw Error(x.error||'请求失败');if(!x.ok){var notReady=Error(x.error||'连接不可用');notReady.napcatRunning=!!x.napcat_running;notReady.stage=x.stage||'';notReady.waitingSeconds=Number(x.waiting_seconds||0);notReady.qrStale=!!x.qr_stale;notReady.qrStamp=String(x.qr_stamp||'');notReady.reason=String(x.reason||'');notReady.expectedSha256=String(x.expected_sha256||'');notReady.downloadUrl=String(x.download_url||'');throw notReady;}return x;});}).then(function(x){ var s = document.getElementById('status'); window.nhNapcatInstalled = !!x.napcat_installed; var ok = !!(x.online || x.nickname); var qrDetails=document.getElementById('qq-qr-details');if(qrDetails)qrDetails.open=!ok; s.textContent = ok ? 'QQ 已连接：' + (x.nickname || '在线') : 'QQ 未登录'; document.getElementById('qrbox').hidden = ok; if (ok) applyQrStaleNote(false); setColdStartQq(ok); applyNapcatQrState(!!x.napcat_running || !!x.online); var engineState = !x.napcat_installed ? 'engine_missing' : (ok ? 'running_online' : (!x.napcat_running ? 'installed_not_running' : 'running_need_login')); applyQQConnectState(engineState, x.nickname || x.uin || ''); document.getElementById('groupbox').hidden = false; document.getElementById('groups-message').textContent = ok ? '正在读取群列表…' : '先登录 QQ 才能读取群列表。'; document.getElementById('groups-connect-link').hidden=ok; if (!ok) { qrWasVisible = true; sessionStorage.removeItem('qq_login_reloaded'); applyQrStaleNote(x.qr_stale); refreshQrIfStale(x.qr_stamp); return; } if (qrWasVisible && !sessionStorage.getItem('qq_login_reloaded')) { sessionStorage.setItem('qq_login_reloaded','1'); window.location.reload(); return; } loadGroups(); }).catch(function(e){var qrDetails=document.getElementById('qq-qr-details');if(qrDetails)qrDetails.open=true; var raw = String(e && e.message || e); var waiting = !!(e && e.napcatRunning); var eStage = String(e && e.stage || ''); var eWaited = Math.max(0, Math.round(Number(e && e.waitingSeconds || 0))); applyNapcatQrState(waiting); if (eStage === 'waiting_qr') refreshQrIfStale(e.qrStamp); if (eStage === 'running_no_api') { var qrNote = document.getElementById('qr-note'); if (qrNote) { qrNote.hidden = false; qrNote.textContent = '接口连上之后，这里会显示登录二维码。'; } } applyQQConnectState(eStage === 'running_no_api' ? 'running_no_api' : (waiting ? 'running_need_login' : ((eStage === 'not_installed' || window.nhNapcatInstalled === false) ? 'engine_missing' : 'installed_not_running')), '', true); applyQrStaleNote(!!(e&&e.qrStale)); var refused = /10061|积极拒绝|连接被拒绝|QQ 未登录|Failed to fetch|NetworkError|Load failed/.test(raw); var s = document.getElementById('status'); if (eStage === 'not_installed') window.nhNapcatInstalled = false; var stageGuide = eStage === 'fingerprint_required' ? (showFingerprintConfirm(e.expectedSha256, e.downloadUrl), '首次安装要先确认一次安装包指纹，确认没问题就点下面的「确认安装」。') : eStage === 'not_installed' ? '还没装 NapCat：点上面的「下载安装并启动」；或把手头的 NapCat 放进程序数据目录下的 napcat\\ 后点「重新检测」。' : eStage === 'qq_missing' ? (showQqMissingGuide(), '没找到官方 QQ：NapCat 挂在 QQ 上，要先装 QQ NT（装完不用启动）。') : eStage === 'download_failed' ? ('NapCat 下载没成功：' + (String(e && e.reason || '') || raw) + '。可以把 NapCat 整个放进程序数据目录下的 napcat\\ 后点「重新检测」。') : eStage === 'running_no_api' ? (raw || 'NapCat 在跑，但SuperDot连不上它的接口。点上面的「帮我连上它」，程序会读 NapCat 自己的配置、按它实际开的端口接上。') : ''; if (stageGuide) { s.textContent = stageGuide; s.title = raw; } else if (Date.now() < setupStatusHoldUntil) { /* 失败后 30 秒内不让轮询冲掉可行动的那句话；技术细节留 title */ s.title = raw; } else { s.textContent = eStage === 'error' ? 'NapCat 的接口端口（127.0.0.1:3001）在监听，但接口调用失败：这是配置问题，不是没登录，继续扫码解决不了。请核对连接密码是否和 NapCat 里填的一致，以及 3001 端口是否被别的程序占用（换端口或关掉占用它的程序），改完点「重启引擎」。' : waiting ? (eStage === 'waiting_qr' ? ('等待 QQ 登录' + (eWaited > 0 ? '（已等 ' + eWaited + ' 秒）' : '') +  '：接口要等登录成功才会开，现在连不上是正常的。用手机 QQ 扫下面的二维码，扫完在手机上点「确认登录」。' +  '二维码一会就过期，图换了就扫最新的那张；等了 90 秒还没动静，点「重启引擎」再扫。') : (eStage === 'stopped' ? 'NapCat 引擎装了但没在运行：点上面的「启动引擎并显示二维码」。' : 'NapCat 正在等你用手机扫码登录。接口（127.0.0.1:3001）要等登录成功才会开，所以现在连不上是正常的——扫下面的二维码就行。二维码一直不变就点「刷新二维码」，它会重启引擎换一张新码。')) : (refused ? '连不上 NapCat 的接口（127.0.0.1:3001）：它可能还没启动、正在启动，或端口与设置不一致。上面「NapCat 引擎」只表示程序文件已就位，不代表接口已经可用。请点「启动引擎并显示二维码」；若刚启动过，等十几秒再刷新。' : '连接检查失败：' + raw); s.title = raw; }; document.getElementById('qrbox').hidden = false; document.getElementById('groupbox').hidden = false; document.getElementById('groups-message').textContent = eStage === 'running_no_api' ? '还没连上 NapCat 的接口，所以读不到群列表；点上面的「帮我连上它」，接上后会自动读取。' : eStage === 'error' ? 'NapCat 接口配置有问题（端口在监听但调不通），先修好才能读取群列表。' : waiting ? '先扫码登录 QQ，登录成功后会自动读取群列表。' : (refused ? '先启动 NapCat 并登录 QQ，才能读取群列表。' : '群列表暂不可用：' + raw); document.getElementById('groups-connect-link').hidden=false; if(waiting && eStage !== 'running_no_api'){fetch('/api/napcat/doctor',{headers:{'X-Token':setupToken}}).then(function(r){return r.json();}).then(function(d){if(d&&!d.ok&&d.hint)s.textContent=(d.broken?'当前卡在「'+d.broken+'」：':'')+d.hint;}).catch(function(){});} }); }
+function checkShellSetup() { if (window.nhInstallInProgress) return; fetch('/api/napcat/status', {headers:{'X-Token':setupToken}}).then(function(r){return r.json().then(function(x){if(x&&typeof x.napcat_installed!=='undefined'){var dir=document.getElementById('napcat-dir');if(dir&&!dir.value)dir.value=x.napcat_root||'';}if(x&&typeof x.error==='string'&&x.error)x.error=friendlyError(x.error);if(!r.ok)throw Error(x.error||'请求失败');if(!x.ok){var notReady=Error(x.error||'连接不可用');notReady.napcatRunning=!!x.napcat_running;notReady.stage=x.stage||'';notReady.waitingSeconds=Number(x.waiting_seconds||0);notReady.qrStale=!!x.qr_stale;notReady.qrStamp=String(x.qr_stamp||'');notReady.reason=String(x.reason||'');notReady.expectedSha256=String(x.expected_sha256||'');notReady.downloadUrl=String(x.download_url||'');throw notReady;}return x;});}).then(function(x){ var s = document.getElementById('status'); window.nhNapcatInstalled = !!x.napcat_installed; var ok = !!(x.online || x.nickname); var qrDetails=document.getElementById('qq-qr-details');if(qrDetails)qrDetails.open=!ok; s.textContent = ok ? 'QQ 已连接：' + (x.nickname || '在线') : 'QQ 未登录'; document.getElementById('qrbox').hidden = ok; if (ok) applyQrStaleNote(false); applyNapcatQrState(!!x.napcat_running || !!x.online); var engineState = !x.napcat_installed ? 'engine_missing' : (ok ? 'running_online' : (!x.napcat_running ? 'installed_not_running' : 'running_need_login')); applyQQConnectState(engineState, x.nickname || x.uin || ''); document.getElementById('groupbox').hidden = false; document.getElementById('groups-message').textContent = ok ? '正在读取群列表…' : '先登录 QQ 才能读取群列表。'; document.getElementById('groups-connect-link').hidden=ok; if (!ok) { qrWasVisible = true; sessionStorage.removeItem('qq_login_reloaded'); applyQrStaleNote(x.qr_stale); refreshQrIfStale(x.qr_stamp); return; } if (qrWasVisible && !sessionStorage.getItem('qq_login_reloaded')) { sessionStorage.setItem('qq_login_reloaded','1'); window.location.reload(); return; } loadGroups(); }).catch(function(e){var qrDetails=document.getElementById('qq-qr-details');if(qrDetails)qrDetails.open=true; var raw = String(e && e.message || e); var waiting = !!(e && e.napcatRunning); var eStage = String(e && e.stage || ''); var eWaited = Math.max(0, Math.round(Number(e && e.waitingSeconds || 0))); applyNapcatQrState(waiting); if (eStage === 'waiting_qr') refreshQrIfStale(e.qrStamp); if (eStage === 'running_no_api') { var qrNote = document.getElementById('qr-note'); if (qrNote) { qrNote.hidden = false; qrNote.textContent = '接口连上之后，这里会显示登录二维码。'; } } applyQQConnectState(eStage === 'running_no_api' ? 'running_no_api' : (waiting ? 'running_need_login' : ((eStage === 'not_installed' || window.nhNapcatInstalled === false) ? 'engine_missing' : 'installed_not_running')), '', true); applyQrStaleNote(!!(e&&e.qrStale)); var refused = /10061|积极拒绝|连接被拒绝|QQ 未登录|Failed to fetch|NetworkError|Load failed/.test(raw); var s = document.getElementById('status'); if (eStage === 'not_installed') window.nhNapcatInstalled = false; var stageGuide = eStage === 'fingerprint_required' ? (showFingerprintConfirm(e.expectedSha256, e.downloadUrl), '首次安装要先确认一次安装包指纹，确认没问题就点下面的「确认安装」。') : eStage === 'not_installed' ? '还没装 NapCat：点上面的「下载安装并启动」；或把手头的 NapCat 放进程序数据目录下的 napcat\\ 后点「重新检测」。' : eStage === 'qq_missing' ? (showQqMissingGuide(), '没找到官方 QQ：NapCat 挂在 QQ 上，要先装 QQ NT（装完不用启动）。') : eStage === 'download_failed' ? ('NapCat 下载没成功：' + (String(e && e.reason || '') || raw) + '。可以把 NapCat 整个放进程序数据目录下的 napcat\\ 后点「重新检测」。') : eStage === 'running_no_api' ? (raw || 'NapCat 在跑，但SuperDot连不上它的接口。点上面的「帮我连上它」，程序会读 NapCat 自己的配置、按它实际开的端口接上。') : ''; if (stageGuide) { s.textContent = stageGuide; s.title = raw; } else if (Date.now() < setupStatusHoldUntil) { /* 失败后 30 秒内不让轮询冲掉可行动的那句话；技术细节留 title */ s.title = raw; } else { s.textContent = eStage === 'error' ? 'NapCat 的接口端口（127.0.0.1:3001）在监听，但接口调用失败：这是配置问题，不是没登录，继续扫码解决不了。请核对连接密码是否和 NapCat 里填的一致，以及 3001 端口是否被别的程序占用（换端口或关掉占用它的程序），改完点「重启引擎」。' : waiting ? (eStage === 'waiting_qr' ? ('等待 QQ 登录' + (eWaited > 0 ? '（已等 ' + eWaited + ' 秒）' : '') +  '：接口要等登录成功才会开，现在连不上是正常的。用手机 QQ 扫下面的二维码，扫完在手机上点「确认登录」。' +  '二维码一会就过期，图换了就扫最新的那张；等了 90 秒还没动静，点「重启引擎」再扫。') : (eStage === 'stopped' ? 'NapCat 引擎装了但没在运行：点上面的「启动引擎并显示二维码」。' : 'NapCat 正在等你用手机扫码登录。接口（127.0.0.1:3001）要等登录成功才会开，所以现在连不上是正常的——扫下面的二维码就行。二维码一直不变就点「刷新二维码」，它会重启引擎换一张新码。')) : (refused ? '连不上 NapCat 的接口（127.0.0.1:3001）：它可能还没启动、正在启动，或端口与设置不一致。上面「NapCat 引擎」只表示程序文件已就位，不代表接口已经可用。请点「启动引擎并显示二维码」；若刚启动过，等十几秒再刷新。' : '连接检查失败：' + raw); s.title = raw; }; document.getElementById('qrbox').hidden = false; document.getElementById('groupbox').hidden = false; document.getElementById('groups-message').textContent = eStage === 'running_no_api' ? '还没连上 NapCat 的接口，所以读不到群列表；点上面的「帮我连上它」，接上后会自动读取。' : eStage === 'error' ? 'NapCat 接口配置有问题（端口在监听但调不通），先修好才能读取群列表。' : waiting ? '先扫码登录 QQ，登录成功后会自动读取群列表。' : (refused ? '先启动 NapCat 并登录 QQ，才能读取群列表。' : '群列表暂不可用：' + raw); document.getElementById('groups-connect-link').hidden=false; if(waiting && eStage !== 'running_no_api'){fetch('/api/napcat/doctor',{headers:{'X-Token':setupToken}}).then(function(r){return r.json();}).then(function(d){if(d&&!d.ok&&d.hint)s.textContent=(d.broken?'当前卡在「'+d.broken+'」：':'')+d.hint;}).catch(function(){});} }); }
 function showQqMissingGuide(){var box=document.getElementById('install-result');if(!box)return;box.textContent='';var wrap=document.createElement('div');wrap.id='qq-missing-guide';wrap.className='setting-note';var why=document.createElement('p');why.textContent='先装官方 QQ：NapCat 不含 QQ.exe，要靠官方 QQ 才能跑。';var steps=document.createElement('ol');['打开官方 QQ 下载页，装好 QQ NT（装完不用打开 QQ）','回到本页点下面的「重新检测」','检测到 QQ 之后，再点「下载安装并启动」'].forEach(function(t){var li=document.createElement('li');li.textContent=t;steps.appendChild(li);});var link=document.createElement('a');link.className='btn primary';link.href='https://im.qq.com/pcqq/index.shtml';link.target='_blank';link.rel='noopener noreferrer';link.textContent='下载官方 QQ';var recheck=document.createElement('button');recheck.type='button';recheck.className='btn';recheck.id='qq-redetect';recheck.textContent='重新检测';recheck.onclick=function(){recheck.disabled=true;recheck.textContent='正在检测…';checkSetup();window.setTimeout(function(){recheck.disabled=false;recheck.textContent='重新检测';},1500);};var manual=document.createElement('details');var summary=document.createElement('summary');summary.textContent='已经装了 QQ 还是提示找不到？';var hint=document.createElement('p');hint.textContent='在 .env 里加一行 QQ_DIGEST_QQ_EXE=<你的 QQ.exe 完整路径>，重启后再点「重新检测」。这只对高级用户有效，普通情况按上面三步做就行。';manual.appendChild(summary);manual.appendChild(hint);wrap.appendChild(why);wrap.appendChild(steps);wrap.appendChild(link);wrap.appendChild(recheck);wrap.appendChild(manual);box.appendChild(wrap);}
 // —— NapCat 安装进度：POST /api/napcat/install 是同步阻塞的（可能几十分钟），
 // 所以点下去就并行轮询 /api/napcat/install/status，让用户看到真的在动。 ——
@@ -494,11 +474,7 @@ function runConnectNapcat() {
   });
 }
 
-// 托管状态胶囊 + 新手引导：让「启动引擎 → 扫码登录 → 选群 → 订阅日历」这条路径自己找上门。
-var journeyCalendarReady=false, journeyCalendarChecked=false;
-// CTA 只收起当前页面的引导；刷新页面或主动点托管胶囊可以重新打开。
-var journeyPaused=false;
-function journeyDismissed(){try{return localStorage.getItem('qq_digest_journey_hidden')==='1';}catch(error){return false;}}
+// 托管状态胶囊：启动/结束托管的入口就放在设置页显眼处。
 function applyHostingState(status){
   var pill=document.getElementById('host-state'), label=document.getElementById('host-state-label'), quick=document.getElementById('host-quick');
   if(!pill||!quick)return;
@@ -530,84 +506,11 @@ function startHostingAction(desired,trigger){
 function fetchHostingStatus(){
   return api('/api/hosting/status').then(function(status){
     applyHostingState(status);
-    if(!journeyCalendarReady&&!journeyCalendarChecked&&!journeyDismissed()&&status&&status.napcat_online&&Number(status.groups_selected||0)>0){
-      journeyCalendarChecked=true;
-      api('/api/sync/info').then(function(info){journeyCalendarReady=!!(info&&Array.isArray(info.calendars)&&info.calendars.length); renderJourney(status);}).catch(function(){journeyCalendarChecked=false;});
-    }
-    renderJourney(status);
     return status;
-  }).catch(function(){applyHostingState({ok:false}); renderJourney({ok:false}); return null;});
-}
-function highlightTarget(target){if(!target)return; target.classList.add('journey-target'); window.setTimeout(function(){target.classList.remove('journey-target');},2400); scrollTargetIntoView(target,'smooth');}
-function showSettingsTab(){var button=document.getElementById('tab-settings-button'); if(button)button.click();}
-function renderJourney(status){
-  var box=document.getElementById('journey'); if(!box)return;
-  if(document.body.dataset.qqMode==='framework'){box.hidden=true;return;}
-  if(journeyPaused||journeyDismissed()){box.hidden=true; return;}
-  // 别的全屏对话框正开着就先不画：升级引导页、首装向导、欢迎框都自带遮罩，叠在一起按钮会被挡住。
-  function overlayAhead(id){var el=document.getElementById(id); return !!(el&&!el.hidden);}
-  if(overlayAhead('platform-setup-wizard')||document.getElementById('onboarding').open){box.hidden=true; return;}
-  var reachable=!!(status&&status.ok);
-  var steps=[
-    {label:'启动引擎',hint:'让 NapCat 代为收发群消息',done:reachable&&(!!status.hosting_active||!!status.napcat_running)},
-    {label:'扫码登录',hint:'用手机 QQ 扫二维码',done:reachable&&!!status.napcat_online},
-    {label:'选择 QQ 订阅群',hint:'勾选要转成待办的群',done:reachable&&Number(status.groups_selected||0)>0},
-    {label:'订阅日历',hint:'把 .ics 地址加到手机日历',done:journeyCalendarReady}
-  ];
-  var current=-1;
-  steps.forEach(function(step,index){if(current<0&&!step.done)current=index;});
-  if(current<0){box.hidden=true; return;}
-  box.hidden=false;
-  var list=document.getElementById('journey-steps');
-  if(list){
-    list.textContent='';
-    steps.forEach(function(step,index){
-      var item=document.createElement('li');
-      item.className='journey-step';
-      item.dataset.state=step.done?'done':(index===current?'current':'todo');
-      var badge=document.createElement('b'); badge.textContent=step.done?'✓':String(index+1);
-      var body=document.createElement('span'); body.appendChild(document.createTextNode(step.label));
-      var hint=document.createElement('small'); hint.textContent=step.hint; body.appendChild(hint);
-      item.appendChild(badge); item.appendChild(body); list.appendChild(item);
-    });
-  }
-  var titles=['先启动引擎，QQ 消息才能被接手','用手机 QQ 扫码登录','挑出要订阅的 QQ 群','把日历订阅到手机'];
-  var texts=[
-    '在「设置 → 托管设置」里点「开始托管」启动引擎（按设置会先退出电脑版 QQ，随时可以结束托管恢复）。',
-    '到「设置 → QQ 接入」用手机 QQ 扫描登录二维码；二维码换新时会自动刷新，不用手动点。',
-    '在「设置 → QQ 订阅群」里勾选要变成待办的群，然后点「保存订阅」。',
-    '在「设置 → 用 iPhone 日历看截止时间」里选一个地址，用手机相机扫二维码，或复制链接到手机日历订阅。'
-  ];
-  var labels=['去开启托管','去扫码','去选群','去订阅'];
-  var title=document.getElementById('journey-title'); if(title)title.textContent='第 '+(current+1)+' 步 · '+titles[current];
-  var next=document.getElementById('journey-next'); if(next)next.textContent=texts[current];
-  var action=document.getElementById('journey-action');
-  if(action){action.textContent=labels[current]; action.dataset.step=String(current);}
+  }).catch(function(){applyHostingState({ok:false}); return null;});
 }
 function initJourney(){
-  var action=document.getElementById('journey-action'), dismiss=document.getElementById('journey-dismiss'), pill=document.getElementById('host-state'), quick=document.getElementById('host-quick');
-  if(action){
-    action.onclick=function(){
-      var targets={'0':'host-quick','1':'qrbox','2':'groupbox','3':'sync-url'};
-      var targetId=targets[action.dataset.step];
-      journeyPaused=true;
-      var box=document.getElementById('journey'); if(box)box.hidden=true;
-      showSettingsTab();
-      // 设置面板同步创建，下一帧等现有分组整理和滚动恢复结束，再定位真实节点。
-      window.requestAnimationFrame(function(){
-        var target=document.getElementById(targetId);
-        if(!target){showFeedback('没有找到设置项，请在设置页选择对应入口。','error');return;}
-        for(var parent=target.parentElement;parent;parent=parent.parentElement){
-          if(parent.tagName==='DETAILS')parent.open=true;
-        }
-        if(target.hidden){showFeedback('此设置项尚未就绪，请先完成 QQ 登录后重试。','error');return;}
-        if(!target.matches('button,input,select,textarea,a[href],[tabindex]'))target.setAttribute('tabindex','-1');
-        scrollTargetIntoView(target,'auto');
-        target.focus({preventScroll:true});
-      });
-    };
-  }
-  if(dismiss)dismiss.onclick=function(){try{localStorage.setItem('qq_digest_journey_hidden','1');}catch(error){} var box=document.getElementById('journey'); if(box)box.hidden=true;};
-  if(pill)pill.onclick=function(){journeyPaused=false;try{localStorage.removeItem('qq_digest_journey_hidden');}catch(error){} fetchHostingStatus();};
+  var pill=document.getElementById('host-state'), quick=document.getElementById('host-quick');
+  if(pill)pill.onclick=function(){fetchHostingStatus();};
   if(quick)quick.onclick=function(){startHostingAction(quick.getAttribute('data-desired')==='stop'?'stop':'start',quick);};
 }
