@@ -43,6 +43,8 @@ if (uiPreferences.notice_tint) document.documentElement.style.setProperty('--not
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>SuperDot</title>
 <link rel="stylesheet" href="/workbench.css">
+<style>.btn[data-select-list],.btn.bulk-link{background:transparent;border:0;box-shadow:none;color:var(--dim);font-size:.875rem;min-height:1.75rem;padding:.15rem .45rem}.btn[data-select-list]:hover,.btn.bulk-link:hover{text-decoration:underline;color:inherit}.package-rule legend .btn{margin-inline-start:.45rem;vertical-align:middle}.keyword-choices{display:flex;flex-wrap:wrap;gap:.7rem;padding:.5rem 0}.keyword-chip{position:relative;display:inline-flex;border:1px solid #8998ab;border-radius:.55rem;padding:.3rem .65rem}.keyword-chip label{display:inline-flex;align-items:center;gap:.35rem;cursor:pointer}.keyword-remove{position:absolute;right:-.45rem;top:-.65rem;border-radius:50%;border:1px solid #aaa;background:white;color:#923334;width:1.45rem;height:1.45rem;cursor:pointer;line-height:1}.keyword-chip:has(.keyword-remove){margin:.2rem}.keyword-chip input{width:auto;accent-color:var(--accent-strong)}
+#channel-screening h3{margin:var(--space-3) 0 var(--space-2)}#channel-screening fieldset>h3:first-child{margin-top:0}#channel-screening .channel-switch{display:flex;flex-wrap:wrap;gap:.3rem;margin-bottom:.85rem}.channel-switch button{font:inherit;border:1px solid currentColor;border-radius:.45rem;background:transparent;color:inherit;padding:.35rem .9rem;cursor:pointer}.channel-switch button[aria-pressed="true"]{background:var(--accent-strong);color:var(--on-accent);border-color:var(--accent-strong)}#channel-screening section[hidden],#channel-screening [data-custom][hidden]{display:none}#channel-screening [data-screening-channel]{padding:0}#channel-screening .preference{margin-block:.5rem}.scope-manual{display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;margin-block:.8rem}.scope-manual input{flex:1 1 12rem;min-width:0;max-width:26rem}.scope-manual button{flex:none}</style>
 <style>
 /* ═══════════════════════════════════════════════════════════════════
    SuperDot WebUI · 纸感编辑风（按 b-integrated 原型重写）
@@ -1185,6 +1187,7 @@ input[type=date],input[type=datetime-local],input[type=month],input[type=time]{p
 .start-guide .guide-config[aria-expanded="true"]{background:var(--paper);border-color:var(--ink)}
 .start-guide-panel{display:grid;gap:8px;margin-top:10px;padding:12px;border:1px solid var(--line);border-radius:8px;background:var(--paper)}
 .start-guide-panel[hidden]{display:none}
+.start-guide-panel .btn[data-select-list]{justify-self:start}
 .start-guide-panel .field{display:grid;gap:4px;margin:0;padding:0;border:0;justify-content:stretch}
 .start-guide-panel .field :is(input,textarea){width:100%;max-width:none}
 .start-guide-rule-fields{display:grid;gap:9px;min-width:0;margin:0;padding:0;border:0}
@@ -1865,8 +1868,6 @@ html[data-theme=cream] #pref-accent{display:none}
 #memory-settings-directory{margin-top:var(--space-2)}
 #memory-settings-directory .wb-node-copy{white-space:pre-wrap;overflow-wrap:anywhere}
 </style>
-<style>.btn[data-select-list],.btn.bulk-link{background:transparent;border:0;box-shadow:none;color:var(--dim);font-size:.875rem;min-height:1.75rem;padding:.15rem .45rem}.btn[data-select-list]:hover,.btn.bulk-link:hover{text-decoration:underline;color:inherit}.package-rule legend .btn{margin-inline-start:.45rem;vertical-align:middle}.keyword-choices{display:flex;flex-wrap:wrap;gap:.7rem;padding:.5rem 0}.keyword-chip{position:relative;display:inline-flex;border:1px solid #8998ab;border-radius:.55rem;padding:.3rem .65rem}.keyword-chip label{display:inline-flex;align-items:center;gap:.35rem;cursor:pointer}.keyword-remove{position:absolute;right:-.45rem;top:-.65rem;border-radius:50%;border:1px solid #aaa;background:white;color:#923334;width:1.45rem;height:1.45rem;cursor:pointer;line-height:1}.keyword-chip:has(.keyword-remove){margin:.2rem}.keyword-chip input{width:auto;accent-color:var(--accent-strong)}
-#channel-screening h3{margin:var(--space-3) 0 var(--space-2)}#channel-screening fieldset>h3:first-child{margin-top:0}#channel-screening .channel-switch{display:flex;flex-wrap:wrap;gap:.3rem;margin-bottom:.85rem}.channel-switch button{font:inherit;border:1px solid currentColor;border-radius:.45rem;background:transparent;color:inherit;padding:.35rem .9rem;cursor:pointer}.channel-switch button[aria-pressed="true"]{background:var(--accent-strong);color:var(--on-accent);border-color:var(--accent-strong)}#channel-screening section[hidden],#channel-screening [data-custom][hidden]{display:none}#channel-screening [data-screening-channel]{padding:0}#channel-screening .preference{margin-block:.5rem}.scope-manual{display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;margin-block:.8rem}.scope-manual input{flex:1 1 12rem;min-width:0;max-width:26rem}.scope-manual button{flex:none}</style>
 </head>
 <body>
 <div id="token-hint" class="token-hint" role="alert" hidden></div>
@@ -1925,12 +1926,12 @@ html[data-theme=cream] #pref-accent{display:none}
             <div class="package-rule-windows"><label>本机端口<input id="guide-qq-port" type="number" min="1" max="65535" placeholder="OneBot HTTP 端口"></label><label>连接令牌（可选）<input id="guide-qq-token" type="password" autocomplete="new-password"></label></div>
             <button id="guide-qq-connect" class="btn" type="button">连接</button>
           </details>
-          <button type="button" class="btn" data-select-list="#guide-qq-list">全选</button><div id="guide-qq-list" class="start-guide-choices" aria-label="QQ 监听与规则"></div>
+          <button type="button" class="btn" data-select-list="#guide-qq-list" hidden>全选</button><div id="guide-qq-list" class="start-guide-choices" aria-label="QQ 监听与规则"></div>
         </section>
         <section id="guide-wechat-panel" class="start-guide-panel" aria-label="微信接入" hidden>
           <div class="start-guide-actions"><button id="guide-wechat-load" class="btn" type="button">检测本机微信</button><label id="guide-wechat-switch" hidden><input id="guide-wechat-enabled" type="checkbox" data-guide-setting="wechat_enabled" disabled> 启用微信</label></div>
           <p id="guide-wechat-note" role="status" hidden></p>
-          <button type="button" class="btn" data-select-list="#guide-wechat-list">全选</button><div id="guide-wechat-list" class="start-guide-choices" aria-label="微信会话"></div>
+          <button type="button" class="btn" data-select-list="#guide-wechat-list" hidden>全选</button><div id="guide-wechat-list" class="start-guide-choices" aria-label="微信会话"></div>
           <details id="guide-wechat-connection" hidden><summary>本机连接设置</summary>
             <p class="cx-hint">Windows 上不用填密钥，点「检测本机微信」就能一键读取。macOS 上暂时读不了微信进程：先用 <a href="https://github.com/TANGandXUE/wcdb-key-tool" target="_blank" rel="noopener noreferrer">wcdb-key-tool</a> 取出密钥（需要管理员密码，按它的说明操作），再粘贴到下面；填了密钥就只用密钥。</p>
             <div class="package-rule-windows"><label>解密密钥（可选）<input data-guide-setting="wechat_key" type="password" autocomplete="new-password" placeholder="留空时自动读取" disabled></label></div>
@@ -1938,8 +1939,8 @@ html[data-theme=cream] #pref-accent{display:none}
           </details>
         </section>
         <section id="guide-dingtalk-panel" class="start-guide-panel" aria-label="钉钉接入" hidden>
-          <div class="start-guide-actions"><label><input id="guide-dingtalk-enabled" type="checkbox" data-guide-setting="dingtalk_enabled" disabled> 启用钉钉</label><button id="guide-dingtalk-load" class="btn" type="button">读取群聊</button></div>
-          <button type="button" class="btn" data-select-list="#guide-dingtalk-list">全选</button><div id="guide-dingtalk-list" class="start-guide-choices" aria-label="钉钉群聊"></div>
+          <div class="start-guide-actions"><button id="guide-dingtalk-load" class="btn" type="button">读取群聊</button><label><input id="guide-dingtalk-enabled" type="checkbox" data-guide-setting="dingtalk_enabled" disabled> 启用钉钉</label></div>
+          <button type="button" class="btn" data-select-list="#guide-dingtalk-list" hidden>全选</button><div id="guide-dingtalk-list" class="start-guide-choices" aria-label="钉钉群聊"></div>
         </section>
         <section id="guide-chaoxing-panel" class="start-guide-panel" aria-label="学习通接入" hidden>
           <div class="cx-connect">

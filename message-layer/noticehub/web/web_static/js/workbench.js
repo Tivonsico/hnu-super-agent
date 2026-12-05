@@ -106,7 +106,8 @@ window.superdotWorkbench = (function () {
     actions.append(button('打开 DSH 会话', 'btn', function () {
       post('/api/dsh/session', {ticket_id: order.id}).then(function (data) {
         if (!data.url) throw new Error('会话地址不可用');
-        window.location.assign(data.url);
+        // 会话页只是去处理一件事，处理完还要回来盯工单：新标签页打开，别顶掉工作台。
+        window.open(data.url, '_blank', 'noopener');
       }).catch(showExecutionError);
     }));
   }

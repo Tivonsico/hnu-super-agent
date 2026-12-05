@@ -104,6 +104,9 @@ function initOnboarding() {
 
   function choices(list, rows, ids, emptyText) {
     list.replaceChildren();
+    // 列表为空时「全选」没有可操作对象，一并藏起来，别让一个点了没反应的按钮悬在空列表上。
+    const selectAll = list.id ? document.querySelector('[data-select-list="#' + list.id + '"]') : null;
+    if (selectAll) selectAll.hidden = rows.length === 0;
     if (!rows.length) {
       const message = document.createElement('p');
       message.textContent = emptyText;
