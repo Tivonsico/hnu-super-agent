@@ -203,8 +203,11 @@ def ensure_execution_runtime(runtime_dir=None, *, message_url, port=DEFAULT_PORT
                 raise RuntimeError(f"端口 {port} 已由其他进程或其他项目使用")
         cli = _command()
         patch = _prepare(root, message_url)
-        env = {k: v for k,v in os.environ.items() if k in
-               ("HOME", "PATH", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP", "SystemRoot", "USERPROFILE")}
+        env_names = {"HOME", "PATH", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP", "SystemRoot", "USERPROFILE"}
+        if os.name == "nt":
+            # Python normalizes Windows environment keys to uppercase.
+            env_names = {name.upper() for name in env_names} | {"COMSPEC", "PATHEXT"}
+        env = {k: v for k, v in os.environ.items() if k in env_names}
         env.update(DSH_HOME=str(root / "dsh"), SUPERDOT_RUNTIME_ID=expected["id"],
                    SUPERDOT_CALLBACK_TOKEN_FILE=str(root / "callback.token"))
         if model_env_file:

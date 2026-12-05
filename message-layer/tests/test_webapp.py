@@ -3935,9 +3935,43 @@ class TaskApiTest(unittest.TestCase):
         self.assertEqual(result["groups"][0]["id"], "w1")
         self.assertEqual(result["groups"][0]["category"], "course")
 
+    def test_wechat_windows_setup_lists_message_index_if_contact_is_unreadable(self) -> None:
+        storage = Path(self.tmp.name)
+        (storage / "contact").mkdir(exist_ok=True)
+        (storage / "contact" / "contact.db").touch()
+        with mock.patch("noticehub.web.webapp.wechat_locate_storage", return_value=storage), mock.patch(
+            "noticehub.web.webapp.wechat_reader_platform", return_value="windows"
+        ), mock.patch("noticehub.web.webapp.wechat_manual_key", return_value=None), mock.patch(
+            "noticehub.web.webapp.wechat_resolve_account_key", return_value=b"k" * 32
+        ), mock.patch("noticehub.web.webapp.wechat_group_names", return_value={}), mock.patch(
+            "noticehub.web.webapp.wechat_message_store_conversations", return_value={"test@chatroom": "test@chatroom"}
+        ):
+            result = self._get("/api/wechat/groups?setup=1", "secret")
+        self.assertTrue(result["ok"])
+        self.assertNotIn("error", result)
+        self.assertIn("联系人库暂不可读", result["notice"])
+        self.assertEqual(result["groups"], [{"id": "test@chatroom", "name": "test@chatroom",
+                                             "alias": "", "selected": False}])
+
     def test_wechat_groups_require_token(self) -> None:
         status, _, _ = self._raw_request("/api/wechat/groups", token="")
         self.assertEqual(status, 401)
+
+    def test_wechat_windows_setup_keeps_normal_contact_names(self) -> None:
+        storage = Path(self.tmp.name)
+        (storage / "contact").mkdir(exist_ok=True)
+        (storage / "contact" / "contact.db").touch()
+        with mock.patch("noticehub.web.webapp.wechat_locate_storage", return_value=storage), mock.patch(
+            "noticehub.web.webapp.wechat_reader_platform", return_value="windows"
+        ), mock.patch("noticehub.web.webapp.wechat_manual_key", return_value=None), mock.patch(
+            "noticehub.web.webapp.wechat_resolve_account_key", return_value=b"k" * 32
+        ), mock.patch("noticehub.web.webapp.wechat_group_names", return_value={"w1": "课程群"}), mock.patch(
+            "noticehub.web.webapp.wechat_message_store_conversations"
+        ) as fallback:
+            result = self._get("/api/wechat/groups?setup=1", "secret")
+        fallback.assert_not_called()
+        self.assertEqual(result["groups"][0]["name"], "课程群")
+        self.assertNotIn("notice", result)
 
     def _raw_request(self, path: str, method: str = "GET", payload: dict | None = None, token: str = "secret") -> tuple[int, object, bytes]:
         headers = {"X-Token": token} if token else {}

@@ -876,6 +876,7 @@ document.getElementById('dt-reconnect').onclick=saveDingtalkSettings;
       // 检测成功就算连上了：开关跟着打开，点「保存订阅」时一起保存（和新手引导里勾会话即启用一致）。
       if(enabled&&!enabled.checked&&Array.isArray(payload.groups)&&payload.groups.length)enabled.checked=true;
       renderGroupPicker('wechat',payload);
+      document.getElementById('wx-result').textContent=payload.notice||'勾选要接收的会话，再保存订阅。';
     }
     function refreshWechatStatus() {
       return api('/api/wechat/status').then(function (value) {

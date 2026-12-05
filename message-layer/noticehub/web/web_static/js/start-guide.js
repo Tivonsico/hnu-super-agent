@@ -176,7 +176,7 @@ function initOnboarding() {
     if (isWechat) {
       node('guide-wechat-switch').hidden = !rows.length;
       note('guide-wechat-status', rows.length ? '已检测' : '暂无会话');
-      note('guide-wechat-note', rows.length ? '勾选要接入的会话。' : picker.empty);
+      note('guide-wechat-note', rows.length ? (result.notice || '勾选要接入的会话。') : picker.empty);
     } else if (channel === 'chaoxing') {
       node('guide-chaoxing-switch').hidden = !rows.length && !data.chaoxing_enabled;
       node('guide-chaoxing-load').textContent = '刷新课程';

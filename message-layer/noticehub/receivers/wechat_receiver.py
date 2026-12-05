@@ -1553,6 +1553,26 @@ def _name2id(connection: sqlite3.Connection) -> dict[int, str]:
     return mapping
 
 
+def message_store_conversations(storage: Path, key: bytes) -> dict[str, str]:
+    """List IDs backed by a readable message table, without querying message rows."""
+    conversations: dict[str, str] = {}
+    for path in _message_dbs(storage):
+        resolved = _match_configured_key(storage, key, path)
+        if resolved is None:
+            continue
+        try:
+            with _temp_db(decrypt_database(path, None, resolved)) as connection:
+                tables = {_as_text(row[0]) for row in connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name GLOB 'Msg_*'"
+                )}
+                for conversation_id in _name2id(connection).values():
+                    if conversation_id and message_table_name(conversation_id) in tables:
+                        conversations[conversation_id] = conversation_id
+        except (OSError, ValueError, sqlite3.Error, RuntimeError):
+            _logger(None).warning("无法从微信消息分片读取会话索引：%s", path.name)
+    return conversations
+
+
 def read_messages_from_db(
     db_bytes: bytes,
     groups: Iterable[str],

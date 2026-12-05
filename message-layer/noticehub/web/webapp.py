@@ -36,6 +36,7 @@ from noticehub.receivers.chaoxing_receiver import ChaoxingAuthError, ChaoxingCli
 from noticehub.receivers.dingtalk_receiver import DingTalkLocalReader
 from noticehub.receivers.wechat_receiver import WechatScanError
 from noticehub.receivers.wechat_receiver import group_names as wechat_group_names
+from noticehub.receivers.wechat_receiver import message_store_conversations as wechat_message_store_conversations
 from noticehub.receivers.wechat_receiver import verify_message_store as wechat_verify_message_store
 from noticehub.receivers.wechat_receiver import locate_storage as wechat_locate_storage
 from noticehub.receivers.wechat_receiver import scan_error_hint as wechat_scan_error_hint
@@ -3177,6 +3178,10 @@ class _Handler(
         started = time.monotonic()
         # group_names 自身吞掉异常并返回 {}，密钥/内存字节不会外泄。
         names = wechat_group_names(storage, key, include_direct=True)
+        message_index_fallback = False
+        if not names and guided and platform == "windows" and storage is not None and key is not None:
+            names = wechat_message_store_conversations(storage, key)
+            message_index_fallback = bool(names)
         elapsed = time.monotonic() - started
         # 没拿到群时把「为什么」说清楚：没登录 / 没候选 / 候选解不开（版本没适配）。
         failure = wechat_last_key_failure() if not names else {}
@@ -3196,8 +3201,12 @@ class _Handler(
             {"id": gid, "name": name, "alias": aliases.get(gid, ""), "selected": gid in whitelist}
             for gid, name in sorted(names.items(), key=lambda item: str(item[1]))
         ]
-        groups, suggest_source, suggest_error = _suggest_external_groups(settings, self.server.store, "wechat", groups)
+        suggest_source = suggest_error = ""
+        if not message_index_fallback:
+            groups, suggest_source, suggest_error = _suggest_external_groups(settings, self.server.store, "wechat", groups)
         payload: dict[str, Any] = {"ok": True, "groups": groups, "suggest_source": suggest_source, "suggest_error": suggest_error}
+        if message_index_fallback:
+            payload["notice"] = "联系人库暂不可读，已列出可从消息库接收的会话。列表显示会话 ID，可在订阅中设置备注。"
         if not names:
             # 0 个群时把原因一起交给前端：否则页面只剩「没有解析到群。」，用户无从下手。
             payload["error"] = read_error
