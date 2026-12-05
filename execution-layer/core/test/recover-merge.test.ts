@@ -245,3 +245,27 @@ test("重启恢复已接收的前端操作，为未完成的执行留下可接�
     operation: "recover", operation_id: "recover", ticket_id: ticketId, node_id: interruptions[0].node_id,
   }), { code: "ACCEPTED", operation_id: "recover", ticket_id: ticketId })
 })
+
+test("重启发现合并只登记了源单占用时，释放占用并允许合并到另一张工单", async t => {
+  const dot = await fixture()
+  t.after(() => fs.rm(join(dot, ".."), { recursive: true, force: true }))
+  const files = new Files(dot)
+  const tickets = new Tickets(files, () => "2026-12-05T09:00:00Z")
+  for (const ticketId of ["Source", "First", "Second"]) {
+    await tickets.create({ ticket_id: ticketId, package_id: ticketId, title: "讲义", description: "汇总", requirement: "保留原文" }, "router-" + ticketId)
+  }
+  const abandoned = { operation: "merge" as const, operation_id: "abandoned", source_ticket_id: "Source", target_ticket_id: "First" }
+  await files.saveOperation(abandoned)
+  await files.putRecord("pending-merge", "Source", { operation_id: abandoned.operation_id, node_id: "Source/operation-abandoned" })
+  await files.putRecord("merge-attempt", abandoned.operation_id, { n: 1 })
+
+  const next = start(dot, { worker: [async ({ tool }) => {
+    await tool("mergeTickets", { operation_id: "new-merge", source_ticket_id: "Source", target_ticket_id: "Second" })
+  }] })
+  t.after(() => next.o.stopPackages())
+  await next.o.resumePackages()
+  assert.equal((await next.o.getTicket("Source"))?.description.visible, 1)
+  assert.equal((await next.o.listNotifications("pending")).find(item => item.code === "MERGE_INCOMPLETE")?.ticket_id, "First")
+  assert.equal((await next.http.actions({ ...abandoned, operation_id: "new-merge", target_ticket_id: "Second" })).status, 202)
+  assert.equal((await next.o.getTicket("Source"))?.description.visible, 0)
+})

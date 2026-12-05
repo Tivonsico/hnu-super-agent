@@ -323,9 +323,8 @@ export class Files {
     if (!ID.test(source) || !ID.test(target) || source === target || !op?.trim() ||
         !matches(merge_in, target, "merge_in", source) || !matches(merge_out, source, "merge_out", target))
       return { code: "INVALID_INPUT" } as const
-    const [first, second] = [source, target].sort()
     try {
-      return await this.writes.run(first, () => this.writes.run(second, async () => {
+      return await this.withMergeTickets(source, target, async () => {
         const from = await this.ticket(source)
         const to = await this.ticket(target)
         if (!from || !to) return { code: "REF_NOT_FOUND" } as const
@@ -349,10 +348,29 @@ export class Files {
         const closed = await this.appendNode({ ticket_id: source, node: merge_out })
         if (closed.code !== "OK" && closed.code !== "REPLAYED") return closed
         return { code: "OK", ticket_id: target } as const
-      }))
+      })
     } catch (error) {
       return { code: error instanceof Conflict ? "CONFLICT" as const : "STORE_UNAVAILABLE" as const }
     }
+  }
+
+  async releaseUncommittedMerge({ source_ticket_id: source, target_ticket_id: target, operation_id: id }: MergeTicketsArgs): Promise<void> {
+    await this.withMergeTickets(source, target, async () => {
+      const ticket = await this.ticket(target)
+      if (ticket?.nodes.some(node => node.kind === "merge_in" && node.node_id === `${target}/operation-${id}`)) return
+      const path = this.recordPath("pending-merge", source)
+      await this.writes.run(path, async () => {
+        const claim = await this.getRecord<{ operation_id: string }>("pending-merge", source)
+        if (claim?.operation_id !== id) return
+        await fs.unlink(path)
+        await syncParent(path)
+      })
+    })
+  }
+
+  private withMergeTickets<T>(source: string, target: string, action: () => Promise<T>): Promise<T> {
+    const [first, second] = [source, target].sort()
+    return this.writes.run(first, () => this.writes.run(second, action))
   }
 
   async ticket(id: string): Promise<Ticket | undefined> {

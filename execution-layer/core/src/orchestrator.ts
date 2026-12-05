@@ -285,7 +285,7 @@ export class Orchestrator {
           const result = await this.action(req)
           if (!ok(result)) throw new Error(result.code)
         } else if (await this.files.getRecord("merge-attempt", id) || await this.files.getRecord("accepted-operation", id)) {
-          await this.reportMergeFailure(req.target_ticket_id, id)
+          await this.reportMergeFailure(req)
         }
         continue
       }
@@ -372,11 +372,11 @@ export class Orchestrator {
         await this.files.putRecord("merge-attempt", id, { n: attempt + 1 })
         try { await this.deliverWorker(target, { kind: "operation", operation_id: id }, "steer", attempt) }
         catch (error) {
-          if (!await committed()) await this.reportMergeFailure(target, id, attempt)
+          if (!await committed()) await this.reportMergeFailure(req, attempt)
           throw error
         }
         if (!await committed()) {
-          await this.reportMergeFailure(target, id, attempt)
+          await this.reportMergeFailure(req, attempt)
           return { code: "STORE_UNAVAILABLE" }
         }
       }
@@ -460,7 +460,9 @@ export class Orchestrator {
     if (!ok(result)) throw new Error(result.code)
   }
 
-  private async reportMergeFailure(ticket_id: string, operationId: string, attempt?: number) {
+  private async reportMergeFailure(req: Extract<SteerRequest, { operation: "merge" }>, attempt?: number) {
+    const { operation_id: operationId, target_ticket_id: ticket_id } = req
+    await this.files.releaseUncommittedMerge(req)
     const ordinal = attempt ?? Math.max(0, ((await this.files.getRecord<{ n: number }>("merge-attempt", operationId))?.n ?? 1) - 1)
     const notification_id = "merge-incomplete-" + key(operationId, ordinal)
     if (await this.notices.get(notification_id)) return
