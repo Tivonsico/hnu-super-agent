@@ -1,7 +1,7 @@
-import { ID, type Files, type OperationEvidence } from "../../execution-layer/exe-part/hnu-execution/src/files.ts"
-import { orderBatch, type MessageTools } from "../../execution-layer/exe-part/hnu-execution/src/message-tools.ts"
-import type { AgentLoop } from "../../execution-layer/exe-part/hnu-execution/src/ports.ts"
-import type { EvidenceRef, Note, RawRecord, StoreError } from "../../execution-layer/exe-part/hnu-execution/src/types.ts"
+import { ID, type Files, type OperationEvidence } from "../../execution-layer/core/src/files.ts"
+import { orderBatch, type MessageTools } from "../../execution-layer/core/src/message-tools.ts"
+import type { AgentLoop } from "../../execution-layer/core/src/ports.ts"
+import type { EvidenceRef, Note, RawRecord, StoreError } from "../../execution-layer/core/src/types.ts"
 
 type NoteEvidence = { code: "OK"; records: RawRecord[]; operations: OperationEvidence[]; missing_refs: EvidenceRef[] }
 type ReadError = StoreError<"INVALID_INPUT" | "REF_NOT_FOUND" | "STORE_UNAVAILABLE">

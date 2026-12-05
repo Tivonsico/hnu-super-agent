@@ -1,7 +1,15 @@
 import { randomUUID } from "node:crypto"
-import { loadRoleTemplate } from "../../execution-layer/exe-part/hnu-execution/src/prompts.ts"
-import type { Orchestrator } from "../../execution-layer/exe-part/hnu-execution/src/orchestrator.ts"
-import type { AgentLoop, AgentSpec } from "../../execution-layer/exe-part/hnu-execution/src/ports.ts"
+import { loadRoleTemplate } from "../../execution-layer/core/src/prompts.ts"
+import type { Orchestrator } from "../../execution-layer/core/src/orchestrator.ts"
+import type { AgentLoop, AgentSpec } from "../../execution-layer/core/src/ports.ts"
+
+const reviewGuidance = `markdown 是本轮开始时完整的 MEMORY.md，手写段落和已有条目一起审阅。entries 提供条目标识和状态。
+用 readReviewNote 逐份读取 note_ids 中的笔记。需要核对原话时，查看工具沿笔记引用取回的 records 和 operations。
+
+每项正文修改填写 scope、entry_id、expected_text、text、note_ids 和 evidence。scope 取 global 或 ability，能力条目填 ability_id，新建能力填 ability_title。
+新增条目时自拟一个明确的 entry_id，例如 report-language，以字母或数字开头，仅含英文字母、数字、短横线或下划线。此时 expected_text 填 null。更新已有条目时沿用原 ID，expected_text 填当前原文。更新手写段落时填待替换的原文。
+text 用自然语言直接写出偏好或沟通习惯和适用场景。引用填在 evidence 中，每项给出本批的 note_id、kind（message 或 operation）和原件 id。
+完成工具调用后，宿主直接对整条最终消息执行 JSON.parse。只输出一个以 { 开头、以 } 结尾的 JSON 对象，其中 edits 是数组。省去说明文字和 Markdown 围栏。全批无需改动时输出 {"edits":[]}。`
 
 export async function runDreamer(o: Orchestrator, loop: AgentLoop, notificationId: string): Promise<void> {
   const batch = { notification_id: notificationId }
@@ -13,15 +21,17 @@ export async function runDreamer(o: Orchestrator, loop: AgentLoop, notificationI
   const readNotes = new Set<string>()
   let readFailure: string | undefined
   const [prompt, entries, { markdown }] = await Promise.all([
-    loadRoleTemplate("dreamer"), o.memory.listEntries(), o.readUserMemory(),
+    loadRoleTemplate("dreamer"), o.memory.listEntries(), o.memory.readGlobalMemory(),
   ])
   const current = entries.map(({ note_ids: _notes, sources, ...entry }) => entry.scope === "global"
     ? { ...entry, source_refs: sources.map(({ kind, id }) => ({ kind, id })) } : entry)
   const spec: AgentSpec = {
-    role: "dreamer", sessionId: `dreamer-${notificationId}`, cwd: process.cwd(), prompt,
+    role: "dreamer", sessionId: `dreamer-${notificationId}`, cwd: process.cwd(),
+    prompt: `${prompt}\n\n本批只整理用户反复表现出的偏好和沟通习惯。一次性要求和临时观察留在本批会话。`,
+    guidance: reviewGuidance,
     tools: [{
       name: "readReviewNote",
-      description: "读取这批已确认的 Note 及其原件。每份 Note 都要读取。",
+      description: "读取本批的一份笔记，以及这份笔记引用的原件。",
       parameters: { type: "object", properties: { note_id: { type: "string" } }, required: ["note_id"], additionalProperties: false },
       async execute(args) {
         if (!args || typeof args !== "object" || !("note_id" in args) || typeof args.note_id !== "string")
@@ -38,7 +48,7 @@ export async function runDreamer(o: Orchestrator, loop: AgentLoop, notificationI
   let edits: unknown[]
   try {
     await agent.send(randomUUID(), JSON.stringify({
-      ...batch, note_ids: review.note_ids, entries: current, top_level_bytes: Buffer.byteLength(markdown, "utf8"),
+      ...batch, note_ids: review.note_ids, markdown, entries: current,
     }), "queue")
     const turn = await agent.idle()
     if (readFailure) throw new Error(readFailure)

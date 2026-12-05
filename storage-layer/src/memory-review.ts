@@ -1,15 +1,16 @@
 import { randomUUID } from "node:crypto"
 import { isDeepStrictEqual } from "node:util"
-import { Conflict, ID, type Files } from "../../execution-layer/exe-part/hnu-execution/src/files.ts"
+import { Conflict, ID, type Files } from "../../execution-layer/core/src/files.ts"
 import { MemoryEntries, memoryEntryKey, type MemoryEntrySelection } from "./memory-entries.ts"
 import type { EvidenceSelection, MemoryEdit, MemoryEntryRef, MemorySource, MemoryStateOperation, VerifiedMemoryEdit } from "./memory-types.ts"
 import type { NoteWithEvidence } from "./note-evidence.ts"
-import type { NoticeItem, NotificationOutcome, OriginReceiptAck } from "../../execution-layer/exe-part/hnu-execution/src/io.ts"
-import type { Notifications } from "../../execution-layer/exe-part/hnu-execution/src/notifications.ts"
-import type { StoreError } from "../../execution-layer/exe-part/hnu-execution/src/types.ts"
+import type { NoticeItem, NotificationOutcome, OriginReceiptAck } from "../../execution-layer/core/src/io.ts"
+import type { Notifications } from "../../execution-layer/core/src/notifications.ts"
+import type { StoreError } from "../../execution-layer/core/src/types.ts"
 
 type Review = {
   notification_id: string
+  // confirmed 表示 note_ids 已固定，整理回调可按此清单读写。
   state: "pending" | "confirmed" | "deferred" | "completed"
   note_ids: string[]
   result: { reviewed_count: number; changed_entries: number } | null
@@ -26,6 +27,7 @@ type ReviewError = StoreError<"INVALID_INPUT" | "REF_NOT_FOUND" | "CONFLICT" | "
 type CompletedReview = {
   code: "OK" | "REPLAYED"; notification_id: string; state: "completed"; result: NonNullable<Review["result"]>
 }
+type RunReview = (id: string, noteIds: readonly string[]) => Promise<void>
 type ReadEvidence = (noteId: string) => Promise<NoteWithEvidence | StoreError<"INVALID_INPUT" | "REF_NOT_FOUND" | "STORE_UNAVAILABLE">>
 const submittedEdits = (submission: VerifiedMemoryEdit[]): MemoryEdit[] =>
   submission.map(({ sources, history_sources, ...edit }) => edit)
@@ -36,12 +38,12 @@ export class MemoryReviews {
   private files: Files
   private entries: MemoryEntries
   private readEvidence: ReadEvidence
-  private notices: Notifications
   private clock: () => string
   private updating: Promise<void> = Promise.resolve()
-  private running = false
+  // 首次启动前可按指定 ID 手动开批，停机后等下一次 start。
+  private lifecycle: "idle" | "running" | "stopped" = "idle"
   private timer?: ReturnType<typeof setTimeout>
-  private dreamer?: (id: string) => Promise<void>
+  private dreamer?: RunReview
   private reviewTask?: Promise<void>
   private reviewFailure?: { notification_id: string; code: "RETRYING" | "MEMORY_TOO_LARGE" }
 
@@ -49,39 +51,46 @@ export class MemoryReviews {
     this.files = files
     this.entries = new MemoryEntries(files)
     this.readEvidence = readEvidence
-    this.notices = notices
     this.clock = clock
+    // 工作台仍可读取和重投以前发出的邀请。
     notices.register("Dreamer", {
       saveAnswer: (outcome, at) => this.receiveNotificationReceipt(outcome, at),
       readAnswer: async id => answerFor(await files.getRecord<SavedReview>("memory-review", id)),
     })
   }
 
-  async start(dreamer?: (id: string) => Promise<void>): Promise<void> {
-    this.running = true
+  async start(dreamer?: RunReview): Promise<void> {
+    this.lifecycle = "idle"
     this.dreamer = dreamer
+    await this.serialize(async () => {
+      await this.entries.prepareDocument()
+      if (this.lifecycle === "idle") this.lifecycle = "running"
+    })
     await this.check()
   }
 
   async stop(): Promise<void> {
-    this.running = false
+    this.lifecycle = "stopped"
     clearTimeout(this.timer)
     await this.updating
     await this.reviewTask
   }
 
   async check(): Promise<void> {
-    const result = await this.requestMemoryReview({ notification_id: "review-" + randomUUID() })
-    if (result.code !== "OK" && result.code !== "REPLAYED") {
-      console.warn("无法检查工单笔记整理邀请", result.code)
-      this.wakeAt(Date.parse(this.clock()) + 5000)
-    }
+    await this.serialize(async () => {
+      if (this.lifecycle !== "running" || this.reviewTask) return
+      try { await this.request() }
+      catch (error) {
+        console.warn("无法检查待整理的工单笔记", error)
+        this.retryAfter(5000)
+      }
+    })
   }
 
-  private wakeAt(at: number) {
+  private retryAfter(delay: number) {
     clearTimeout(this.timer)
-    if (!this.running) return
-    this.timer = setTimeout(() => { void this.check() }, Math.max(0, at - Date.parse(this.clock())))
+    if (this.lifecycle !== "running") return
+    this.timer = setTimeout(() => { void this.check() }, delay)
     this.timer.unref()
   }
 
@@ -143,7 +152,8 @@ export class MemoryReviews {
           submission = verified
           await this.files.putRecord("memory-review", notification_id, { ...review, submission })
         }
-        const saved = await this.entries.applyReview(notification_id, submission)
+        const saved = submission.length ? await this.entries.applyReview(notification_id, submission)
+          : { code: "OK" as const, changed_entries: 0 }
         if (saved.code !== "OK") {
           if ("prepared" in saved && saved.prepared === false) {
             const { submission: _submission, ...confirmed } = review
@@ -200,28 +210,35 @@ export class MemoryReviews {
 
   private launchReview(review: SavedReview): void {
     const dreamer = this.dreamer
-    if (!this.running || !dreamer || this.reviewTask) return
+    if (this.lifecycle !== "running" || this.reviewTask) return
+    clearTimeout(this.timer)
     const { notification_id, submission } = review
     this.reviewTask = Promise.resolve().then(async () => {
       try {
-        if (submission) {
-          const result = await this.finishMemoryReview({ notification_id, edits: submittedEdits(submission) })
+        if (submission || !review.note_ids.length) {
+          const result = await this.finishMemoryReview({ notification_id, edits: submittedEdits(submission ?? []) })
           if (result.code !== "OK" && result.code !== "REPLAYED") throw new Error(result.code)
-        } else await dreamer(notification_id)
+        } else {
+          if (!dreamer) return
+          await dreamer(notification_id, review.note_ids)
+          const saved = await this.files.getRecord<SavedReview>("memory-review", notification_id)
+          if (saved?.state !== "completed") throw new Error("本批笔记尚未登记完成")
+        }
         this.reviewFailure = undefined
       } catch (error) {
         const message = error instanceof Error ? error.message : error
         this.reviewFailure = { notification_id, code: message === "MEMORY_TOO_LARGE" ? message : "RETRYING" }
         console.warn("工单笔记整理未完成", notification_id, message)
-        this.wakeAt(Date.parse(this.clock()) + 60_000)
+        this.retryAfter(60_000)
         return
       } finally { this.reviewTask = undefined }
-      if (this.running) await this.check()
+      if (this.lifecycle === "running") await this.check()
     })
   }
 
   requestMemoryReview({ notification_id }: { notification_id: string }): Promise<RequestResult> {
     return this.serialize(async () => {
+      if (typeof notification_id !== "string" || !ID.test(notification_id)) return { code: "INVALID_INPUT" }
       try { return await this.request(notification_id) }
       catch { return { code: "STORE_UNAVAILABLE" } as const }
     })
@@ -230,55 +247,49 @@ export class MemoryReviews {
   receiveNotificationReceipt({ notification_id, state, answer }: NotificationOutcome, receivedAt = this.clock()): Promise<OriginReceiptAck> {
     return this.serialize(async () => {
       if (state !== "handled" || (answer !== "allow" && answer !== "later")) throw new Error("INVALID_INPUT")
-      const first = await this.firstAnswer(notification_id, answer, receivedAt)
       const review = await this.files.getRecord<SavedReview>("memory-review", notification_id)
       if (!review) throw new Error("REF_NOT_FOUND")
+      const saved = await this.files.getRecord<ReviewAnswer>("memory-answer", notification_id)
+      if (!saved) {
+        const invitation = await this.files.getRecord<NoticeItem>("notice", notification_id)
+        if (invitation?.origin !== "Dreamer" || invitation.code !== "MEMORY_REVIEW") throw new Error("REF_NOT_FOUND")
+      }
+      const previous = saved?.answer ?? answerFor(review)
+      if (previous && previous !== answer) throw new Conflict("CONFLICT")
       if (review.state !== "pending") {
-        if (answer === answerFor(review)) {
-          if (review.state === "confirmed") this.launchReview(review)
-          return { code: "REPLAYED" }
-        }
-        throw new Conflict("CONFLICT")
+        if (review.state === "confirmed") this.launchReview(review)
+        return { code: "REPLAYED" }
       }
-      if (answer === "later") {
-        const due = Date.parse(first.received_at) + 24 * hour
-        await this.files.putRecord("memory-review", notification_id, { ...review, state: "deferred",
-          remind_after: new Date(due).toISOString() })
-        this.wakeAt(due)
-        return { code: "OK" }
-      }
-      const confirmed = { ...review, state: "confirmed" as const, note_ids: first.note_ids }
-      await this.files.putRecord("memory-review", notification_id, confirmed)
-      this.launchReview(confirmed)
+      const answered = await this.applyAnswer(review, saved ?? { answer, received_at: receivedAt })
+      if (answered.state === "confirmed") this.launchReview(answered)
       return { code: "OK" }
     })
   }
 
-  private async firstAnswer(id: string, answer: ReviewAnswer["answer"], received_at: string) {
-    const saved = await this.files.getRecord<ReviewAnswer>("memory-answer", id)
-    if (saved) {
-      if (saved.answer !== answer) throw new Conflict("CONFLICT")
-      if (saved.note_ids) return { ...saved, note_ids: saved.note_ids }
-    } else {
-      const invitation = await this.files.getRecord<NoticeItem>("notice", id)
-      if (invitation?.origin !== "Dreamer" || invitation.code !== "MEMORY_REVIEW") throw new Error("REF_NOT_FOUND")
-    }
-    const first = saved ?? { answer, received_at }
-    const decision = { ...first, note_ids: [] as string[] }
-    if (answer === "allow") {
-      try {
-        const notes = await this.pendingNotes(await this.files.listRecords<SavedReview>("memory-review"))
-        const at = Date.parse(first.received_at)
-        decision.note_ids = notes.filter(n => Date.parse(n.committed_at) <= at).map(n => n.note_id)
-      } catch (error) {
-        // 清单尚不可读时保留首次选择和时间，供原答复重投。
-        if (!saved) await this.files.putRecord("memory-answer", id, first)
-        throw error
+  private async applyAnswer(review: SavedReview, first: ReviewAnswer): Promise<SavedReview> {
+    const id = review.notification_id
+    let noteIds = first.note_ids
+    if (!noteIds) {
+      noteIds = []
+      if (first.answer === "allow") {
+        try {
+          const reviews = await this.files.listRecords<SavedReview>("memory-review")
+          const notes = await this.pendingNotes(reviews)
+          const at = Date.parse(first.received_at)
+          noteIds = notes.filter(note => Date.parse(note.committed_at) <= at).map(note => note.note_id)
+        } catch (error) {
+          // 清单尚不可读时保留首次选择和时间，供原答复重投。
+          await this.files.putRecord("memory-answer", id, first)
+          throw error
+        }
       }
+      await this.files.putRecord("memory-answer", id, { ...first, note_ids: noteIds })
     }
-    // 首次可读的固定清单与答复一并提交，随后发布批次状态。
-    await this.files.putRecord("memory-answer", id, decision)
-    return decision
+    const answered: SavedReview = first.answer === "allow"
+      ? { ...review, state: "confirmed", note_ids: noteIds }
+      : { ...review, state: "deferred", remind_after: new Date(Date.parse(first.received_at) + 24 * hour).toISOString() }
+    await this.files.putRecord("memory-review", id, answered)
+    return answered
   }
 
   private serialize<T>(action: () => Promise<T>): Promise<T> {
@@ -294,39 +305,32 @@ export class MemoryReviews {
     return notes.items.filter(note => !processed.has(note.note_id))
   }
 
-  private async request(id: string): Promise<RequestResult> {
+  private async request(id?: string): Promise<RequestResult> {
     const reviews = await this.files.listRecords<SavedReview>("memory-review")
-    const active = reviews.find(r => r.state === "pending" || r.state === "confirmed")
+    let active = reviews.find(r => r.state === "confirmed") ?? reviews.find(r => r.state === "pending")
+    if (active?.state === "pending") {
+      // 旧邀请可能已保存答复和清单，但尚未写回批次。
+      const answer = await this.files.getRecord<ReviewAnswer>("memory-answer", active.notification_id)
+      if (answer) {
+        active = await this.applyAnswer(active, answer)
+        if (active.state === "deferred") active = undefined
+      }
+    }
     if (active?.state === "confirmed") {
       this.launchReview(active)
       return { code: "REPLAYED", notification_id: active.notification_id }
     }
-    let review = active
-    if (!review) {
-      const now = this.clock()
-      const remindAfter = reviews.reduce((latest, r) =>
-        r.remind_after ? Math.max(latest, Date.parse(r.remind_after)) : latest, 0)
-      if (Date.parse(now) < remindAfter) {
-        this.wakeAt(remindAfter)
-        return { code: "OK", notification_id: null }
-      }
-      const notes = await this.pendingNotes(reviews)
-      if (!notes.length) return { code: "OK", notification_id: null }
-      const due = Date.parse(notes[0].committed_at) + 168 * hour
-      if (notes.length < 10 && Date.parse(now) < due) {
-        this.wakeAt(due)
-        return { code: "OK", notification_id: null }
-      }
-      if (await this.notices.get(id)) return { code: "CONFLICT" }
-      review = { notification_id: id, occurred_at: now, state: "pending", note_ids: [], result: null, remind_after: null }
-      await this.files.putRecord("memory-review", id, review)
+    if (this.reviewTask) return { code: "OK", notification_id: null }
+    if (id && !active && reviews.some(review => review.notification_id === id)) return { code: "REPLAYED", notification_id: id }
+    const notes = await this.pendingNotes(reviews)
+    if (!notes.length || this.lifecycle === "stopped") return { code: "OK", notification_id: null }
+    const review: SavedReview = {
+      notification_id: active?.notification_id ?? id ?? "review-" + randomUUID(),
+      occurred_at: active?.occurred_at ?? this.clock(),
+      state: "confirmed", note_ids: notes.map(note => note.note_id), result: null, remind_after: null,
     }
-    clearTimeout(this.timer)
-    // 批次先落盘。两次写入之间中断时，沿用原 ID 和邀请时间补发通知。
-    const receipt = await this.notices.record({ notification_id: review.notification_id, origin: "Dreamer",
-      code: "MEMORY_REVIEW", occurred_at: review.occurred_at, content: "要整理这批工单笔记吗？",
-      options: [{ value: "allow", label: "同意" }, { value: "later", label: "稍后" }] })
-    if (receipt.code !== "OK" && receipt.code !== "REPLAYED") return { code: receipt.code }
+    await this.files.putRecord("memory-review", review.notification_id, review)
+    this.launchReview(review)
     return { code: active ? "REPLAYED" : "OK", notification_id: review.notification_id }
   }
 }
