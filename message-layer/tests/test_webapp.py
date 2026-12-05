@@ -3836,18 +3836,18 @@ class TaskApiTest(unittest.TestCase):
 
     def test_wechat_groups_include_suggestions_and_preserve_existing_fields(self) -> None:
         self.settings.llm_enabled = False
-        self.settings.wechat_group_whitelist = ("w1",)
-        self.settings.wechat_group_aliases = {"w1": "学院通知"}
-        self.store.insert_message(msg_id="w-sample", source="wechat", group_id="w1", group_name="课程通知群", content="本周课程安排", received_at=NOW)
+        self.settings.wechat_group_whitelist = ("w1@chatroom",)
+        self.settings.wechat_group_aliases = {"w1@chatroom": "学院通知"}
+        self.store.insert_message(msg_id="w-sample", source="wechat", group_id="w1@chatroom", group_name="课程通知群", content="本周课程安排", received_at=NOW)
         with mock.patch("noticehub.web.webapp.wechat_locate_storage", return_value=Path(self.tmp.name)), mock.patch(
-            "noticehub.web.webapp.wechat_group_names", return_value={"w1": "课程通知群", "w2": "社团活动群"}
+            "noticehub.web.webapp.wechat_group_names", return_value={"w1@chatroom": "课程通知群", "w2@chatroom": "社团活动群"}
         ):
             result = self._get("/api/wechat/groups", "secret")
         self.assertTrue(result["ok"])
         self.assertEqual(result["suggest_source"], "heuristic")
-        first = next(row for row in result["groups"] if row["id"] == "w1")
+        first = next(row for row in result["groups"] if row["id"] == "w1@chatroom")
         self.assertEqual({key: first[key] for key in ("id", "name", "alias", "selected")}, {
-            "id": "w1", "name": "课程通知群", "alias": "学院通知", "selected": True,
+            "id": "w1@chatroom", "name": "课程通知群", "alias": "学院通知", "selected": True,
         })
         self.assertEqual(first["category"], "course")
         self.assertTrue(first["suggested"])
@@ -3909,30 +3909,30 @@ class TaskApiTest(unittest.TestCase):
     def test_wechat_suggestions_receive_recent_stored_message_samples(self) -> None:
         self.settings.llm_enabled = True
         self.settings.llm_backend = "codebuddy"
-        self.store.insert_message(msg_id="w-old", source="wechat", group_id="w1", group_name="课程群", content="旧消息", received_at=NOW - dt.timedelta(days=1))
-        self.store.insert_message(msg_id="w-new", source="wechat", group_id="w1", group_name="课程群", content="最近课程安排", received_at=NOW)
+        self.store.insert_message(msg_id="w-old", source="wechat", group_id="w1@chatroom", group_name="课程群", content="旧消息", received_at=NOW - dt.timedelta(days=1))
+        self.store.insert_message(msg_id="w-new", source="wechat", group_id="w1@chatroom", group_name="课程群", content="最近课程安排", received_at=NOW)
         captured: dict[str, object] = {}
         def classify(_settings, groups, samples):
             captured["samples"] = samples
             return [{"group_id": groups[0]["group_id"], "category": "course", "reason": "课程样本", "suggested": True}]
         webapp.group_suggest._clear_caches()
         with mock.patch("noticehub.web.webapp.wechat_locate_storage", return_value=Path(self.tmp.name)), mock.patch(
-            "noticehub.web.webapp.wechat_group_names", return_value={"w1": "课程群"}
+            "noticehub.web.webapp.wechat_group_names", return_value={"w1@chatroom": "课程群"}
         ), mock.patch("noticehub.receivers.qq.group_suggest._llm", side_effect=classify):
             result = self._get("/api/wechat/groups", "secret")
         self.assertTrue(result["ok"])
-        self.assertEqual(captured["samples"], {"w1": ["最近课程安排", "旧消息"]})
+        self.assertEqual(captured["samples"], {"w1@chatroom": ["最近课程安排", "旧消息"]})
         self.assertEqual(result["groups"][0]["source"], "llm")
 
     def test_recommendation_failure_keeps_group_list_and_returns_human_fallback(self) -> None:
         self.settings.llm_enabled = False
         with mock.patch("noticehub.web.webapp.wechat_locate_storage", return_value=Path(self.tmp.name)), mock.patch(
-            "noticehub.web.webapp.wechat_group_names", return_value={"w1": "课程通知群"}
+            "noticehub.web.webapp.wechat_group_names", return_value={"w1@chatroom": "课程通知群"}
         ), mock.patch("noticehub.web.webapp.group_suggest.suggest_for_source", side_effect=RuntimeError("synthetic")):
             result = self._get("/api/wechat/groups", "secret")
         self.assertTrue(result["ok"])
         self.assertIn("关键词", result["suggest_error"])
-        self.assertEqual(result["groups"][0]["id"], "w1")
+        self.assertEqual(result["groups"][0]["id"], "w1@chatroom")
         self.assertEqual(result["groups"][0]["category"], "course")
 
     def test_wechat_windows_setup_lists_message_index_if_contact_is_unreadable(self) -> None:
@@ -3958,23 +3958,24 @@ class TaskApiTest(unittest.TestCase):
         storage = Path(self.tmp.name)
         with mock.patch("noticehub.web.webapp.wechat_locate_storage", return_value=storage), mock.patch(
             "noticehub.web.webapp.wechat_group_names",
-            return_value={"w1": "乙群", "w2": "甲群", "w3": "丙群"},
+            return_value={"w1@chatroom": "乙群", "w2@chatroom": "甲群", "w3@chatroom": "丙群"},
         ), mock.patch(
             "noticehub.web.webapp.wechat_saved_key", return_value=b"k" * 32
         ), mock.patch(
-            "noticehub.web.webapp.wechat_conversation_activity", return_value={"w1": 300, "w3": 100}
+            "noticehub.web.webapp.wechat_conversation_activity",
+            return_value={"w1@chatroom": 300, "w3@chatroom": 100},
         ):
             result = self._get("/api/wechat/groups", "secret")
         self.assertTrue(result["ok"])
         # 有发言时间的按时间倒序，没读到的按名称排在后面。
-        self.assertEqual([row["id"] for row in result["groups"]], ["w1", "w3", "w2"])
+        self.assertEqual([row["id"] for row in result["groups"]], ["w1@chatroom", "w3@chatroom", "w2@chatroom"])
 
     def test_wechat_groups_activity_failure_keeps_name_order(self) -> None:
         self.settings.llm_enabled = False
         storage = Path(self.tmp.name)
         with mock.patch("noticehub.web.webapp.wechat_locate_storage", return_value=storage), mock.patch(
             "noticehub.web.webapp.wechat_group_names",
-            return_value={"w1": "B 群", "w2": "A 群"},
+            return_value={"w1@chatroom": "B 群", "w2@chatroom": "A 群"},
         ), mock.patch(
             "noticehub.web.webapp.wechat_saved_key", return_value=b"k" * 32
         ), mock.patch(
@@ -3982,7 +3983,46 @@ class TaskApiTest(unittest.TestCase):
         ):
             result = self._get("/api/wechat/groups", "secret")
         self.assertTrue(result["ok"])
-        self.assertEqual([row["id"] for row in result["groups"]], ["w2", "w1"])
+        self.assertEqual([row["id"] for row in result["groups"]], ["w2@chatroom", "w1@chatroom"])
+
+    def test_wechat_groups_drop_strangers_without_message_records(self) -> None:
+        # 联系人库里有大量群成员之类的陌生人：只保留群聊、有消息记录的会话和已订阅的。
+        self.settings.llm_enabled = False
+        storage = Path(self.tmp.name)
+        with mock.patch("noticehub.web.webapp.wechat_locate_storage", return_value=storage), mock.patch(
+            "noticehub.web.webapp.wechat_group_names",
+            return_value={
+                "g1@chatroom": "课程群",
+                "wxid_friend": "老朋友",
+                "wxid_stranger": "群里的人",
+                "gh_notice": "公众号",
+            },
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_saved_key", return_value=b"k" * 32
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_conversation_activity",
+            return_value={"g1@chatroom": 200, "wxid_friend": 100},
+        ):
+            result = self._get("/api/wechat/groups", "secret")
+        self.assertTrue(result["ok"])
+        self.assertEqual([row["id"] for row in result["groups"]], ["g1@chatroom", "wxid_friend"])
+
+    def test_wechat_groups_keep_saved_subscription_even_without_activity(self) -> None:
+        self.settings.llm_enabled = False
+        self.settings.wechat_group_whitelist = ("wxid_saved",)
+        storage = Path(self.tmp.name)
+        with mock.patch("noticehub.web.webapp.wechat_locate_storage", return_value=storage), mock.patch(
+            "noticehub.web.webapp.wechat_group_names",
+            return_value={"wxid_saved": "已订阅的人", "wxid_stranger": "群里的人"},
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_saved_key", return_value=b"k" * 32
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_conversation_activity", return_value={}
+        ):
+            result = self._get("/api/wechat/groups", "secret")
+        self.assertTrue(result["ok"])
+        self.assertEqual([row["id"] for row in result["groups"]], ["wxid_saved"])
+        self.assertTrue(result["groups"][0]["selected"])
 
     def test_wechat_groups_require_token(self) -> None:
         status, _, _ = self._raw_request("/api/wechat/groups", token="")
@@ -3996,7 +4036,7 @@ class TaskApiTest(unittest.TestCase):
             "noticehub.web.webapp.wechat_reader_platform", return_value="windows"
         ), mock.patch("noticehub.web.webapp.wechat_manual_key", return_value=None), mock.patch(
             "noticehub.web.webapp.wechat_resolve_account_key", return_value=b"k" * 32
-        ), mock.patch("noticehub.web.webapp.wechat_group_names", return_value={"w1": "课程群"}), mock.patch(
+        ), mock.patch("noticehub.web.webapp.wechat_group_names", return_value={"w1@chatroom": "课程群"}), mock.patch(
             "noticehub.web.webapp.wechat_message_store_conversations"
         ) as fallback:
             result = self._get("/api/wechat/groups?setup=1", "secret")

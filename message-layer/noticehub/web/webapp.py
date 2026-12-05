@@ -3216,6 +3216,14 @@ class _Handler(
             except Exception:  # noqa: BLE001 - 排序是增强，不是列表的前提
                 LOGGER.warning("读取微信会话活跃时间失败，退回按名称排序", exc_info=True)
                 activity = {}
+        # 联系人库里有大量群成员之类的陌生人：订阅列表只放「群聊 + 有本地消息记录的会话」，
+        # 已保存的订阅和填过备注的始终保留。活跃时间整个读不到时按群聊 + 已订阅收窄，
+        # 和上万的陌生人列表相比，宁可少列也不让用户没法挑。
+        keep_ids = set(whitelist) | {gid for gid, alias in aliases.items() if str(alias).strip()}
+        groups = [
+            row for row in groups
+            if str(row["id"]).endswith("@chatroom") or str(row["id"]) in activity or str(row["id"]) in keep_ids
+        ]
         if activity:
             groups.sort(key=lambda item: (-activity.get(str(item["id"]), 0), str(item.get("name") or "")))
         payload: dict[str, Any] = {"ok": True, "groups": groups, "suggest_source": suggest_source, "suggest_error": suggest_error}
