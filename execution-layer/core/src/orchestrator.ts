@@ -11,6 +11,7 @@ import { Notifications } from "./notifications.ts"
 import { MemoryReviews } from "./memory-review.ts"
 import { MessageTools } from "./message-tools.ts"
 import { readNoteEvidence, readNoteWithEvidence } from "./note-evidence.ts"
+import { formatRouterEnv, formatWorkerEnv } from "./context.ts"
 import { loadRolePrompt, loadTurnGuidance } from "./prompts.ts"
 import { skillTool } from "./skills.ts"
 import { registerWorkerInput, routerTools, workerTools, NATIVE_TOOLS } from "./tools.ts"
@@ -170,9 +171,15 @@ export class Orchestrator {
       reviewed: () => { requestedReview = true }, msg: this.store, tickets: this.tickets, notices: this.notices,
       packageId, routerSessionId: sessionId, newTicketId: ticketId, searched: { value: false },
     })
+    const guidanceKind = notification ? "route-review" : "route"
     const end = await this.routerSlots.run(async () => {
-      const agent = await this.spawn({ sessionId, role: "router", cwd: this.superdot, ...await this.rolePrompt("router"),
-        guidance: await loadTurnGuidance(notification ? "route-review" : "route"), tools: [...tools, skillTool(this.superdot)] })
+      const role = await this.rolePrompt("router")
+      const env = formatRouterEnv({ superdot: this.superdot, newTicketId: ticketId })
+      const agent = await this.spawn({
+        sessionId, role: "router", cwd: this.superdot, ...role,
+        context: { env, ...role.context },
+        guidanceKind, guidance: await loadTurnGuidance(guidanceKind), tools: [...tools, skillTool(this.superdot)],
+      })
       try {
         await agent.send(decisionId, JSON.stringify(binding), "queue")
         return await agent.idle()
@@ -423,7 +430,7 @@ export class Orchestrator {
     if (input.kind === "confirm") {
       const base = await this.workerSpec(ticketId, input.note.note_id)
       await mkdir(base.cwd, { recursive: true })
-      const spec = { ...base, role: "note" as const, prompt: input.prompt, tools: [input.tool], worker: base }
+      const spec = { ...base, role: "note" as const, prompt: input.prompt, guidanceKind: "confirm-note", tools: [input.tool], worker: base }
       const agent = await this.spawn(spec)
       try {
         const requestId = "note-" + deliveryRequestId(sessionId, "confirm", input.note.operation_id) + "-" + attempt
@@ -461,10 +468,15 @@ export class Orchestrator {
     const spec = await this.workerSpec(ticketId, binding.note_id, followup)
     if (input.kind === "operation") {
       const operation = (await this.files.operation(input.operation_id))?.operation
-      if (operation === "supplement" || operation === "feedback" || operation === "resume" || operation === "recover" || operation === "merge")
-        spec.guidance = await loadTurnGuidance(operation) + "\n原操作：" + this.files.operationPath(input.operation_id)
+      if (operation === "supplement" || operation === "feedback" || operation === "resume" || operation === "recover" || operation === "merge") {
+        spec.guidanceKind = operation
+        spec.guidanceMeta = ["原操作文件：" + this.files.operationPath(input.operation_id)]
+        spec.guidance = await loadTurnGuidance(operation)
+      }
     } else {
-      spec.guidance = await loadTurnGuidance(followup ? "attach" : input.kind)
+      const kind = followup ? "attach" : input.kind
+      spec.guidanceKind = kind
+      spec.guidance = await loadTurnGuidance(kind)
     }
     const exists = await this.loop.exists(sessionId)
     const agent = exists ? await this.loop.resume(spec) : await this.loop.create(spec)
@@ -483,14 +495,20 @@ export class Orchestrator {
 
   private async workerSpec(ticketId: string, boundNoteId: string, pendingInput?: { packageId: string; nodeId: string }): Promise<AgentSpec> {
     const sessionId = workerSessionId(ticketId)
+    const workspace = this.workspace(ticketId)
     const tools = workerTools({
       msg: this.store, tickets: this.tickets, notices: this.notices, ticketId,
-      workspace: this.workspace(ticketId), superdot: this.superdot, noteId: boundNoteId, sessionId, pendingInput,
+      workspace, superdot: this.superdot, noteId: boundNoteId, sessionId, pendingInput,
       authorizeDownload: async raw => Boolean(await this.files.getRecord("download-approval", key(ticketId, raw))),
       readNoteWithEvidence: this.readNoteWithEvidence,
     })
-    return { sessionId, role: "worker", cwd: this.workspace(ticketId), ...await this.rolePrompt("worker"),
-      tools: [...tools, skillTool(this.superdot)] }
+    const role = await this.rolePrompt("worker")
+    const env = formatWorkerEnv({ ticketId, sessionId, superdot: this.superdot, ticketPath: this.files.ticketPath(ticketId), workspace })
+    return {
+      sessionId, role: "worker", cwd: workspace, ...role,
+      context: { env, ...role.context },
+      tools: [...tools, skillTool(this.superdot)],
+    }
   }
 
   async nativeWorkerSpec(sessionId: string): Promise<AgentSpec | undefined> {
@@ -502,11 +520,11 @@ export class Orchestrator {
       ref.kind === "session" && ref.role === "worker" && ref.id === sessionId))) return
     const boundNoteId = "n-" + ticketId + "-" + randomUUID()
     const spec = await this.workerSpec(ticketId, boundNoteId)
-    const binding = "当前工单会话绑定：" + JSON.stringify({
+    const envBinding = "当前工单会话绑定：" + JSON.stringify({
       ticket_id: ticketId, session_id: sessionId, superdot: this.superdot, ticket_path: this.files.ticketPath(ticketId),
-      workspace: spec.cwd, note_id: boundNoteId,
+      workspace: spec.cwd,
     })
-    spec.resources = [binding, spec.resources].filter(Boolean).join("\n\n")
+    spec.resources = [envBinding, spec.resources].filter(Boolean).join("\n\n")
     return spec
   }
 

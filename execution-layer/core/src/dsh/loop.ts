@@ -6,6 +6,9 @@ import type { Agent as DshAgent, AgentHandle } from "@deepseek-ai/dsh-agent"
 import { createUserMessage, freezeMessage, MessageId, type UserMessage } from "@deepseek-ai/dsh-llm"
 import { SessionId } from "@deepseek-ai/dsh-session"
 import type {} from "@deepseek-ai/dsh-session-persistence"
+import {
+  desiredContextSlots, formatFinishEnvelope, formatTurnEnvelope, planContextDelta, type SlotDigests,
+} from "../context.ts"
 import type { RouterBinding, WorkerBinding } from "../io.ts"
 import type { Agent, AgentLoop, AgentSpec, RunEnd, Tool } from "../ports.ts"
 import { NATIVE_TOOLS } from "../tools.ts"
@@ -16,17 +19,37 @@ import { CONFIRMED_NOTE_TOOL } from "../confirmed-notes.ts"
 import { agentPresets, ROLE_PRESETS } from "./presets.ts"
 
 declare module "@deepseek-ai/dsh-llm" {
-  interface MessageSourceMap { "hnu-exec": { kind: "hnu-exec"; form: "relay" | "instructions" } }
+  interface MessageSourceMap {
+    "hnu-exec": { kind: "hnu-exec"; form: "relay" | "instructions" | "context"; digests?: SlotDigests }
+  }
 }
 
 const msgId = (requestId: string): string => MessageId(`hnu-exec:${requestId}`)
-const instruction = (guidance: string) => ({ type: "text" as const,
-  text: `HNU 本轮说明（由宿主提供）\n受理时间 ${new Date().toISOString()}\n\n${guidance}` })
-const RESOURCES = "hnu:resources"
+const instruction = (kind: string, guidance: string, meta?: string[]) => ({
+  type: "text" as const,
+  text: formatTurnEnvelope({ kind, guidance, acceptedAt: new Date().toISOString(), meta }),
+})
 
-function isHnuResources({ source }: UserMessage): boolean {
-  return source.kind === "runtime-context" && "sections" in source
-    && source.sections.length === 1 && source.sections[0].name === RESOURCES
+function retainedSlotDigests(session: DshAgent["session"]): SlotDigests {
+  const digests: SlotDigests = {}
+  for (const seq of session.surface.nodes) {
+    const event = session.eventAt(seq)
+    if (event?.type !== "user/message") continue
+    const source = event.data.source
+    if (source.kind === "hnu-exec" && source.form === "context" && source.digests) {
+      Object.assign(digests, source.digests)
+    }
+  }
+  return digests
+}
+
+function buildContextMessage(spec: AgentSpec, session: DshAgent["session"]): UserMessage | undefined {
+  const delta = planContextDelta(desiredContextSlots(spec), retainedSlotDigests(session))
+  if (!delta) return undefined
+  return createUserMessage({
+    content: [{ type: "text", text: delta.blocks.join("\n\n") }],
+    source: { kind: "hnu-exec", form: "context", digests: delta.digests },
+  })
 }
 
 function isTrajectoryInput({ source }: UserMessage, role: AgentSpec["role"]): boolean {
@@ -37,11 +60,9 @@ function isTrajectoryInput({ source }: UserMessage, role: AgentSpec["role"]): bo
 function sessionPrompt(agent: DshAgent, spec: AgentSpec, review?: string): { text: string; migrate: boolean } {
   const history = agent.session.deriveMessages()
   const head = history[0]
-  const migrated = spec.role === "dreamer"
-    ? history.length > 0 && history.every(message => message.role !== "user" || !message.content.length
-        || isTrajectoryInput(message, spec.role) || String(message.source.kind) === "compact-checkpoint")
-    : history.some(message => message.role === "user" && isHnuResources(message))
-  if (migrated && head?.role === "system" && head.content[0]?.type === "text")
+  const hasLegacyForeign = history.some(message => message.role === "user" && message.content.length > 0
+    && !isTrajectoryInput(message, spec.role) && String(message.source.kind) !== "compact-checkpoint")
+  if (history.length > 0 && !hasLegacyForeign && head?.role === "system" && head.content[0]?.type === "text")
     return { text: head.content[0].text, migrate: false }
 
   // 旧会话的原始事件仍可追溯。首次按 HNU 组装时，从模型视图移除旧宿主自动注入。
@@ -136,7 +157,7 @@ export class DshAgentLoop implements AgentLoop {
     const nativeGuidance = spec.role === "worker" ? await loadTurnGuidance("native") : undefined
     const reviewGuidance = spec.role === "dreamer" ? await loadTurnGuidance("dreamer-review") : undefined
     const finish = spec.role === "router" || spec.role === "worker"
-      ? await loadTurnGuidance(spec.role === "router" ? "route-finish" : "worker-finish") : undefined
+      ? formatFinishEnvelope(await loadTurnGuidance(spec.role === "router" ? "route-finish" : "worker-finish")) : undefined
     const current: { spec: AgentSpec; phase?: WorkerPhase } = { spec }
     let note: AgentSpec | undefined
     const pending = new Map<string, AgentSpec>()
@@ -156,30 +177,29 @@ export class DshAgentLoop implements AgentLoop {
       name: "hnu-exec", order: 0, interpolate: false, complete: true,
       text: prompt.text,
     })
-    if (spec.role !== "dreamer") {
-      agentCtx.systemPrompt.context({
-        name: RESOURCES, order: 0, interpolate: false, required: true,
-        text: () => "## 当前 HNU 资料\n\n" + (current.spec.resources || "当前没有工单模板、技能索引或用户记忆。"),
-      })
-    }
     agentCtx.on("agent/inbox/claimed", ({ message }) => {
       const summary = pending.get(message.id)
       if (summary) { pending.delete(message.id); note = summary }
       else if (current.phase && String(message.id).startsWith("hnu-exec:note-")) staleNotes.add(message.id)
       else if (nativeGuidance && message.source.kind === "user") note = undefined
     })
-    agentCtx.on("agent/pre-step", async ({ messages: claimed }, next) => {
+    agentCtx.on("agent/pre-step", async ({ messages: claimed, step }, next) => {
       const decision = await next()
       if (decision.kind !== "enter") return decision
       const stale = new Set(claimed.filter(message => staleNotes.delete(message.id)).map(message => message.id))
       if (stale.size && claimed.every(message => stale.has(message.id))) return { kind: "reject" }
       const admitted = new Set(decision.messages.map(message => message.id))
-      const messages = claimed.filter(message => admitted.has(message.id) && !stale.has(message.id)
+      const incoming = claimed.filter(message => admitted.has(message.id) && !stale.has(message.id)
         && isTrajectoryInput(message, spec.role))
-      if (!note && nativeGuidance && messages.some(message => message.source.kind === "user")) {
-        messages.push(createUserMessage({ source: { kind: "hnu-exec", form: "instructions" }, content: [instruction(nativeGuidance)] }))
+      const messages: UserMessage[] = []
+      if (spec.role !== "dreamer" && !note && (incoming.length > 0 || step > 1)) {
+        const context = buildContextMessage(current.spec, agent.session)
+        if (context) messages.push(context)
       }
-      messages.push(...decision.messages.filter(isHnuResources))
+      messages.push(...incoming)
+      if (!note && nativeGuidance && incoming.some(message => message.source.kind === "user")) {
+        messages.push(createUserMessage({ source: { kind: "hnu-exec", form: "instructions" }, content: [instruction("native", nativeGuidance)] }))
+      }
       return { ...decision, messages, ...(prompt.migrate ? { startsRequestSeries: true } : {}) }
     }, { prepend: true })
     if (prompt.migrate) {
@@ -275,9 +295,11 @@ export class DshAgentLoop implements AgentLoop {
         if (await holds(ctx, agent, requestId)) { await ctx.sessionPersistence.flush(); return }
         const content: UserMessage["content"] = [{ type: "text", text }]
         const guidance = note?.prompt ?? spec.guidance
+        const kind = note ? "confirm-note" : (spec.guidanceKind ?? "turn")
+        const meta = note ? undefined : spec.guidanceMeta
         const message = freezeMessage({
           id: msgId(requestId), role: "user",
-          content: guidance ? [...content, instruction(guidance)] : content,
+          content: guidance ? [...content, instruction(kind, guidance, meta)] : content,
           source: { kind: "hnu-exec", form: "relay" },
         })
         if (mode === "steer") agent.steer(message); else agent.followup(message)

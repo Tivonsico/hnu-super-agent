@@ -82,18 +82,18 @@ export function routerTools(ctx: RouterCtx): Tool[] {
     readPackage(ctx), readRawInBatch(ctx),
     {
       name: "readCandidateTickets",
-      description: "列出全部可见工单的标题与简述，供判断新建或归入。",
+      description: "列出全部可见工单的标题、简述与最近消息包引用，供判断新建或归入。",
       parameters: obj({}, []),
       execute: async () => { ctx.searched.value = true; return ctx.tickets.candidates() },
     },
     {
       name: "createTicket",
-      description: "先读消息包并查询候选。确定是独立任务后，用本轮包号和拟定工单号创建。只记录原始诉求。标题点出任务对象，简述交付目标，requirement 保留会影响结果的事实和约束。",
+      description: "先调用 readCandidateTickets，确认属独立任务后用本轮 package_id 和 new_ticket_id 建单。只记录原始诉求与约束，不写实施计划。",
       parameters: obj({
         package_id: { ...str, const: ctx.packageId }, ticket_id: { ...id, const: ctx.newTicketId },
-        title: { ...str, description: "读者能从标题辨认这件事。" },
-        description: { ...str, description: "用户要得到什么，便于对照其他工单。" },
-        requirement: { ...str, description: "来自原消息的任务和约束，留给 Worker 执行。" },
+        title: { ...str, description: "读者能从标题一眼辨认这件事。" },
+        description: { ...str, description: "用户要得到什么，便于与其他工单对照。" },
+        requirement: { ...str, description: "来自原消息的任务要求、时间与约束。" },
       },
         ["package_id", "ticket_id", "title", "description", "requirement"]),
       execute: a => {
@@ -180,7 +180,7 @@ export function workerTools(ctx: WorkerCtx): Tool[] {
     readPackage(ctx), readRawInBatch(ctx),
     {
       name: "readNoteWithEvidence",
-      description: "仅在追溯记忆来源时使用，传记忆条目明确引用的正式 Note ID；当前交付绑定中的 note_id 不是已发布笔记。",
+      description: "仅在核查记忆条目的原始出处时使用，传入记忆中引用的正式 Note ID；交付绑定中的 note_id 不是已发布笔记，切勿调用读取。",
       parameters: obj({ note_id: id }, ["note_id"]),
       execute: a => ctx.readNoteWithEvidence((a as { note_id: string } | null)?.note_id ?? ""),
     },
@@ -221,13 +221,13 @@ export function workerTools(ctx: WorkerCtx): Tool[] {
     },
     {
       name: "publishResult",
-      description: "把能直接采用的成果交到工单。单个数值用 value，稿件、文件和其他答案用 content。工具确认交付后本轮结束。",
+      description: "交付本版唯一可直接采用的成果：单个数值填 value，其余填 content。确认后结束本轮。",
       parameters: obj({
         node_id: { ...str, description: "本工单尚未使用的节点 ID。" },
-        value: { type: "number", description: "用户只问一个数值时，填写已核实的数值。宿主直接交付数值，无需正文或回执。" },
-        content: { ...str, description: "写可直接使用的成品正文、实质结论或随文件交付的说明。代写按原读者的用法交完整稿件。查询给出结果及采用它所需的范围。附文件时写真实文件名和文件提供的内容。任务复述和完成声明留在正文之外。" },
-        receipt: { ...str, description: "能帮助委托人定位是哪份成果、看到本版关键变化或采用成果时填写。先点出成果或文件名称再写变化，避免复述任务或成稿。可以直接给答案时省略。" },
-        artifacts: { type: "array", items: str, description: "本次交付且已写在工作区 artifacts/ 的文件名。文字已在 content 交付时无需另存。新版文件使用新名字。" },
+        value: { type: "number", description: "用户只问单个确定数值时填写，宿主直接交付。" },
+        content: { ...str, description: "可直接使用的成品正文或结论；附带 artifacts 文件时，写明真实文件名、文件包含的内容与关键变化，无需照抄长文件全文。不写完成声明、过程解释或备选版本。" },
+        receipt: { ...str, description: "通知栏定位摘要：只要填写，就必须先点出成果名称或新版文件名，再一句话说清本版关键变化；可直接给答案时省略。" },
+        artifacts: { type: "array", items: str, description: "本次写入工作区 artifacts/ 的新文件名（改版必须换新名字）；纯文字无需填写。" },
       }, ["node_id"]),
       execute: async a => {
         const { node_id, value, content, receipt, artifacts = [] } = (a ?? {}) as {

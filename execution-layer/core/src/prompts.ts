@@ -1,7 +1,8 @@
-// 基础角色、会话资料与当前阶段说明。
+// 分层提示词文件系统加载器：共用背景、角色手册与回合指令懒加载。
 import { readFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
+import type { ContextMap } from "./context.ts"
 import { Files } from "./files.ts"
 import type { Prompts } from "./orchestrator.ts"
 import type { AgentSpec } from "./ports.ts"
@@ -9,40 +10,76 @@ import { loadSkillIndex } from "./skills.ts"
 
 const here = dirname(fileURLToPath(import.meta.url))
 const promptsDir = join(here, "..", "prompts")
+const SHARED_FILES = ["world.md", "protocol.md", "style.md"] as const
 
-export const loadRoleTemplate = async (role: AgentSpec["role"]): Promise<string> =>
-  (await readFile(join(promptsDir, `${role}.md`), "utf8")).trim()
+export type TurnKind =
+  | "route" | "route-review" | "route-finish"
+  | "package" | "attach" | "supplement" | "feedback"
+  | "resume" | "recover" | "merge" | "download" | "notification" | "native" | "worker-finish"
+  | "dreamer-review"
 
-function memoryContext({ markdown, path }: { markdown: string; path: string }): string {
-  if (!markdown) return ""
-  return `## 用户记忆（MEMORY.md）\n用 \`read\` 读取相关文档时，以 \`${dirname(path)}\` 为基准。例外条目的 applies_when 写适用条件，rule 指向一般规则。场景明确匹配时采用例外。场景不匹配或无法确认时，采用适用于本单的一般规则。\n\n${markdown}`
+const TURN_PATHS: Record<TurnKind, string> = {
+  route: "router/route.md",
+  "route-review": "router/route-review.md",
+  "route-finish": "router/finish.md",
+  package: "worker/package.md",
+  attach: "worker/attach.md",
+  supplement: "worker/supplement.md",
+  feedback: "worker/feedback.md",
+  resume: "worker/resume.md",
+  recover: "worker/recover.md",
+  merge: "worker/merge.md",
+  download: "worker/download.md",
+  notification: "worker/notification.md",
+  native: "worker/native.md",
+  "worker-finish": "worker/finish.md",
+  "dreamer-review": "dreamer/review.md",
 }
 
 const read = async (path: string): Promise<string> => {
   try { return (await readFile(path, "utf8")).trim() } catch { return "" }
 }
 
-export async function loadRolePrompt(files: Files, role: keyof Prompts, template?: string): Promise<Pick<AgentSpec, "prompt" | "resources">> {
+export const loadSharedPrompt = async (): Promise<string> =>
+  (await Promise.all(SHARED_FILES.map(file => read(join(promptsDir, "shared", file))))).filter(Boolean).join("\n\n")
+
+export const loadRoleTemplate = async (role: AgentSpec["role"]): Promise<string> =>
+  (await readFile(join(promptsDir, "roles", `${role}.md`), "utf8")).trim()
+
+function memoryContext({ markdown, path }: { markdown: string; path: string }): string {
+  if (!markdown) return ""
+  return `## 用户记忆（MEMORY.md）\n用 \`read\` 读取相关文档时，以 \`${dirname(path)}\` 为基准。\n\n${markdown}`
+}
+
+export async function loadRolePrompt(
+  files: Files,
+  role: keyof Prompts,
+  template?: string,
+): Promise<Pick<AgentSpec, "prompt" | "context" | "resources">> {
   const resources = join(files.superdot, "resources")
   const [shared, base, ticket, skills, memory] = await Promise.all([
-    template === undefined ? read(join(promptsDir, "shared.md")) : "",
-    template ?? read(join(resources, "templates", role + ".md")).then(text => text || loadRoleTemplate(role)),
+    template === undefined ? loadSharedPrompt() : "",
+    template ?? read(join(resources, "templates", `${role}.md`)).then(text => text || loadRoleTemplate(role)),
     role === "worker" ? read(join(resources, "templates", "ticket.md")) : "",
     loadSkillIndex(files.superdot),
     files.readUserMemory(),
   ])
-  return { prompt: [shared, base].filter(Boolean).join("\n\n---\n\n"),
-    resources: [ticket, skills, memoryContext(memory)].filter(Boolean).join("\n\n---\n\n") }
+  const memoryText = memoryContext(memory)
+  const context: ContextMap = {}
+  if (ticket) context.template = ticket
+  if (skills) context.skills = skills
+  if (memoryText) context.memory = memoryText
+  return {
+    prompt: [shared, base].filter(Boolean).join("\n\n---\n\n"),
+    context,
+    resources: [ticket, skills, memoryText].filter(Boolean).join("\n\n---\n\n"),
+  }
 }
 
-type TurnKind = "route" | "route-review" | "package" | "attach" | "supplement" | "feedback"
-  | "resume" | "recover" | "merge" | "download" | "notification" | "native" | "route-finish" | "worker-finish" | "dreamer-review"
-
 export async function loadTurnGuidance(kind: TurnKind): Promise<string> {
-  const guide = await readFile(join(promptsDir, "turns.md"), "utf8")
-  const section = guide.split(/^## /m).find(line => line.startsWith(kind + "\n"))
-  if (!section) throw new Error("missing guidance: " + kind)
-  return section.slice(kind.length + 1).trim()
+  const rel = TURN_PATHS[kind]
+  if (!rel) throw new Error("missing guidance: " + kind)
+  return (await readFile(join(promptsDir, "turns", rel), "utf8")).trim()
 }
 
 export async function loadPrompts(superdot: string): Promise<Prompts> {
