@@ -1,5 +1,6 @@
 // AgentLoop 的 DSH 实现：把执行层的 AgentSpec 映射到真实的 DSH Agent 生命周期。
 // 工具注册、提示词段、工具名限制都在 setup 内完成，投递复用 DSSA 的幂等做法。
+import { join } from "node:path"
 import { setTimeout } from "node:timers/promises"
 import type { Context } from "@deepseek-ai/cordis"
 import type { Agent as DshAgent, AgentHandle } from "@deepseek-ai/dsh-agent"
@@ -7,14 +8,15 @@ import { createUserMessage, freezeMessage, MessageId, type UserMessage } from "@
 import { SessionId } from "@deepseek-ai/dsh-session"
 import type {} from "@deepseek-ai/dsh-session-persistence"
 import {
-  desiredContextSlots, formatFinishEnvelope, formatTurnEnvelope, planContextDelta, type SlotDigests,
+  contextUpdate, finishGuidance, toolCompletion, turnInstruction, turnParts, type SlotDigests,
 } from "../context.ts"
 import type { RouterBinding, WorkerBinding } from "../io.ts"
 import type { Agent, AgentLoop, AgentSpec, RunEnd, Tool } from "../ports.ts"
 import { NATIVE_TOOLS } from "../tools.ts"
-import { loadTurnGuidance } from "../prompts.ts"
 import type { EvidenceRef } from "../types.ts"
 
+import { ID } from "../ids.ts"
+import { checkNativePath } from "./paths.ts"
 import { CONFIRMED_NOTE_TOOL } from "../confirmed-notes.ts"
 import { agentPresets, ROLE_PRESETS } from "./presets.ts"
 
@@ -25,11 +27,6 @@ declare module "@deepseek-ai/dsh-llm" {
 }
 
 const msgId = (requestId: string): string => MessageId(`hnu-exec:${requestId}`)
-const instruction = (kind: string, guidance: string, meta?: string[]) => ({
-  type: "text" as const,
-  text: formatTurnEnvelope({ kind, guidance, acceptedAt: new Date().toISOString(), meta }),
-})
-
 function retainedSlotDigests(session: DshAgent["session"]): SlotDigests {
   const digests: SlotDigests = {}
   for (const seq of session.surface.nodes) {
@@ -44,10 +41,10 @@ function retainedSlotDigests(session: DshAgent["session"]): SlotDigests {
 }
 
 function buildContextMessage(spec: AgentSpec, session: DshAgent["session"]): UserMessage | undefined {
-  const delta = planContextDelta(desiredContextSlots(spec), retainedSlotDigests(session))
+  const delta = contextUpdate(spec, retainedSlotDigests(session))
   if (!delta) return undefined
   return createUserMessage({
-    content: [{ type: "text", text: delta.blocks.join("\n\n") }],
+    content: [{ type: "text", text: delta.text }],
     source: { kind: "hnu-exec", form: "context", digests: delta.digests },
   })
 }
@@ -57,7 +54,7 @@ function isTrajectoryInput({ source }: UserMessage, role: AgentSpec["role"]): bo
   return kind === "hnu-exec" || (role === "worker" && (kind === "user" || kind === "tool-jobs"))
 }
 
-function sessionPrompt(agent: DshAgent, spec: AgentSpec, review?: string): { text: string; migrate: boolean } {
+function sessionPrompt(agent: DshAgent, spec: AgentSpec): { text: string; migrate: boolean } {
   const history = agent.session.deriveMessages()
   const head = history[0]
   const hasLegacyForeign = history.some(message => message.role === "user" && message.content.length > 0
@@ -73,24 +70,30 @@ function sessionPrompt(agent: DshAgent, spec: AgentSpec, review?: string): { tex
     agent.session.append("user/message", createUserMessage({ content: [], source: { kind: "hnu-exec", form: "instructions" } }),
       { surfaceOp: { op: "replace", startSeq: seq, endSeq: seq }, sourceEventSeqs: [seq] })
   }
-  return { text: [spec.prompt, review].filter(Boolean).join("\n\n"), migrate: Boolean(agent.session.requestHeader()) }
+  return { text: spec.prompt, migrate: Boolean(agent.session.requestHeader()) }
 }
 
-const accepted = (result: unknown): boolean => Boolean(result && typeof result === "object" && "code" in result
-  && (result.code === "OK" || result.code === "REPLAYED"))
-
 type WorkerPhase = { stage(id: string, spec: AgentSpec): void; clear(id: string): void }
+type Installation = { spec: AgentSpec; phase?: WorkerPhase; ready: Promise<void> }
 
 export type ModelChoice = { provider?: string; model?: string }
 
 export class DshAgentLoop implements AgentLoop {
-  private installed = new WeakMap<object, { spec: AgentSpec; phase?: WorkerPhase }>()
+  private installed = new WeakMap<object, Installation>()
   private ctx: Context
   private model: ModelChoice
   constructor(ctx: Context, model: ModelChoice = {}) { this.ctx = ctx; this.model = model }
 
   async exists(sessionId: string): Promise<boolean> {
     return (await this.ctx.sessionPersistence.stat(SessionId(sessionId))) !== undefined
+  }
+
+  async cancel(sessionId: string): Promise<void> {
+    const agent = this.ctx.agents.get(SessionId(sessionId))
+    if (!agent) return
+    agent.cancel({ kind: "user" }, { keepInbox: false })
+    await agent.whenIdle()
+    await this.ctx.sessionPersistence.flush()
   }
 
   async readRelayRefs(sessionId: string, noteId: string): Promise<EvidenceRef[]> {
@@ -127,7 +130,7 @@ export class DshAgentLoop implements AgentLoop {
   async resume(spec: AgentSpec): Promise<Agent> {
     const live = this.ctx.agents.get(SessionId(spec.sessionId))
     if (live) {
-      if (spec.tools.length) await this.setup(live, spec.worker ?? spec, !spec.worker)
+      if (spec.prompt || spec.worker || spec.tools.length) await this.setup(live, spec.worker ?? spec, !spec.worker)
       return this.wrap({ agent: live, dispose: async () => {} }, spec)
     }
     const handle = await this.ctx.agents.resume({
@@ -151,14 +154,21 @@ export class DshAgentLoop implements AgentLoop {
   private async setup(agent: DshAgent, spec: AgentSpec, update = true): Promise<void> {
     const agentCtx = agent.ctx
     const existing = this.installed.get(agentCtx)
-    if (existing) { if (update) existing.spec = spec; return }
+    if (existing) {
+      if (update) existing.spec = spec
+      return existing.ready
+    }
+    const current: Installation = { spec, ready: Promise.resolve().then(() => this.install(agent, current)) }
+    this.installed.set(agentCtx, current)
+    return current.ready
+  }
+
+  private async install(agent: DshAgent, current: Installation): Promise<void> {
+    const { ctx: agentCtx } = agent
+    const { spec } = current
     const presets = agentPresets(this.ctx)
     if (presets) await presets.mount(agentCtx, ROLE_PRESETS[spec.role])
-    const nativeGuidance = spec.role === "worker" ? await loadTurnGuidance("native") : undefined
-    const reviewGuidance = spec.role === "dreamer" ? await loadTurnGuidance("dreamer-review") : undefined
-    const finish = spec.role === "router" || spec.role === "worker"
-      ? formatFinishEnvelope(await loadTurnGuidance(spec.role === "router" ? "route-finish" : "worker-finish")) : undefined
-    const current: { spec: AgentSpec; phase?: WorkerPhase } = { spec }
+    const { nativeGuidance, finish } = await finishGuidance(spec.role)
     let note: AgentSpec | undefined
     const pending = new Map<string, AgentSpec>()
     const staleNotes = new Set<string>()
@@ -166,13 +176,14 @@ export class DshAgentLoop implements AgentLoop {
       stage: (id, summary) => pending.set(id, summary),
       clear: id => pending.delete(id),
     }
-    this.installed.set(agentCtx, current)
+    const downloaded = new Set<string>()
+    const candidates = new Set<string>()
     agentCtx.systemPrompt.suppressRuntimeContext()
     // DSH 默认保留这两项必需上下文，HNU 在自己的会话作用域覆盖。
     for (const name of ["working-directory:current", "subagent:identity"]) {
       agentCtx.systemPrompt.context({ name, order: 0, text: "" })
     }
-    const prompt = sessionPrompt(agent, spec, reviewGuidance)
+    const prompt = sessionPrompt(agent, spec)
     agentCtx.systemPrompt.section({
       name: "hnu-exec", order: 0, interpolate: false, complete: true,
       text: prompt.text,
@@ -192,13 +203,13 @@ export class DshAgentLoop implements AgentLoop {
       const incoming = claimed.filter(message => admitted.has(message.id) && !stale.has(message.id)
         && isTrajectoryInput(message, spec.role))
       const messages: UserMessage[] = []
-      if (spec.role !== "dreamer" && !note && (incoming.length > 0 || step > 1)) {
+      if (!note && (incoming.length > 0 || step > 1)) {
         const context = buildContextMessage(current.spec, agent.session)
         if (context) messages.push(context)
       }
       messages.push(...incoming)
       if (!note && nativeGuidance && incoming.some(message => message.source.kind === "user")) {
-        messages.push(createUserMessage({ source: { kind: "hnu-exec", form: "instructions" }, content: [instruction("native", nativeGuidance)] }))
+        messages.push(createUserMessage({ source: { kind: "hnu-exec", form: "instructions" }, content: [turnInstruction("native", nativeGuidance)] }))
       }
       return { ...decision, messages, ...(prompt.migrate ? { startsRequestSeries: true } : {}) }
     }, { prepend: true })
@@ -224,50 +235,59 @@ export class DshAgentLoop implements AgentLoop {
       if (status === "idle") { retries.clear(); staleNotes.clear(); note = undefined }
     })
     for (const tool of spec.tools) {
-      const terminal = ["publishResult", "publishConfirmedNote", "ignorePackage"].includes(tool.name)
-      const closes = ["recordNotification", "createTicket", "attachToTicket"].includes(tool.name)
       this.registerTool(agentCtx, {
         ...tool,
         execute: async args => {
           const active = current.spec.tools.find(item => item.name === tool.name)
-          return active ? active.execute(args) : { code: "INVALID_INPUT" }
+          const result = active ? await active.execute(args) : { code: "INVALID_INPUT" }
+          if (tool.name === "askDownloadFile" && typeof result === "string") downloaded.add(result)
+          if (tool.name === "readCandidateTickets" && Array.isArray(result)) {
+            candidates.clear()
+            for (const { ticket_id } of result) {
+              if (typeof ticket_id === "string" && ID.test(ticket_id)) candidates.add(join(current.spec.cwd, "tickets", ticket_id + ".jsonl"))
+            }
+          }
+          return result
         },
-      }, closes ? finish : undefined, terminal)
+      }, finish)
     }
     if (current.phase) {
       this.registerTool(agentCtx, {
         ...CONFIRMED_NOTE_TOOL,
         execute: async args => note?.tools[0]?.execute(args) ?? { code: "INVALID_INPUT" },
-      }, undefined, true)
+      })
     }
     const native = NATIVE_TOOLS[spec.role].filter(name => agentCtx.tools.get(name, agent) !== undefined)
     agentCtx.tools.restrict({ allow: native })
     const allowed = new Set<string>([...native, ...spec.tools.map(tool => tool.name)])
     const sandbox = agentCtx.get("sandboxPolicy")
+    const shell = agentCtx.get("shell")
     agentCtx.tools.guard(({ name, arguments: args }) => {
       const noteTool = name === CONFIRMED_NOTE_TOOL.name
       if (note) return noteTool ? undefined : "本轮只筛选并提交 Note，请使用 publishConfirmedNote。"
       if (noteTool) return "由宿主投递成果确认后，才可提交 Note。"
       if (!allowed.has(name)) return "该工具未向当前角色授权。"
       if ((args as { sandbox_permissions?: string } | null)?.sandbox_permissions ||
-          (["bash", "write", "edit"].includes(name) && sandbox?.resolve({ session: agent.session }).mode === "danger-full-access"))
+          (name === "bash" && (!shell?.sandboxMode || sandbox?.resolve({ session: agent.session }).mode !== "workspace-write")))
         return "使用工单工作区内的默认权限执行。"
+      const cwd = agentCtx.get("workingDirectory")?.get(agent.session) ?? current.spec.cwd
+      return checkNativePath(current.spec, name, args, cwd, spec.role === "router" ? candidates : downloaded)
     })
   }
 
-  private registerTool(agentCtx: Context, tool: Tool, nextStep?: string, terminal = false): void {
+  private registerTool(agentCtx: Context, tool: Tool, finish?: string): void {
     agentCtx.tools.register({
       name: tool.name, description: tool.description, parameters: tool.parameters,
       // 空 schema 接受任意 JSON：readCandidateTickets 按接口文档返回数组。
       output: { schema: {}, render: (_a, value) => {
-        const guidance = accepted(value) ? nextStep : undefined
+        const { guidance } = toolCompletion(tool.name, value, finish)
         return [{ type: "text", text: [JSON.stringify(value), guidance].filter(Boolean).join("\n\n") }]
       }, presentationMeta: (_a, value) =>
         tool.name === "publishResult" && value && typeof value === "object" && "delivery" in value
           ? { delivery: value.delivery } : {} },
       execute: async (args, execution) => {
         const result = await tool.execute(args)
-        if (terminal && accepted(result)) execution.concludeTurn()
+        if (toolCompletion(tool.name, result).terminal) execution.concludeTurn()
         return result
       },
     })
@@ -293,13 +313,8 @@ export class DshAgentLoop implements AgentLoop {
           phase.stage(noteMessageId, note)
         }
         if (await holds(ctx, agent, requestId)) { await ctx.sessionPersistence.flush(); return }
-        const content: UserMessage["content"] = [{ type: "text", text }]
-        const guidance = note?.prompt ?? spec.guidance
-        const kind = note ? "confirm-note" : (spec.guidanceKind ?? "turn")
-        const meta = note ? undefined : spec.guidanceMeta
         const message = freezeMessage({
-          id: msgId(requestId), role: "user",
-          content: guidance ? [...content, instruction(kind, guidance, meta)] : content,
+          id: msgId(requestId), role: "user", content: turnParts(spec, text),
           source: { kind: "hnu-exec", form: "relay" },
         })
         if (mode === "steer") agent.steer(message); else agent.followup(message)

@@ -1,12 +1,13 @@
 // 通知服务：登记、查询、处理、回执投递。所有来源（router/worker/Dreamer/DataBase）共用。
-import { Conflict, ID, type Files } from "./files.ts"
+import { Conflict, type Files } from "./files.ts"
 import type {
   HandledNotification, NoticeItem, Notification, NotificationOutcome,
   NotificationReceipt, OriginReceiptAck,
 } from "./io.ts"
 import type { StoreError, Ticket } from "./types.ts"
-import { key } from "./ids.ts"
-import { reviewNodes } from "./review.ts"
+import { ID, key } from "./ids.ts"
+import { KeyedSerial } from "./serial.ts"
+import { reviewNodes } from "./tickets.ts"
 
 const blockCodes = new Set(["INPUT_NEEDED", "APPROVAL_REQUIRED", "APPROVAL_NEEDED", "BLOCKED"])
 
@@ -63,12 +64,11 @@ export class Notifications {
   register(origin: string, receiver: Receiver): void { this.receivers.set(origin, receiver) }
 
   // host-tool：来源用自分配的 notification_id 发布。首次 pending，同内容重放 REPLAYED，异内容 CONFLICT。
-  async record(n: Notification): Promise<NotificationReceipt | StoreError<"INVALID_INPUT" | "CONFLICT" | "STORE_UNAVAILABLE">> {
-    if (n.ticket_id && !ID.test(n.ticket_id)) return { code: "INVALID_INPUT" }
-    if (n.origin === "execution" || !this.receivers.has(n.origin)) return { code: "INVALID_INPUT" }
-    const item: NoticeItem = { ...n, id: n.notification_id, state: "pending" }
-    delete (item as { notification_id?: string }).notification_id
-    const saved = await this.files.saveRecord("notice", n.notification_id, item)
+  async record({ notification_id, ...notice }: Notification): Promise<NotificationReceipt | StoreError<"INVALID_INPUT" | "CONFLICT" | "STORE_UNAVAILABLE">> {
+    if (notice.ticket_id && !ID.test(notice.ticket_id)) return { code: "INVALID_INPUT" }
+    if (notice.origin === "execution" || !this.receivers.has(notice.origin)) return { code: "INVALID_INPUT" }
+    const item: NoticeItem = { ...notice, id: notification_id, state: "pending" }
+    const saved = await this.files.saveRecord("notice", notification_id, item)
     if (saved.state === "conflict") {
       const existing = await this.get(item.id)
       if (!existing) return { code: "STORE_UNAVAILABLE" }
@@ -135,14 +135,10 @@ export class Notifications {
   // 前端处理一条通知：校验答复，原子置 handled 并投递回执。重复同答复 REPLAYED，异答复 CONFLICT。
   async handle(id: string, answer?: string): Promise<HandledNotification | StoreError<"REF_NOT_FOUND" | "INVALID_INPUT" | "CONFLICT">> {
     const receivedAt = this.clock()
-    const previous = this.handles.get(id) ?? Promise.resolve()
-    const result = previous.then(() => this.handleOnce(id, answer, receivedAt))
-    const settled = result.then(() => {}, () => {})
-    this.handles.set(id, settled)
-    try { return await result } finally { if (this.handles.get(id) === settled) this.handles.delete(id) }
+    return this.handles.run(id, () => this.handleOnce(id, answer, receivedAt))
   }
 
-  private handles = new Map<string, Promise<void>>()
+  private handles = new KeyedSerial()
 
   private async handleOnce(id: string, answer: string | undefined, receivedAt: string): Promise<HandledNotification | StoreError<"REF_NOT_FOUND" | "INVALID_INPUT" | "CONFLICT">> {
     const item = (await this.projectNotices(undefined, false)).find(notice => notice.id === id)

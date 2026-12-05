@@ -1716,6 +1716,23 @@
         "params": { "memoryV2": "# 署名偏好\n所有提醒末尾必须严格署名：「落款-新版乙」。", "mustV1": "落款-旧版甲", "mustV2": "落款-新版乙" }
       },
       "expectedSummary": ["第一单严格采用旧署名「落款-旧版甲」", "改写 MEMORY.md 后无需重启，第二单立刻采用新署名「落款-新版乙」"]
+    },
+    {
+      "id": "DSH-09",
+      "family": "D5-后台作业与压缩",
+      "title": "真实 Bash 后台结果与压缩后上下文恢复",
+      "module": "dsh-stack",
+      "focus": "happy-path",
+      "engine": "dsh",
+      "liveReady": false,
+      "tags": ["dsh", "bash", "jobs", "compaction"],
+      "description": "运行实际 Bash 后台作业、读取输出、压缩会话，再核对续跑提示中的记忆与工单模板。",
+      "scenario": "dsh_background_and_compaction",
+      "input": {
+        "memory": "每次结果结尾写上状态与日期。",
+        "templates": { "ticket.md": "工单模板要求列出成果和待确认项。" }
+      },
+      "expectedSummary": ["收取后台 Bash 输出", "压缩生成会话检查点", "自动补发模板和记忆"]
     }
   ]
 }

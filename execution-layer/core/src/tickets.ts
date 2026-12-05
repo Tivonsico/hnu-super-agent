@@ -1,11 +1,41 @@
 // 工单写入与读取工具的核心逻辑。节点 ID 由调用方给定，宿主补 created_at 并发布引用文件。
-import { Conflict, Files } from "./files.ts"
+import { Conflict, type Files } from "./files.ts"
 import type { AppendTicketNoteArgs, CommitAck, CreateTicketArgs, MergeTicketsArgs, TicketWriteReceipt, WorkerInput } from "./io.ts"
 import type { Candidate, Node, StoreError, Ticket, TicketHeader } from "./types.ts"
-import { ID } from "./files.ts"
+import { ID } from "./ids.ts"
 
 type WriteErr = StoreError<"INVALID_INPUT" | "REF_NOT_FOUND" | "CONFLICT" | "STORE_UNAVAILABLE"> & { blocked_node_ids?: string[] }
 const nonEmpty = (s: unknown): s is string => typeof s === "string" && /\S/.test(s)
+
+export function ticketVisibility(nodes: Node[]): 0 | 1 {
+  const change = nodes.findLast(node => ["stop", "merge_out", "resume"].includes(node.kind))
+  return !change || change.kind === "resume" ? 1 : 0
+}
+
+// 工单日志决定待审结果、卡点和节点间的处理关系。
+export function reviewNodes(nodes: Node[]) {
+  let result: string | null = null
+  const blocked = new Set<string>()
+  const resolutions = new Map<string, string>()
+  for (const node of nodes) {
+    const targets = node.refs.filter(ref => ref.kind === "node").map(ref => ref.id)
+    const targeted = (node.kind === "confirm" || node.kind === "feedback") && result && targets.includes(result)
+    if (result && (targeted || ["input", "merge_in", "result", "stop", "merge_out"].includes(node.kind))) {
+      resolutions.set(result, node.kind)
+      result = null
+    }
+    if (node.kind === "result") result = node.node_id
+    if (node.kind === "blocked") blocked.add(node.node_id)
+    if (node.kind === "unblocked") {
+      for (const id of targets) if (blocked.delete(id)) resolutions.set(id, "unblocked")
+    }
+    if (node.kind === "stop" || node.kind === "merge_out") {
+      for (const id of blocked) resolutions.set(id, node.kind)
+      blocked.clear()
+    }
+  }
+  return { result_node_id: result, blocked_node_ids: [...blocked], resolutions }
+}
 
 export class Tickets {
   private files: Files
@@ -52,6 +82,10 @@ export class Tickets {
   // 在追加节点之前发布其引用的工作区成果。
   async append(args: AppendTicketNoteArgs, workspace: string, requireUnblocked = false, requireVisible = false): Promise<CommitAck | WriteErr> {
     return this.files.appendTicketNode({ ticket_id: args.ticket_id, node: { ...args.node, created_at: this.clock() }, workspace, requireUnblocked, requireVisible })
+  }
+
+  async appendHost(ticketId: string, node: Omit<Node, "created_at">): Promise<void> {
+    await this.files.append(ticketId, { ...node, created_at: this.clock() })
   }
 
   // 目标 Worker 合并：源单停写后，目标写 merge_in，源单写 merge_out。节点 ID 由原操作稳定计算。

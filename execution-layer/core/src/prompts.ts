@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import type { ContextMap } from "./context.ts"
-import { Files } from "./files.ts"
+import type { Files } from "./files.ts"
 import type { Prompts } from "./orchestrator.ts"
 import type { AgentSpec } from "./ports.ts"
 import { loadSkillIndex } from "./skills.ts"
@@ -16,7 +16,6 @@ export type TurnKind =
   | "route" | "route-review" | "route-finish"
   | "package" | "attach" | "supplement" | "feedback"
   | "resume" | "recover" | "merge" | "download" | "notification" | "native" | "worker-finish"
-  | "dreamer-review"
 
 const TURN_PATHS: Record<TurnKind, string> = {
   route: "router/route.md",
@@ -33,7 +32,6 @@ const TURN_PATHS: Record<TurnKind, string> = {
   notification: "worker/notification.md",
   native: "worker/native.md",
   "worker-finish": "worker/finish.md",
-  "dreamer-review": "dreamer/review.md",
 }
 
 const read = async (path: string): Promise<string> => {
@@ -43,8 +41,11 @@ const read = async (path: string): Promise<string> => {
 export const loadSharedPrompt = async (): Promise<string> =>
   (await Promise.all(SHARED_FILES.map(file => read(join(promptsDir, "shared", file))))).filter(Boolean).join("\n\n")
 
-export const loadRoleTemplate = async (role: AgentSpec["role"]): Promise<string> =>
-  (await readFile(join(promptsDir, "roles", `${role}.md`), "utf8")).trim()
+export async function loadRoleTemplate(role: AgentSpec["role"]): Promise<string> {
+  const path = join(promptsDir, "roles", `${role}.md`)
+  try { return (await readFile(path, "utf8")).trim() }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return ""; throw error }
+}
 
 function memoryContext({ markdown, path }: { markdown: string; path: string }): string {
   if (!markdown) return ""
@@ -80,11 +81,4 @@ export async function loadTurnGuidance(kind: TurnKind): Promise<string> {
   const rel = TURN_PATHS[kind]
   if (!rel) throw new Error("missing guidance: " + kind)
   return (await readFile(join(promptsDir, "turns", rel), "utf8")).trim()
-}
-
-export async function loadPrompts(superdot: string): Promise<Prompts> {
-  const files = new Files(superdot)
-  const [router, worker] = await Promise.all([loadRolePrompt(files, "router"), loadRolePrompt(files, "worker")])
-  const text = ({ prompt, resources }: typeof router) => [prompt, resources].filter(Boolean).join("\n\n")
-  return { router: text(router), worker: text(worker) }
 }

@@ -1,10 +1,10 @@
-import { readNoteWithEvidence as readStoredEvidence, type NoteWithEvidence } from "../../../storage-layer/src/note-evidence.ts"
+import { readNoteWithEvidence as readStoredEvidence } from "../../../storage-layer/src/note-evidence.ts"
 import type { Files } from "./files.ts"
 import type { MessageTools } from "./message-tools.ts"
 import type { AgentLoop } from "./ports.ts"
 import type { EvidenceRef } from "./types.ts"
 
-export type { NoteWithEvidence }
+
 
 export async function readNoteWithEvidence(noteId: string, files: Files, messages: MessageTools, loop: AgentLoop) {
   try {

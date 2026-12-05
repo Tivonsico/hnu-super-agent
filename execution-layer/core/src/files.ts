@@ -4,13 +4,14 @@ import { promises as fs } from "node:fs"
 import { randomUUID } from "node:crypto"
 import { dirname, join, resolve } from "node:path"
 import { isDeepStrictEqual } from "node:util"
-import { workerSessionId } from "./ids.ts"
+import { ID, workerSessionId } from "./ids.ts"
 import type { CommitAck, MergeTicketsArgs } from "./io.ts"
-import { reviewNodes } from "./review.ts"
+import { KeyedSerial } from "./serial.ts"
+import { reviewNodes, ticketVisibility } from "./tickets.ts"
 import type { Node, Note, StoreError, Ticket, TicketHeader } from "./types.ts"
-import { isNote } from "./validate.ts"
+import { artifactName, isNote } from "./validate.ts"
 
-export const ID = /^[A-Za-z0-9][A-Za-z0-9_-]*$/
+export { ID } from "./ids.ts"
 
 export class Conflict extends Error {}
 
@@ -26,9 +27,14 @@ type WriteError = StoreError<"INVALID_INPUT" | "REF_NOT_FOUND" | "CONFLICT" | "S
 async function publish(path: string, data: Buffer | string): Promise<void> {
   await fs.mkdir(dirname(path), { recursive: true })
   const temp = `${path}.${process.pid}.${randomUUID()}.tmp`
-  const file = await fs.open(temp, "w")
-  try { await file.writeFile(data); await file.sync() } finally { await file.close() }
-  await publishStaged(temp, path)
+  const file = await fs.open(temp, "wx")
+  try {
+    try { await file.writeFile(data); await file.sync() } finally { await file.close() }
+    await publishStaged(temp, path)
+  } catch (error) {
+    await fs.rm(temp, { force: true })
+    throw error
+  }
 }
 
 async function publishStaged(staged: string, path: string): Promise<void> {
@@ -43,6 +49,9 @@ async function syncParent(path: string): Promise<void> {
 
 const read = (path: string): Promise<Buffer | undefined> =>
   fs.readFile(path).catch(e => { if (e.code === "ENOENT") return undefined; throw e })
+
+const lstat = (path: string) =>
+  fs.lstat(path).catch(error => { if (error.code === "ENOENT") return undefined; throw error })
 
 function decodeNote(data: Buffer): Note | undefined {
   try {
@@ -63,10 +72,39 @@ export class Files {
   constructor(superdot: string) { this.superdot = superdot }
 
   ticketPath = (id: string): string => join(this.superdot, "tickets", `${id}.jsonl`)
+  workspacePath = (id: string): string => join(this.superdot, "..", "work", id)
   operationPath = (id: string): string => join(this.superdot, "operations", `${encodeURIComponent(id)}.json`)
   artifactPath = (id: string): string => join(this.superdot, "artifacts", id)
   notePath = (id: string): string => join(this.superdot, "memory", "notes", `${id}.json`)
   sessionPath = (id: string): string => join(this.superdot, "sessions", `${encodeURIComponent(id)}.jsonl`)
+
+  private archivePath = (id: string): string => join(this.superdot, "..", "work-archive", id)
+
+  async archiveWorkspace(id: string, beforeMs: number): Promise<boolean> {
+    if (!ID.test(id)) return false
+    return this.writes.run(id, async () => {
+      const ticket = await this.ticket(id)
+      if (!ticket || ticket.description.visible) return false
+      const closed = ticket.nodes.findLast(node => node.kind === "stop" || node.kind === "merge_out")
+      if (!closed || !(Date.parse(closed.created_at) <= beforeMs)) return false
+      return this.moveWorkspace(this.workspacePath(id), this.archivePath(id))
+    })
+  }
+
+  async restoreWorkspace(id: string): Promise<boolean> {
+    if (!ID.test(id)) return false
+    return this.writes.run(id, () => this.moveWorkspace(this.archivePath(id), this.workspacePath(id)))
+  }
+
+  private async moveWorkspace(from: string, to: string): Promise<boolean> {
+    if (!(await lstat(dirname(from)))?.isDirectory() || !(await lstat(from))?.isDirectory()) return false
+    const destination = await lstat(dirname(to))
+    if (destination && !destination.isDirectory() || await lstat(to)) return false
+    await fs.mkdir(dirname(to), { recursive: true })
+    await publishStaged(from, to)
+    await syncParent(from)
+    return true
+  }
 
   private userMemoryPath = (): string => resolve(this.superdot, "memory", "MEMORY.md")
   private stagedUserMemoryPath = (id: string): string => this.userMemoryPath() + "." + encodeURIComponent(id) + ".pending"
@@ -113,7 +151,7 @@ export class Files {
   }
 
   serializeMemoryEntries<T>(action: () => Promise<T>): Promise<T> {
-    return this.serializeWrite(dirname(this.userMemoryPath()), action)
+    return this.writes.run(dirname(this.userMemoryPath()), action)
   }
 
   saveMemoryAbility(id: string, expectedMarkdown: string, markdown: string): Promise<SavedMemoryMarkdown> {
@@ -123,7 +161,7 @@ export class Files {
 
   private saveMemoryMarkdown(path: string, expectedMarkdown: string, markdown: string,
     readCurrent: () => Promise<UserMemory | undefined>, beforePublish?: () => Promise<void>, staged?: string): Promise<SavedMemoryMarkdown> {
-    return this.serializeWrite(path, async () => {
+    return this.writes.run(path, async () => {
       const current = await readCurrent()
       const replay = current?.path === path && current.markdown === markdown
       if (!replay && (current?.markdown ?? "") !== expectedMarkdown) return { code: "CONFLICT" }
@@ -152,7 +190,7 @@ export class Files {
 
   // 建单：写固定头与首节点。已存在时内容一致则返回 false（重放），否则冲突。
   create(header: TicketHeader, first: Node): Promise<boolean> {
-    return this.serializeWrite(header.ticket_id, () => this.createRecord(header, first))
+    return this.writes.run(header.ticket_id, () => this.createRecord(header, first))
   }
 
   private async createRecord(header: TicketHeader, first: Node): Promise<boolean> {
@@ -195,7 +233,7 @@ export class Files {
     if (typeof ticket_id !== "string" || !ID.test(ticket_id) || typeof node?.node_id !== "string" ||
         !node.node_id.startsWith(ticket_id + "/") || typeof node.text !== "string" || !node.text.trim() || !Array.isArray(node.refs))
       return { code: "INVALID_INPUT" }
-    try { return await this.serializeWrite(ticket_id, () => this.appendNode(args)) }
+    try { return await this.writes.run(ticket_id, () => this.appendNode(args)) }
     catch (err) {
       if (err instanceof Conflict) return { code: "CONFLICT" }
       if (err instanceof Error && (err.message === "REF_NOT_FOUND" || err.message === "INVALID_INPUT"))
@@ -204,16 +242,7 @@ export class Files {
     }
   }
 
-  private writes = new Map<string, Promise<void>>()
-
-  private async serializeWrite<T>(key: string, write: () => Promise<T>): Promise<T> {
-    const previous = this.writes.get(key) ?? Promise.resolve()
-    const result = previous.then(write)
-    const settled = result.then(() => {}, () => {})
-    this.writes.set(key, settled)
-    try { return await result }
-    finally { if (this.writes.get(key) === settled) this.writes.delete(key) }
-  }
+  private writes = new KeyedSerial()
 
   private async appendNode({ ticket_id: ticketId, node, workspace, requireUnblocked, requireVisible }: AppendTicketNodeArgs): Promise<CommitAck | WriteError> {
     const path = this.ticketPath(ticketId)
@@ -244,6 +273,7 @@ export class Files {
         throw new Conflict()
     }
     if (node.kind === "note" && !node.refs.some(ref => ref.kind === "note")) return { code: "INVALID_INPUT" }
+    if (node.refs.some(ref => ref.kind === "artifact" && !artifactName(ticketId, ref.id))) return { code: "INVALID_INPUT" }
     for (const ref of node.refs) {
       if (ref.kind === "note" && (node.kind === "note" || workspace)) {
         if (!ID.test(ref.id)) return { code: "INVALID_INPUT" }
@@ -261,13 +291,13 @@ export class Files {
         }
       }
       if (node.kind === "result" && ref.kind === "artifact") {
-        const name = ref.id.startsWith(ticketId + "/") ? ref.id.slice(ticketId.length + 1) : ref.id
+        const name = artifactName(ticketId, ref.id)!
         await this.publishFile(workspace && join(workspace, "artifacts", name), this.artifactPath(ref.id))
       }
     }
     if (hit) return { code: "REPLAYED" }
     const writeNode = () => publish(path, Buffer.concat([data, Buffer.from(`${JSON.stringify(node)}\n`)]))
-    if (node.kind === "note") await this.serializeWrite(noteCommits, writeNode)
+    if (node.kind === "note") await this.writes.run(noteCommits, writeNode)
     else await writeNode()
     return { code: "OK" }
   }
@@ -293,9 +323,8 @@ export class Files {
     if (!ID.test(source) || !ID.test(target) || source === target || !op?.trim() ||
         !matches(merge_in, target, "merge_in", source) || !matches(merge_out, source, "merge_out", target))
       return { code: "INVALID_INPUT" } as const
-    const [first, second] = [source, target].sort()
     try {
-      return await this.serializeWrite(first, () => this.serializeWrite(second, async () => {
+      return await this.withMergeTickets(source, target, async () => {
         const from = await this.ticket(source)
         const to = await this.ticket(target)
         if (!from || !to) return { code: "REF_NOT_FOUND" } as const
@@ -319,13 +348,33 @@ export class Files {
         const closed = await this.appendNode({ ticket_id: source, node: merge_out })
         if (closed.code !== "OK" && closed.code !== "REPLAYED") return closed
         return { code: "OK", ticket_id: target } as const
-      }))
+      })
     } catch (error) {
       return { code: error instanceof Conflict ? "CONFLICT" as const : "STORE_UNAVAILABLE" as const }
     }
   }
 
+  async releaseUncommittedMerge({ source_ticket_id: source, target_ticket_id: target, operation_id: id }: MergeTicketsArgs): Promise<void> {
+    await this.withMergeTickets(source, target, async () => {
+      const ticket = await this.ticket(target)
+      if (ticket?.nodes.some(node => node.kind === "merge_in" && node.node_id === `${target}/operation-${id}`)) return
+      const path = this.recordPath("pending-merge", source)
+      await this.writes.run(path, async () => {
+        const claim = await this.getRecord<{ operation_id: string }>("pending-merge", source)
+        if (claim?.operation_id !== id) return
+        await fs.unlink(path)
+        await syncParent(path)
+      })
+    })
+  }
+
+  private withMergeTickets<T>(source: string, target: string, action: () => Promise<T>): Promise<T> {
+    const [first, second] = [source, target].sort()
+    return this.writes.run(first, () => this.writes.run(second, action))
+  }
+
   async ticket(id: string): Promise<Ticket | undefined> {
+    if (!ID.test(id)) return undefined
     const lines = await this.lines(id)
     return lines && view(lines)
   }
@@ -339,7 +388,7 @@ export class Files {
     { code: "OK"; items: CommittedNote[] } | { code: "STORE_UNAVAILABLE" }
   > {
     // 枚举与 note 引用的发布共用写队列，固定多张工单在同一时点的清单。
-    try { return { code: "OK", items: await this.serializeWrite(noteCommits, () => this.readNoteRefs()) } }
+    try { return { code: "OK", items: await this.writes.run(noteCommits, () => this.readNoteRefs()) } }
     catch { return { code: "STORE_UNAVAILABLE" } }
   }
 
@@ -366,7 +415,7 @@ export class Files {
   async saveOperation<T extends { operation_id: string }>(op: T, firstReceivedAt?: string): Promise<Saved> {
     const id = op.operation_id
     const path = this.operationPath(id)
-    return this.serializeWrite(path, async () => {
+    return this.orderedWrite(path, id, async () => {
       if (firstReceivedAt !== undefined && !(await read(path))) {
         const previous = await this.getRecord<OperationEvidence>("operation-evidence", id)
         if (previous && JSON.stringify(previous.operation) !== JSON.stringify(op)) return { state: "conflict" }
@@ -381,6 +430,10 @@ export class Files {
     return data && JSON.parse(data.toString("utf8"))
   }
 
+  operationIds(): Promise<string[]> {
+    return this.jsonIds(join(this.superdot, "operations"), true)
+  }
+
   async operationEvidence(id: string): Promise<OperationEvidence | undefined> {
     const operation = await this.operation(id)
     const evidence = await this.getRecord<OperationEvidence>("operation-evidence", id)
@@ -391,9 +444,24 @@ export class Files {
   private recordPath = (kind: string, id: string): string =>
     join(this.superdot, "host", kind, `${encodeURIComponent(id)}.json`)
 
-  saveRecord(kind: string, id: string, value: object): Promise<Saved> {
+  saveRecord(kind: string, id: string, value: object, ordered = false): Promise<Saved> {
     const path = this.recordPath(kind, id)
-    return this.serializeWrite(path, () => this.saveJson(path, value))
+    const write = () => this.saveJson(path, value)
+    return ordered ? this.orderedWrite(path, id, write) : this.writes.run(path, write)
+  }
+
+  private orderedWrite(path: string, id: string, write: () => Promise<Saved>): Promise<Saved> {
+    const orderPath = join(dirname(path), ".order")
+    return this.writes.run(orderPath, () => this.writes.run(path, async () => {
+      if (!await read(path)) {
+        await fs.mkdir(dirname(orderPath), { recursive: true })
+        const journal = await fs.open(orderPath, "a")
+        // 先记下顺序。恢复时仅保留已经发布的记录。
+        try { await journal.writeFile("\n" + encodeURIComponent(id)); await journal.sync() }
+        finally { await journal.close() }
+      }
+      return write()
+    }))
   }
 
   async getRecord<T>(kind: string, id: string): Promise<T | undefined> {
@@ -401,8 +469,9 @@ export class Files {
     return data && (JSON.parse(data.toString("utf8")) as T)
   }
 
-  async putRecord(kind: string, id: string, value: object): Promise<void> {
-    await publish(this.recordPath(kind, id), `${JSON.stringify(value)}\n`)
+  putRecord(kind: string, id: string, value: object): Promise<void> {
+    const path = this.recordPath(kind, id)
+    return this.writes.run(path, () => publish(path, `${JSON.stringify(value)}\n`))
   }
 
   async listRecords<T>(kind: string): Promise<T[]> {
@@ -414,14 +483,24 @@ export class Files {
     return out
   }
 
-  async recordIds(kind: string, inWriteOrder = false): Promise<string[]> {
-    const dir = join(this.superdot, "host", kind)
+  recordIds(kind: string, inWriteOrder = false): Promise<string[]> {
+    return this.jsonIds(join(this.superdot, "host", kind), inWriteOrder)
+  }
+
+  private async jsonIds(dir: string, inWriteOrder: boolean): Promise<string[]> {
     const names = await fs.readdir(dir).catch(e => { if (e.code === "ENOENT") return []; throw e })
     const records = names.filter(name => name.endsWith(".json")).sort()
     if (inWriteOrder) {
-      const entries = await Promise.all(records.map(async name => ({ name, time: (await fs.stat(join(dir, name), { bigint: true })).birthtimeNs })))
-      entries.sort((a, b) => a.time < b.time ? -1 : a.time > b.time ? 1 : 0)
-      return entries.map(({ name }) => decodeURIComponent(name.slice(0, -5)))
+      const available = new Set(records.map(name => name.slice(0, -5)))
+      const order = (await read(join(dir, ".order")))?.toString("utf8").split("\n") ?? []
+      const saved = order.reverse().filter(id => available.delete(id)).reverse()
+      const legacy = await Promise.all([...available].map(async id => {
+        const stats = await fs.stat(join(dir, id + ".json"), { bigint: true })
+        return { id, birth: stats.birthtimeNs, modified: stats.mtimeNs }
+      }))
+      const compare = (left: bigint, right: bigint) => left < right ? -1 : left > right ? 1 : 0
+      legacy.sort((a, b) => compare(a.birth, b.birth) || compare(a.modified, b.modified))
+      return [...legacy.map(({ id }) => id), ...saved].map(decodeURIComponent)
     }
     return records.map(name => decodeURIComponent(name.slice(0, -5)))
   }
@@ -435,37 +514,44 @@ export class Files {
     return { state: "fresh", saved: value }
   }
 
-  async publishFile(staged: string | undefined, target: string, valid?: (bytes: Buffer) => boolean): Promise<string> {
-    const draft = staged ? await read(staged) : undefined
-    const published = await read(target)
-    const bytes = draft ?? published
-    if (!bytes) throw new Error("REF_NOT_FOUND")
-    if (draft && published && !draft.equals(published)) throw new Conflict()
-    if (valid && !valid(bytes)) throw new Error(draft ? "INVALID_INPUT" : "STORE_UNAVAILABLE")
-    if (!published) await publish(target, bytes)
-    return target
+  publishFile(staged: string | undefined, target: string, valid?: (bytes: Buffer) => boolean): Promise<string> {
+    return this.writes.run(target, async () => {
+      let draft: Buffer | undefined
+      if (staged) {
+        const directory = await lstat(dirname(staged))
+        if (directory && !directory.isDirectory()) throw new Error("INVALID_INPUT")
+        const item = await lstat(staged)
+        if (item && !item.isFile()) throw new Error("INVALID_INPUT")
+        if (item) draft = await read(staged)
+      }
+      const published = await read(target)
+      const bytes = draft ?? published
+      if (!bytes) throw new Error("REF_NOT_FOUND")
+      if (draft && published && !draft.equals(published)) throw new Conflict()
+      if (valid && !valid(bytes)) throw new Error(draft ? "INVALID_INPUT" : "STORE_UNAVAILABLE")
+      if (!published) await publish(target, bytes)
+      return target
+    })
   }
 
   exists = (path: string): Promise<boolean> => fs.access(path).then(() => true, () => false)
 
   // 把 superdot/sessions 下的链接指向 DSH 实际日志
-  async link(sessionId: string, log: string): Promise<void> {
-    if (!(await this.exists(log))) return
+  link(sessionId: string, log: string): Promise<void> {
     const path = this.sessionPath(sessionId)
-    await fs.mkdir(dirname(path), { recursive: true })
-    if ((await fs.readlink(path).catch(() => undefined)) === log) return
-    await fs.rm(path, { force: true })
-    await fs.symlink(log, path)
+    return this.writes.run(path, async () => {
+      if (!(await this.exists(log))) return
+      await fs.mkdir(dirname(path), { recursive: true })
+      if ((await fs.readlink(path).catch(() => undefined)) === log) return
+      const staged = `${path}.${randomUUID()}.tmp`
+      await fs.symlink(log, staged)
+      try { await publishStaged(staged, path) }
+      finally { await fs.rm(staged, { force: true }) }
+    })
   }
 }
 
 export type OperationEvidence = { operation: Record<string, unknown>; first_received_at: string | null }
-
-// 从固定头和节点生成工单视图：可见性按节点顺序计算，包与笔记索引按首次引用去重。
-function ticketVisibility(nodes: Node[]): 0 | 1 {
-  const change = nodes.findLast(node => ["stop", "merge_out", "resume"].includes(node.kind))
-  return !change || change.kind === "resume" ? 1 : 0
-}
 
 export function view([header, ...nodes]: [TicketHeader, ...Node[]]): Ticket {
   const packages: string[] = []

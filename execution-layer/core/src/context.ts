@@ -1,6 +1,8 @@
 // 独立上下文装配与动态注入引擎：环境简报、按槽位增量差分、回合信封与压缩自愈。
 import { createHash } from "node:crypto"
 import { join } from "node:path"
+import type { AgentSpec } from "./ports.ts"
+import { loadTurnGuidance } from "./prompts.ts"
 
 export type ContextSlot = "env" | "template" | "skills" | "memory" | "custom"
 export type ContextMap = Partial<Record<ContextSlot, string>>
@@ -100,4 +102,39 @@ export function planContextDelta(
     }
   }
   return blocks.length ? { blocks, digests } : undefined
+}
+
+export function contextUpdate(spec: AgentSpec, retained: SlotDigests) {
+  const delta = planContextDelta(desiredContextSlots(spec), retained)
+  if (delta) return { text: delta.blocks.join("\n\n"), digests: delta.digests }
+}
+
+export function turnInstruction(kind: string, guidance: string, meta?: string[]) {
+  return { type: "text" as const, text: formatTurnEnvelope({ kind, guidance, acceptedAt: new Date().toISOString(), meta }) }
+}
+
+export function turnParts(spec: AgentSpec, text: string) {
+  const content = [{ type: "text" as const, text }]
+  const guidance = spec.worker ? spec.prompt : spec.guidance
+  if (guidance) content.push(turnInstruction(
+    spec.worker ? "confirm-note" : spec.guidanceKind ?? "turn", guidance, spec.worker ? undefined : spec.guidanceMeta,
+  ))
+  return content
+}
+
+export async function finishGuidance(role: AgentSpec["role"]) {
+  const [nativeGuidance, finish] = await Promise.all([
+    role === "worker" ? loadTurnGuidance("native") : undefined,
+    role === "router" ? loadTurnGuidance("route-finish") : role === "worker" ? loadTurnGuidance("worker-finish") : undefined,
+  ])
+  return { nativeGuidance, finish: finish && formatFinishEnvelope(finish) }
+}
+
+export function toolCompletion(name: string, value: unknown, finish?: string) {
+  const accepted = value && typeof value === "object" && "code" in value
+    && (value.code === "OK" || value.code === "REPLAYED")
+  return {
+    terminal: accepted && ["publishResult", "publishConfirmedNote", "ignorePackage"].includes(name),
+    guidance: accepted && ["recordNotification", "createTicket", "attachToTicket"].includes(name) ? finish : undefined,
+  }
 }

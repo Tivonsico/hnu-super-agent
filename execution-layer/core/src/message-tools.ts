@@ -45,9 +45,8 @@ export class MessageTools {
     return res.code === "OK" ? orderBatch(confirmedFrontend(res).records, args.raw_ids) : res
   }
 
-  // Worker/宿主下载：授权核验由上层（宿主）完成，这里仅转调消息层并归一化错误。
-  async askDownloadFile(args: { raw_id: string }): Promise<string | StoreError<"INVALID_INPUT" | "AUTHORIZATION_REQUIRED" | "REF_NOT_FOUND" | "CONFLICT" | "STORE_UNAVAILABLE">> {
+  async askDownloadFile(args: { raw_id: string }, authorized = true): Promise<string | StoreError<"INVALID_INPUT" | "AUTHORIZATION_REQUIRED" | "REF_NOT_FOUND" | "CONFLICT" | "STORE_UNAVAILABLE">> {
     if (!nonEmpty(args.raw_id)) return { code: "INVALID_INPUT" }
-    return this.store.download(args.raw_id)
+    return this.store.download(args.raw_id, authorized)
   }
 }

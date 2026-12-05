@@ -1,13 +1,15 @@
 import { readFile } from "node:fs/promises"
-import { timingSafeEqual } from "node:crypto"
 import { join } from "node:path"
+import { ID } from "../ids.ts"
+import { authorizedExecution } from "./execution-auth.mjs"
 
 export const name = "superdot-session-link"
 export const inject = ["webServer", "workspaceRegistry", "sessionPersistence"]
 
 export async function readWorkerTicket(root, sessionId) {
-  if (!/^worker-[A-Za-z0-9][A-Za-z0-9_-]*$/.test(sessionId)) return
+  if (!sessionId.startsWith("worker-")) return
   const id = sessionId.slice(7)
+  if (!ID.test(id)) return
   let lines
   try {
     lines = (await readFile(join(root, "tickets", id + ".jsonl"), "utf8")).trim().split("\n").map(JSON.parse)
@@ -36,9 +38,7 @@ export function apply(ctx, config) {
     kind: "exact", path: "/superdot-session/open",
     async handler(req, res) {
       const expected = config.executionToken ?? process.env.NOTICEHUB_EXECUTION_TOKEN
-      const supplied = Buffer.from(req.headers.authorization ?? "")
-      const auth = Buffer.from("Bearer " + expected)
-      if (!expected || supplied.length !== auth.length || !timingSafeEqual(supplied, auth)) {
+      if (!authorizedExecution(req.headers.authorization, expected)) {
         res.writeHead(403); res.end(); return
       }
       if (req.method !== "POST") { res.writeHead(405); res.end(); return }

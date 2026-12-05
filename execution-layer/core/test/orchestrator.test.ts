@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Files } from "../src/files.ts"
@@ -161,6 +161,35 @@ test("用户选定仍可见的归入目标，宿主直接投递，通知重放�
   assert.equal((await o.getTicket(tid))?.nodes.filter(node => node.kind === "input").length, 1)
 })
 
+test("补充在原话和待办落盘后返回 202，同操作重投无需等待 Worker", { timeout: 3000 }, async t => {
+  const ticketId = newTicketId("pending-action")
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const { o, files, loop, dot } = await setup({
+    router: [createTurn(ticketId)],
+    worker: [async () => {}, async () => { entered.resolve(); await release.promise }],
+  })
+  const http = new Http(o)
+  t.after(async () => {
+    release.resolve()
+    await o.stopPackages()
+    await rm(dot, { recursive: true, force: true })
+  })
+  await o.notify({ id: "pending-action" })
+  await o.waitForPackageWork()
+  const request = { operation: "supplement", operation_id: "pending-1", ticket_id: ticketId, text: "增加截止日期。" }
+  const receipt = http.actions(request)
+  await entered.promise
+  assert.equal((await receipt).status, 202)
+  assert.deepEqual(await files.operation(request.operation_id), request)
+  assert.ok((await o.getTicket(ticketId))?.nodes.some(node => node.node_id === ticketId + "/operation-pending-1"))
+  assert.equal((await http.actions(request)).status, 200)
+  assert.equal((await http.actions({ ...request, text: "修改原话。" })).status, 409)
+  release.resolve()
+  await o.waitForPackageWork()
+  assert.equal(loop.deliveries.filter(delivery => JSON.parse(delivery.text).input?.operation_id === request.operation_id).length, 1)
+})
+
 test("用户 supplement：写 input 节点并 steer 交付；去重返回 REPLAYED", async () => {
   const pkg = "pkg-017", tid = newTicketId(pkg)
   const { o, loop } = await setup({ [routerSessionId(pkg)]: [createTurn(tid)], [workerSessionId(tid)]: [async () => {}, async () => {}] })
@@ -170,32 +199,33 @@ test("用户 supplement：写 input 节点并 steer 交付；去重返回 REPLAY
   assert.deepEqual(r, { code: "ACCEPTED", operation_id: "u-019", ticket_id: tid })
   const node = (await o.getTicket(tid))!.nodes.find(n => n.node_id === `${tid}/operation-u-019`)!
   assert.equal(node.kind, "input")
+  await o.waitForPackageWork()
   const steer = loop.deliveries.find(d => d.text.includes("u-019") && d.mode === "steer")
   assert.ok(steer, "operation 应以 steer 交付")
   assert.deepEqual(await o.action({ operation: "supplement", operation_id: "u-019", ticket_id: tid, text: "补一张路线图。" }), { code: "REPLAYED", operation_id: "u-019", ticket_id: tid })
 })
 
-test("原操作号含分隔符时，Worker 收到合法 Note ID，并在投递重试时复用", async () => {
+test("原操作号含分隔符时，Worker 收到合法 Note ID，重投不重复交付", async () => {
   const sourceId = "class:1/反馈", tid = newTicketId(sourceId)
   const sessionId = workerSessionId(tid)
   const { o, loop } = await setup({
     [routerSessionId(sourceId)]: [createTurn(tid)],
-    [sessionId]: [async () => {}, async () => { throw new Error("投递中断") }],
+    [sessionId]: [async () => {}, async () => {}],
   })
   await o.notify({ id: sourceId })
   await o.waitForPackageWork()
   const operation = { operation: "supplement" as const, operation_id: sourceId, ticket_id: tid, text: "补充展示日期。" }
-  assert.equal((await o.action(operation)).code, "STORE_UNAVAILABLE")
   assert.equal((await o.action(operation)).code, "ACCEPTED")
+  assert.equal((await o.action(operation)).code, "REPLAYED")
+  await o.waitForPackageWork()
 
-  const [pkg, first, retry] = loop.deliveries.filter(d => d.sessionId === sessionId).map(d => JSON.parse(d.text))
+  assert.equal(loop.deliveries.filter(delivery => delivery.sessionId === sessionId).length, 2)
+  const [pkg, first] = loop.deliveries.filter(d => d.sessionId === sessionId).map(d => JSON.parse(d.text))
   assert.equal(pkg.input.package_ref.id, sourceId)
   assert.equal(first.input.operation_id, sourceId)
-  assert.equal(retry.input.operation_id, sourceId)
   assert.match(first.note_id, /^[A-Za-z0-9][A-Za-z0-9_-]*$/)
   assert.match(pkg.note_id, /^[A-Za-z0-9][A-Za-z0-9_-]*$/)
   assert.notEqual(first.note_id, pkg.note_id)
-  assert.equal(retry.note_id, first.note_id)
 })
 
 test("用户 stop：顶层记忆无法读取时仍取消 Worker 并隐藏工单", async () => {
@@ -236,7 +266,6 @@ test("确认先保存成果回执，Note 未发布时重启后只补交一份", 
   const request = { operation: "confirm", operation_id: "u-026", ticket_id: tid, node_id: result } as const
   const nodeId = `${tid}/operation-${request.operation_id}`
   assert.deepEqual(await o.confirm(request), { code: "OK", operation_id: request.operation_id, ticket_id: tid, node_id: nodeId })
-  await o.waitForConfirmedNotes()
   await o.stopConfirmedNotes()
   assert.equal(loop.deliveries.filter(d => d.sessionId === workerSessionId(tid) && d.mode === "steer" && JSON.parse(d.text).kind === "confirm").length, 1)
   assert.deepEqual((await o.getTicket(tid))?.note_refs, [])
@@ -268,6 +297,40 @@ test("确认先保存成果回执，Note 未发布时重启后只补交一份", 
   const evidence = await recovered.readNoteEvidence({ note_id: references[0].id })
   assert.equal(evidence.code, "OK")
   assert.deepEqual(evidence.records.map(record => [record.ref.id, record.sender_is_confirmed_user]), [["original", true]])
+})
+
+test("Note 鉴权失败时保留待办，重启后处理通知可重新筛选", async t => {
+  const packageId = "pkg-note-auth"
+  const ticketId = newTicketId(packageId)
+  const nodeId = ticketId + "/result"
+  const { o, dot, files, loop } = await setup({
+    router: [createTurn(ticketId)],
+    note: [async () => ({ ok: false, error: { status: 402, message: "额度不足" } })],
+  })
+  t.after(async () => { await o.stopPackages(); await o.stopConfirmedNotes(); await rm(dot, { recursive: true, force: true }) })
+  await o.notify({ id: packageId })
+  await o.waitForPackageWork()
+  await files.append(ticketId, { node_id: nodeId, kind: "result", text: "成果", refs: [], created_at: "2026-11-17T20:30:00+08:00" })
+  assert.equal((await o.confirm({ operation: "confirm", operation_id: "note-auth", ticket_id: ticketId, node_id: nodeId })).code, "OK")
+  await o.waitForConfirmedNotes()
+  assert.equal(loop.deliveries.filter(delivery => JSON.parse(delivery.text).kind === "confirm").length, 1)
+  const notice = (await o.listNotifications("pending")).find(item => item.code === "ERROR")
+  assert.equal(notice?.ticket_id, ticketId)
+  await o.stopConfirmedNotes()
+
+  const recovered = new Orchestrator({ superdot: dot, files, store: new MessageTools(store),
+    loop: new FakeLoop({ note: [async ({ tool }) => {
+      assert.deepEqual(await tool("publishConfirmedNote", { content: "以后使用学校模板。" }), { code: "OK" })
+    }] }),
+  })
+  t.after(() => recovered.stopConfirmedNotes())
+  await recovered.resumeConfirmedNotes()
+  await recovered.waitForConfirmedNotes()
+  assert.deepEqual((await recovered.getTicket(ticketId))?.note_refs, [])
+  assert.equal((await recovered.handleNotification(notice!.id)).code, "OK")
+  await recovered.waitForConfirmedNotes()
+  assert.equal((await recovered.handleNotification(notice!.id)).code, "REPLAYED")
+  assert.equal((await recovered.getTicket(ticketId))?.note_refs.length, 1)
 })
 
 test("Note 按时序读取跨渠道原话，无可复用内容时不发布或重复筛选", async t => {
@@ -364,9 +427,10 @@ test("持久接管立即回执，重复唤醒只派一次，失败后重启继�
   const receipts = await Promise.all([o.notify({ id: pkg }), o.notify({ id: pkg })])
   assert.deepEqual(receipts.map(r => r.code), ["OK", "REPLAYED"])
   assert.equal(await files.getRecord("package-done", pkg), undefined)
+  while (!loop.deliveries.length) await new Promise(resolve => setTimeout(resolve, 5))
+  const stopped = o.stopPackages()
   release()
-  await o.waitForPackageWork()
-  await o.stopPackages()
+  await stopped
   assert.equal(loop.deliveries.length, 1)
   const resumed = new Orchestrator({ superdot: dot, files, loop, store: new MessageTools(store), prompts: { router: "R", worker: "W" } })
   await resumed.resumePackages()
@@ -384,8 +448,8 @@ test("拒绝归入已隐藏的工单，也拒绝交付与当次唤醒不符的�
   const attach = (pkg: string): Turn => async () => ({ text: JSON.stringify({ ticket_id: tid, package_ref: { id: pkg } }) })
   const { o, files, loop } = await setup({
     [routerSessionId("base")]: [createTurn(tid)],
-    [routerSessionId("mismatch")]: [attach("another-package")],
-    [routerSessionId("hidden")]: [attach("hidden")],
+    [routerSessionId("mismatch")]: Array(4).fill(attach("another-package")),
+    [routerSessionId("hidden")]: Array(4).fill(attach("hidden")),
   })
   await o.notify({ id: "base" })
   await o.waitForPackageWork()

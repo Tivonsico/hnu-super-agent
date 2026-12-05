@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { mkdtemp, readFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Files, view, Conflict } from "../src/files.ts"
@@ -52,4 +52,59 @@ test("宿主记录：幂等保存与冲突", async () => {
   assert.equal((await f.saveRecord("takeover", "pkg-1", { a: 1 })).state, "replay")
   assert.equal((await f.saveRecord("takeover", "pkg-1", { a: 2 })).state, "conflict")
   assert.deepEqual(await f.getRecord("takeover", "pkg-1"), { a: 1 })
+})
+
+test("待办恢复按首次保存顺序，同一批提交和重放保留位置", async t => {
+  const root = await dot()
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const files = new Files(root)
+  const queue = "pending"
+  await files.saveRecord(queue, "legacy", { legacy: true })
+  await Promise.all(["z", "c/1", "a"].map(id => files.saveRecord(queue, id, { id }, true)))
+  assert.equal((await files.saveRecord(queue, "z", { id: "z" }, true)).state, "replay")
+  assert.deepEqual(await new Files(root).recordIds(queue, true), ["legacy", "z", "c/1", "a"])
+})
+
+test("并发更新宿主记录和会话链接时，后提交的目标生效", async t => {
+  const root = await dot()
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const files = new Files(root)
+  const first = join(root, "first.jsonl")
+  const last = join(root, "last.jsonl")
+  await writeFile(first, "")
+  await writeFile(last, "")
+  const [, saved] = await Promise.all([
+    files.putRecord("notice", "n1", { state: "handled" }),
+    files.saveRecord("notice", "n1", { state: "pending" }),
+    files.link("worker-B", first),
+    files.link("worker-B", last),
+  ])
+  assert.equal(saved.state, "conflict")
+  assert.deepEqual(await files.getRecord("notice", "n1"), { state: "handled" })
+  assert.equal(await readlink(files.sessionPath("worker-B")), last)
+})
+
+test("超过保留期的终止工单归档草稿，恢复后原文件可继续使用", async t => {
+  const root = await dot()
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const files = new Files(join(root, "superdot"))
+  const workspace = files.workspacePath("B")
+  await mkdir(workspace, { recursive: true })
+  await writeFile(join(workspace, "draft.txt"), "草稿")
+  await files.create(header, node({ node_id: "B/1", kind: "requirement" }))
+  const cutoff = Date.parse(header.created_at)
+  assert.equal(await files.archiveWorkspace("B", cutoff), false)
+  await files.append("B", node({ node_id: "B/2", kind: "stop" }))
+  assert.equal(await files.archiveWorkspace("B", cutoff - 1), false)
+  assert.equal(await files.archiveWorkspace("B", cutoff), true)
+  assert.equal(await files.archiveWorkspace("B", cutoff), false)
+  await assert.rejects(readFile(join(workspace, "draft.txt")), { code: "ENOENT" })
+  await files.append("B", node({ node_id: "B/3", kind: "resume" }))
+  assert.equal(await new Files(files.superdot).restoreWorkspace("B"), true)
+  assert.equal(await readFile(join(workspace, "draft.txt"), "utf8"), "草稿")
+  assert.equal(await files.archiveWorkspace("B", cutoff), false)
+  await rm(workspace, { recursive: true })
+  await symlink(root, workspace)
+  await files.append("B", node({ node_id: "B/4", kind: "stop" }))
+  assert.equal(await files.archiveWorkspace("B", cutoff), false)
 })

@@ -47,19 +47,22 @@ export class ConfirmedNotes {
     workspace: (ticketId: string) => string,
     messages: MessageTools,
     onPublished: () => Promise<void>,
+    onPaused: (id: string, job: Confirmation, error: unknown) => Promise<void>,
   ) {
     this.files = files
     this.steer = steer
     this.workspace = workspace
     this.messages = messages
     this.onPublished = onPublished
-    this.queue = new DurableQueue(files, "confirmed-note", "confirmed-note-done", (id, job) => this.summarize(id, job))
+    this.queue = new DurableQueue(files, "confirmed-note", "confirmed-note-done",
+      (id, job) => this.summarize(id, job), { paused: onPaused })
   }
 
   prepare = (job: Confirmation) => this.queue.prepare(noteId(job), job)
   enqueue = (job: Confirmation) => this.queue.accept(noteId(job), job)
   resume = () => this.queue.resume(async job => Boolean(await this.context(job)))
   stop = () => this.queue.stop()
+  retry = (id: string) => this.queue.retry(id)
   status = async (job: Confirmation) => {
     const id = noteId(job)
     if ((await this.files.readCommittedNote({ note_id: id })).code === "OK") return { state: "saved" as const, note_id: id }

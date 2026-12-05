@@ -30,14 +30,16 @@ test("Router 收到建单回执后退出，重启直接交付已保存的原输�
   const dot = await fixture()
   const pkg = "sealed-1", tid = newTicketId(pkg)
   const replies: unknown[] = []
+  const interrupted = Promise.withResolvers<void>()
   const first = start(dot, { router: [async ({ binding, tool }) => {
     await tool("readCandidateTickets", {})
     const args = { package_id: pkg, ticket_id: binding.new_ticket_id, title: "讲义", description: "汇总", requirement: "保留原文。" }
     replies.push(await tool("createTicket", args), await tool("createTicket", args))
+    interrupted.resolve()
     throw new Error("宿主在派工前退出")
   }] })
   await first.http.notify({ package_ref: { id: pkg } })
-  await first.o.waitForPackageWork()
+  await interrupted.promise
   await first.o.stopPackages()
   assert.deepEqual(replies, [{ code: "OK", ticket_id: tid }, { code: "REPLAYED", ticket_id: tid }])
 
@@ -125,6 +127,7 @@ test("补充包号含分隔符时，Worker 登记一次，可沿节点回查原�
 test("归入后 Worker 未收到投递，重启沿用 Router 决定且不重复登记", async () => {
   const dot = await fixture()
   const pkg = "initial", extra = "follow-up", tid = newTicketId(pkg)
+  const interrupted = Promise.withResolvers<void>()
   const first = start(dot, {
     [routerSessionId(pkg)]: [async ({ binding, tool }) => {
       await tool("readCandidateTickets", {})
@@ -134,12 +137,15 @@ test("归入后 Worker 未收到投递，重启沿用 Router 决定且不重复�
       await tool("readCandidateTickets", {})
       assert.deepEqual(await tool("attachToTicket", { ticket_id: tid }), { code: "OK" })
     }],
-    [workerSessionId(tid)]: [async () => {}, async () => { throw new Error("Worker 投递中断") }],
+    [workerSessionId(tid)]: [async () => {}, async () => {
+      interrupted.resolve()
+      throw new Error("Worker 投递中断")
+    }],
   })
   await first.o.notify({ id: pkg })
   await first.o.waitForPackageWork()
   await first.o.notify({ id: extra })
-  await first.o.waitForPackageWork()
+  await interrupted.promise
   await first.o.stopPackages()
   assert.equal((await first.o.getTicket(tid))?.nodes.filter(n => n.kind === "input").length, 1)
   const restarted = start(dot, {})
@@ -209,4 +215,101 @@ test("同一源单并发归并时只写入一个目标，另一请求返回冲�
     assert.equal((await tickets.ticket(id))?.nodes.filter(n => n.kind === "merge_in").length, Number(id === saved.ticket_id))
   }
   assert.equal((await tickets.ticket("Source"))?.nodes.filter(n => n.kind === "merge_out").length, 1)
+})
+
+test("重启恢复已接收的前端操作，为未完成的执行留下可接续节点", async t => {
+  const dot = await fixture()
+  t.after(() => fs.rm(join(dot, ".."), { recursive: true, force: true }))
+  const files = new Files(dot)
+  const ticketId = "Restart"
+  const at = "2026-11-20T09:00:00Z"
+  await new Tickets(files, () => at).create({
+    ticket_id: ticketId, package_id: "original", title: "表格", description: "制作表格", requirement: "先做表格",
+  }, "router-original")
+  const pending = { operation: "supplement", operation_id: "pending", ticket_id: ticketId, text: "新增一列" } as const
+  await files.saveOperation(pending, at)
+  await files.saveRecord("accepted-operation", pending.operation_id, { ticket_id: ticketId })
+  const next = start(dot, { worker: [async ({ binding }) => {
+    assert.equal(binding.input.operation_id, "recover")
+  }] }, () => at)
+  await next.o.resumePackages()
+  await next.o.resumePackages()
+  assert.equal(next.loop.deliveries.length, 0)
+  assert.equal((await next.http.actions(pending)).status, 200)
+  const ticket = (await next.o.getTicket(ticketId))!
+  assert.equal(ticket.nodes.filter(node => node.node_id === "Restart/operation-pending").length, 1)
+  const interruptions = ticket.nodes.filter(node => node.kind === "interrupted")
+  assert.equal(interruptions.length, 1)
+  assert.deepEqual(await next.o.action({
+    operation: "recover", operation_id: "recover", ticket_id: ticketId, node_id: interruptions[0].node_id,
+  }), { code: "ACCEPTED", operation_id: "recover", ticket_id: ticketId })
+  await next.o.waitForPackageWork()
+  assert.equal(next.loop.deliveries.length, 1)
+})
+
+test("重启发现合并只登记了源单占用时，释放占用并允许合并到另一张工单", async t => {
+  const dot = await fixture()
+  t.after(() => fs.rm(join(dot, ".."), { recursive: true, force: true }))
+  const files = new Files(dot)
+  const tickets = new Tickets(files, () => "2026-12-05T09:00:00Z")
+  for (const ticketId of ["Source", "First", "Second"]) {
+    await tickets.create({ ticket_id: ticketId, package_id: ticketId, title: "讲义", description: "汇总", requirement: "保留原文" }, "router-" + ticketId)
+  }
+  const abandoned = { operation: "merge" as const, operation_id: "abandoned", source_ticket_id: "Source", target_ticket_id: "First" }
+  await files.saveOperation(abandoned)
+  await files.putRecord("pending-merge", "Source", { operation_id: abandoned.operation_id, node_id: "Source/operation-abandoned" })
+  await files.putRecord("merge-attempt", abandoned.operation_id, { n: 1 })
+
+  const next = start(dot, { worker: [async ({ tool }) => {
+    await tool("mergeTickets", { operation_id: "new-merge", source_ticket_id: "Source", target_ticket_id: "Second" })
+  }] })
+  t.after(() => next.o.stopPackages())
+  await next.o.resumePackages()
+  assert.equal((await next.o.getTicket("Source"))?.description.visible, 1)
+  assert.equal((await next.o.listNotifications("pending")).find(item => item.code === "MERGE_INCOMPLETE")?.ticket_id, "First")
+  assert.equal((await next.http.actions({ ...abandoned, operation_id: "new-merge", target_ticket_id: "Second" })).status, 202)
+  assert.equal((await next.o.getTicket("Source"))?.description.visible, 0)
+})
+
+test("重启补发未开始的操作，执行过的操作保留中断节点，终止前的操作不再派发", async t => {
+  const dot = await fixture()
+  t.after(() => fs.rm(join(dot, ".."), { recursive: true, force: true }))
+  const files = new Files(dot)
+  const ticketId = "Restart"
+  const at = "2026-11-20T09:00:00Z"
+  await new Tickets(files, () => at).create({
+    ticket_id: ticketId, package_id: "original", title: "表格", description: "制作表格", requirement: "先做表格",
+  }, "router-original")
+  const operation = async (id: string, enqueue = true) => {
+    const request = { operation: "supplement", operation_id: id, ticket_id: ticketId, text: id } as const
+    await files.saveOperation(request, at)
+    if (enqueue) await files.saveRecord("worker-operation", id, { ticket_id: ticketId,
+      input: { kind: "operation", operation_id: id, input_node_id: ticketId + "/operation-" + id } }, true)
+    return request
+  }
+  const append = (id: string, kind: "input" | "stop" | "resume") => files.append(ticketId, {
+    node_id: ticketId + "/operation-" + id, created_at: at, kind, text: id, refs: [{ kind: "operation", id }],
+  })
+  await operation("before-stop")
+  await append("before-stop", "input")
+  await operation("request-only", false)
+  await append("stop", "stop")
+  await append("resume", "resume")
+  await operation("in-flight")
+  await append("in-flight", "input")
+  await files.saveRecord("started-operation-turn", "in-flight", { request_id: "sent" })
+  const queued = await operation("before-queue", false)
+  await append(queued.operation_id, "input")
+
+  const next = start(dot, {})
+  await next.o.resumePackages()
+  await next.o.waitForPackageWork()
+  await next.o.resumePackages()
+  await next.o.waitForPackageWork()
+  assert.deepEqual(next.loop.deliveries.map(delivery => JSON.parse(delivery.text).input.operation_id), [queued.operation_id])
+  assert.equal((await next.http.actions(queued)).status, 200)
+  const nodes = (await next.o.getTicket(ticketId))!.nodes
+  assert.equal(nodes.filter(node => node.node_id === ticketId + "/operation-" + queued.operation_id).length, 1)
+  assert.ok(!nodes.some(node => node.node_id === ticketId + "/operation-request-only"))
+  assert.deepEqual(nodes.filter(node => node.kind === "interrupted").flatMap(node => node.refs.filter(ref => ref.kind === "operation").map(ref => ref.id)), ["in-flight"])
 })
