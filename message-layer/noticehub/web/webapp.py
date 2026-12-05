@@ -37,6 +37,8 @@ from noticehub.receivers.dingtalk_receiver import DingTalkLocalReader
 from noticehub.receivers.wechat_receiver import WechatScanError
 from noticehub.receivers.wechat_receiver import group_names as wechat_group_names
 from noticehub.receivers.wechat_receiver import message_store_conversations as wechat_message_store_conversations
+from noticehub.receivers.wechat_receiver import conversation_activity as wechat_conversation_activity
+from noticehub.receivers.wechat_receiver import saved_key as wechat_saved_key
 from noticehub.receivers.wechat_receiver import verify_message_store as wechat_verify_message_store
 from noticehub.receivers.wechat_receiver import locate_storage as wechat_locate_storage
 from noticehub.receivers.wechat_receiver import scan_error_hint as wechat_scan_error_hint
@@ -3204,6 +3206,18 @@ class _Handler(
         suggest_source = suggest_error = ""
         if not message_index_fallback:
             groups, suggest_source, suggest_error = _suggest_external_groups(settings, self.server.store, "wechat", groups)
+        # 按最后发言时间排：最近在用的会话浮到最上面，没读到消息记录的按名字排在后面。
+        # 活跃时间读不到（分片被占、密钥只对联系人库有效等）就维持名称序，绝不让排序搞挂列表。
+        activity: dict[str, int] = {}
+        activity_key = key if key is not None else (wechat_saved_key() or None)
+        if storage is not None and activity_key is not None:
+            try:
+                activity = wechat_conversation_activity(storage, activity_key)
+            except Exception:  # noqa: BLE001 - 排序是增强，不是列表的前提
+                LOGGER.warning("读取微信会话活跃时间失败，退回按名称排序", exc_info=True)
+                activity = {}
+        if activity:
+            groups.sort(key=lambda item: (-activity.get(str(item["id"]), 0), str(item.get("name") or "")))
         payload: dict[str, Any] = {"ok": True, "groups": groups, "suggest_source": suggest_source, "suggest_error": suggest_error}
         if message_index_fallback:
             payload["notice"] = "联系人库暂不可读，已列出可从消息库接收的会话。列表显示会话 ID，可在订阅中设置备注。"

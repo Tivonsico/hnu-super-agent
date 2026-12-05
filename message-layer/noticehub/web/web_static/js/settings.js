@@ -531,6 +531,12 @@ function loadSettings() {
     }
     function groupSelectedIds(kind){return (kind==='wechat'?wxSelected:dtSelected)||[];}
     function groupPickedCount(box){
+      // 分批渲染时勾选状态以 _gselCheckState 为准：没渲染出来的行勾了也算数。
+      if(box&&box._gselCheckState){
+        var total=0;
+        Object.keys(box._gselCheckState).forEach(function(id){if(box._gselCheckState[id])total+=1;});
+        return total;
+      }
       var seen={},count=0;
       if(!box||!box.querySelectorAll)return 0;
       Array.prototype.forEach.call(box.querySelectorAll('input[type="checkbox"][value]'),function(input){
@@ -541,11 +547,17 @@ function loadSettings() {
       return count;
     }
     function groupSyncTwins(box,id,checked){
+      if(box._gselCheckState)box._gselCheckState[id]=checked;
       Array.prototype.forEach.call(box.querySelectorAll('input[type="checkbox"][value]'),function(input){
         if(String(input.value||'')===id)input.checked=checked;
       });
     }
     function groupSyncAlias(box,id,value){
+      // 分批渲染下别名行可能还没渲染：先记账，重绘时从 _gselAliasState 取。
+      if(box._gselAliasState){
+        box._gselAliasState[id]=value;
+        if(typeof wxAliases==='object'&&wxAliases)wxAliases[id]=value;
+      }
       Array.prototype.forEach.call(box.querySelectorAll('.wx-alias'),function(input){
         if(input.getAttribute('data-group')===id&&input.value!==value)input.value=value;
       });
@@ -642,6 +654,8 @@ function loadSettings() {
     }
     function groupRetry(kind){var button=document.getElementById(kind==='wechat'?'wx-load-groups':'dt-load-groups');if(button&&!button.disabled)button.click();}
     function groupFilterAll(box,query){
+      // 分批渲染时搜索走数据层重绘（没渲染的行也要能搜到）；老渲染才退回到 DOM 过滤。
+      if(box._gselRenderAll){box._gselRenderAll(query);return;}
       var list=box.querySelector('[data-gsel-list="all"]');
       if(!list)return;
       var text=String(query||'').trim().toLocaleLowerCase();
@@ -756,16 +770,44 @@ function loadSettings() {
       var allList=document.createElement('div');
       allList.className='gsel-list';
       allList.dataset.gselList='all';
-      rows.slice().sort(function (left, right) {
-        return Number(selected.includes(groupIdOf(right))) - Number(selected.includes(groupIdOf(left)));
-      }).forEach(function (row) {
-        allList.appendChild(groupRowNode(kind, row, selected.includes(groupIdOf(row))));
-      });
       allBody.appendChild(allList);
       var nomatch=document.createElement('p');
       nomatch.className='gsel-nomatch';nomatch.dataset.gselNomatch='1';nomatch.hidden=true;
       nomatch.textContent='没有匹配的群。可以换一个关键词。';
       allBody.appendChild(nomatch);
+      // 会话可能上万条：一次只渲染 100 条，点「向下查看」再追加 100 条；
+      // 勾选与别名状态记在 _gselCheckState/_gselAliasState，重绘（搜索、追加）不丢。
+      var allOrdered=rows.slice().sort(function (left, right) {
+        return Number(selected.includes(groupIdOf(right))) - Number(selected.includes(groupIdOf(left)));
+      });
+      var checkState={};
+      selected.forEach(function(id){checkState[id]=true;});
+      box._gselCheckState=checkState;
+      if(kind==='wechat')box._gselAliasState=Object.assign({},wxAliases);
+      var allState={query:'',count:100};
+      var allMore=document.createElement('button');
+      allMore.type='button';allMore.className='btn gsel-more';allMore.hidden=true;
+      function renderAllList(){
+        var text=allState.query.trim().toLocaleLowerCase();
+        var matches=text?allOrdered.filter(function(row){
+          return (groupTitleOf(row)+' '+groupIdOf(row)).toLocaleLowerCase().indexOf(text)>=0;
+        }):allOrdered;
+        allList.replaceChildren();
+        matches.slice(0,allState.count).forEach(function(row){
+          allList.appendChild(groupRowNode(kind,row,!!checkState[groupIdOf(row)]));
+        });
+        var left=matches.length-allState.count;
+        allMore.hidden=left<=0;
+        if(left>0)allMore.textContent='向下查看（还有 '+left+' 条）';
+        nomatch.hidden=matches.length>0;
+      }
+      allMore.onclick=function(){allState.count+=100;renderAllList();};
+      box._gselRenderAll=function(query){
+        // 搜索词变了就回到第一页：在过滤后的结果里从头看。
+        allState.query=String(query||'');allState.count=100;renderAllList();
+      };
+      renderAllList();
+      allBody.appendChild(allMore);
       allSection.appendChild(allBody);
       root.appendChild(allSection);
       box.appendChild(root);
@@ -786,7 +828,7 @@ function loadSettings() {
     setupGroupPull({path:'/api/dingtalk/groups',boxId:'dt-groups',buttonId:'dt-load-groups',cancelButtonId:'dt-cancel-groups',idleButtonText:'拉取我的群',busyButtonText:'正在拉取…',busyCopy:'正在读取钉钉群…',longWaitCopy:function(){return '首次读取可能较久，正在扫描数据库…';},render:renderDingtalkGroups});
      document.getElementById('dt-scan-now').onclick=function(){var button=this;button.disabled=true;api('/api/dingtalk/scan',{method:'POST',body:'{}'}).then(function(v){if(v.started===false){var box=document.getElementById('dt-scan');if(v.already_running){box.textContent=v.message||'扫描正在进行中，等这一轮跑完会自动刷新。';updateScanStatus('dingtalk');}else if(v.ok){box.textContent='未开始扫描：'+(v.error||'先勾选并保存群，或先启用钉钉');}else{box.textContent='扫描启动失败：'+(v.error||'未知原因');}return;}if(!v.ok)throw new Error(v.error||'扫描失败');updateScanStatus('dingtalk');}).catch(function(e){document.getElementById('dt-scan').textContent='扫描启动失败：'+e.message;}).then(function(){button.disabled=false;});}; dingtalkScanTimer = setInterval(function(){updateScanStatus('dingtalk');},1500);
 // 「重连监听」与「保存钉钉设置」走同一条链路：重新提交当前配置，后端就会重连监听。
-function saveDingtalkSettings(){var button=document.getElementById('dt-save');if(button)button.disabled=true;var boxes=document.querySelectorAll('#dt-groups input[type=checkbox]');var groups=[];var seenGroups={};Array.prototype.forEach.call(boxes,function(x){if(x.checked&&!seenGroups[x.value]){seenGroups[x.value]=true;groups.push(x.value);}});api('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({dingtalk_enabled:document.getElementById('dt-enabled').checked,dingtalk_group_whitelist:boxes.length?groups:dtSelected.slice()})}).then(function(v){if(!v.ok)throw new Error(v.error||'保存失败');if(boxes.length)dtSelected=groups.slice();document.getElementById('dt-result').textContent='已保存，正在重新连接监听…';refreshDingtalkStatus();}).catch(function(e){dtLoaded=false;document.getElementById('dt-result').textContent='保存失败：'+e.message;}).then(function(){if(button)button.disabled=false;});}
+function saveDingtalkSettings(){var button=document.getElementById('dt-save');if(button)button.disabled=true;var dtGroupsBox=document.getElementById('dt-groups');var dtSavedState=dtGroupsBox?dtGroupsBox._gselCheckState:null;var boxes=document.querySelectorAll('#dt-groups input[type=checkbox]');var groups=[];var seenGroups={};if(dtSavedState){Object.keys(dtSavedState).forEach(function(id){if(dtSavedState[id]&&!seenGroups[id]){seenGroups[id]=true;groups.push(id);}});}else{Array.prototype.forEach.call(boxes,function(x){if(x.checked&&!seenGroups[x.value]){seenGroups[x.value]=true;groups.push(x.value);}});}api('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({dingtalk_enabled:document.getElementById('dt-enabled').checked,dingtalk_group_whitelist:boxes.length?groups:dtSelected.slice()})}).then(function(v){if(!v.ok)throw new Error(v.error||'保存失败');if(boxes.length)dtSelected=groups.slice();document.getElementById('dt-result').textContent='已保存，正在重新连接监听…';refreshDingtalkStatus();}).catch(function(e){dtLoaded=false;document.getElementById('dt-result').textContent='保存失败：'+e.message;}).then(function(){if(button)button.disabled=false;});}
 document.getElementById('dt-save').onclick=saveDingtalkSettings;
 document.getElementById('dt-reconnect').onclick=saveDingtalkSettings;
     var wxBox=el('section','surface hosting-settings wechat-settings');wxBox.id='wechat-settings-card';wxBox.dataset.settingAnchor='wechat';
@@ -1406,7 +1448,7 @@ function saveWechatKey() {
     refreshWechatStatus();
     document.getElementById('wx-key-save').onclick=saveWechatKey;
     document.getElementById('wx-key').addEventListener('keydown',function(event){if(event.key==='Enter'){event.preventDefault();saveWechatKey();}});
-document.getElementById('wx-save').onclick=function(){var boxes=document.querySelectorAll('#wx-groups input[type=checkbox]');var groups=[];var seenGroups={};Array.prototype.forEach.call(boxes,function(x){if(x.checked&&!seenGroups[x.value]){seenGroups[x.value]=true;groups.push(x.value);}});var aliases={};Object.keys(wxAliases).forEach(function(k){aliases[k]=wxAliases[k];});Array.prototype.forEach.call(document.querySelectorAll('#wx-groups .wx-alias'),function(x){var gid=x.getAttribute('data-group');var val=x.value.trim();if(val)aliases[gid]=val;else delete aliases[gid];});var body={wechat_enabled:document.getElementById('wx-enabled').checked,wechat_group_aliases:aliases};body.wechat_group_whitelist=boxes.length?groups:wxSelected.slice();api('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}).then(function(v){if(!v.ok)throw new Error(v.error||'保存失败');if(boxes.length)wxSelected=groups.slice();wxAliases=aliases;document.getElementById('wx-result').textContent='订阅已保存。';refreshWechatStatus();}).catch(function(e){document.getElementById('wx-result').textContent='保存失败：'+e.message;});};
+document.getElementById('wx-save').onclick=function(){var wxGroupsBox=document.getElementById('wx-groups');var savedState=wxGroupsBox?wxGroupsBox._gselCheckState:null;var boxes=document.querySelectorAll('#wx-groups input[type=checkbox]');var groups=[];var seenGroups={};if(savedState){Object.keys(savedState).forEach(function(id){if(savedState[id]&&!seenGroups[id]){seenGroups[id]=true;groups.push(id);}});}else{Array.prototype.forEach.call(boxes,function(x){if(x.checked&&!seenGroups[x.value]){seenGroups[x.value]=true;groups.push(x.value);}});}var aliases={};Object.keys(wxAliases).forEach(function(k){aliases[k]=wxAliases[k];});Array.prototype.forEach.call(document.querySelectorAll('#wx-groups .wx-alias'),function(x){var gid=x.getAttribute('data-group');var val=x.value.trim();if(val)aliases[gid]=val;else delete aliases[gid];});var body={wechat_enabled:document.getElementById('wx-enabled').checked,wechat_group_aliases:aliases};body.wechat_group_whitelist=boxes.length?groups:wxSelected.slice();api('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}).then(function(v){if(!v.ok)throw new Error(v.error||'保存失败');if(boxes.length)wxSelected=groups.slice();wxAliases=aliases;document.getElementById('wx-result').textContent='订阅已保存。';refreshWechatStatus();}).catch(function(e){document.getElementById('wx-result').textContent='保存失败：'+e.message;});};
     bindChaoxingSettings(cxBox);
     function placeSubscriptionCard(anchor, title, channel, controls) {
       var card = el('section', 'surface hosting-settings ' + channel.className.split(' ').filter(function (name) {

@@ -28,3 +28,25 @@ class MessageIndexTests(unittest.TestCase):
              patch.object(wechat, "decrypt_database", return_value=blob) as decrypt:
             self.assertEqual(wechat.message_store_conversations(Path("."), key), {group: group, direct: direct})
         decrypt.assert_called_once_with(readable, None, key)
+
+    def test_activity_reports_latest_message_time_per_conversation(self):
+        group, direct, silent = "test@chatroom", "test_contact", "test_silent"
+        db = sqlite3.connect(":memory:")
+        try:
+            db.execute("CREATE TABLE Name2Id (user_name TEXT)")
+            db.executemany("INSERT INTO Name2Id VALUES (?)", [(group,), (direct,), (silent,)])
+            for conversation, rows in ((group, [(100,), (300,), (200,)]), (direct, [(50,)])):
+                db.execute(f"CREATE TABLE {wechat.message_table_name(conversation)} (create_time INTEGER)")
+                db.executemany(f"INSERT INTO {wechat.message_table_name(conversation)} VALUES (?)", rows)
+            db.commit()
+            blob = db.serialize()
+        finally:
+            db.close()
+
+        key = b"k" * 32
+        with patch.object(wechat, "_message_dbs", return_value=[Path("message_0.db")]), \
+             patch.object(wechat, "_match_configured_key", return_value=key), \
+             patch.object(wechat, "decrypt_database", return_value=blob):
+            activity = wechat.conversation_activity(Path("."), key)
+        # 按 rowid 倒序取最后一行，不是取 MAX：群里后写入的行才是「最后发言」。
+        self.assertEqual(activity, {group: 200, direct: 50})

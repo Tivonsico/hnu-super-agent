@@ -114,24 +114,43 @@ function initOnboarding() {
       return;
     }
     const checked = new Set(ids);
-    rows.forEach(({id, name, private: direct}) => {
-      const label = document.createElement('label');
-      const input = document.createElement('input');
-      input.type = 'checkbox';
-      input.value = id;
-      input.dataset.direct = String(!!direct);
-      input.checked = checked.has(id);
-      label.append(input, document.createTextNode(name));
-      list.append(label);
-    });
+    // 会话可能上万条：一次渲染 100 条，点「向下查看」再追加，已勾的行始终在已渲染部分。
+    const PAGE = 100;
+    let shown = 0;
+    const more = document.createElement('button');
+    more.type = 'button';
+    more.className = 'btn';
+    more.addEventListener('click', renderBatch);
+    function renderBatch() {
+      rows.slice(shown, shown + PAGE).forEach(({id, name, private: direct}) => {
+        const label = document.createElement('label');
+        const input = document.createElement('input');
+        input.type = 'checkbox';
+        input.value = id;
+        input.dataset.direct = String(!!direct);
+        input.checked = checked.has(id);
+        label.append(input, document.createTextNode(name));
+        list.append(label);
+      });
+      shown = Math.min(shown + PAGE, rows.length);
+      const left = rows.length - shown;
+      more.hidden = left <= 0;
+      more.textContent = '向下查看（还有 ' + left + ' 条）';
+      if (left > 0) list.append(more);
+    }
+    renderBatch();
   }
 
   function withSavedChoices(rows, ids) {
+    // 分批渲染下已勾的会话必须落在第一段：已保存但没读到的 ID 放最前，其余已勾的排在新读到的前面。
     const byId = new Map(rows.map((row) => [row.id, row]));
+    const missing = [];
     ids.forEach((id) => {
-      if (!byId.has(id)) byId.set(id, {id, name: id});
+      if (!byId.has(id)) missing.push({id, name: id});
     });
-    return [...byId.values()];
+    const saved = new Set(ids);
+    const rest = [...byId.values()].sort((a, b) => Number(saved.has(b.id)) - Number(saved.has(a.id)));
+    return [...missing, ...rest];
   }
 
   async function saveChannel(channel, keys) {

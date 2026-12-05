@@ -1639,6 +1639,39 @@ def message_store_conversations(storage: Path, key: bytes) -> dict[str, str]:
     return conversations
 
 
+def conversation_activity(storage: Path, key: bytes) -> dict[str, int]:
+    """每个有消息表的会话的最近一条消息时间（epoch 秒）；读不到的分片跳过。
+
+    按 rowid 倒序取第一行：rowid 是主键，再大的群也不用全表扫。
+    同一个会话只落在一个分片里，但保险起见还是取最大值。
+    """
+    activity: dict[str, int] = {}
+    for path in _message_dbs(storage):
+        resolved = _match_configured_key(storage, key, path)
+        if resolved is None:
+            continue
+        try:
+            with _temp_db(decrypt_database(path, None, resolved)) as connection:
+                tables = {_as_text(row[0]) for row in connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name GLOB 'Msg_*'"
+                )}
+                for conversation_id in _name2id(connection).values():
+                    table = message_table_name(conversation_id) if conversation_id else ""
+                    if not table or table not in tables:
+                        continue
+                    try:
+                        row = connection.execute(
+                            "SELECT create_time FROM %s ORDER BY rowid DESC LIMIT 1" % table
+                        ).fetchone()
+                    except sqlite3.Error:
+                        continue
+                    if row and row[0]:
+                        activity[conversation_id] = max(activity.get(conversation_id, 0), int(row[0]))
+        except (OSError, ValueError, sqlite3.Error, RuntimeError):
+            _logger(None).warning("无法从微信消息分片读取会话活跃时间：%s", path.name)
+    return activity
+
+
 def read_messages_from_db(
     db_bytes: bytes,
     groups: Iterable[str],

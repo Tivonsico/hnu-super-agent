@@ -3953,6 +3953,37 @@ class TaskApiTest(unittest.TestCase):
         self.assertEqual(result["groups"], [{"id": "test@chatroom", "name": "test@chatroom",
                                              "alias": "", "selected": False}])
 
+    def test_wechat_groups_sorted_by_last_message_time_then_name(self) -> None:
+        self.settings.llm_enabled = False
+        storage = Path(self.tmp.name)
+        with mock.patch("noticehub.web.webapp.wechat_locate_storage", return_value=storage), mock.patch(
+            "noticehub.web.webapp.wechat_group_names",
+            return_value={"w1": "乙群", "w2": "甲群", "w3": "丙群"},
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_saved_key", return_value=b"k" * 32
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_conversation_activity", return_value={"w1": 300, "w3": 100}
+        ):
+            result = self._get("/api/wechat/groups", "secret")
+        self.assertTrue(result["ok"])
+        # 有发言时间的按时间倒序，没读到的按名称排在后面。
+        self.assertEqual([row["id"] for row in result["groups"]], ["w1", "w3", "w2"])
+
+    def test_wechat_groups_activity_failure_keeps_name_order(self) -> None:
+        self.settings.llm_enabled = False
+        storage = Path(self.tmp.name)
+        with mock.patch("noticehub.web.webapp.wechat_locate_storage", return_value=storage), mock.patch(
+            "noticehub.web.webapp.wechat_group_names",
+            return_value={"w1": "B 群", "w2": "A 群"},
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_saved_key", return_value=b"k" * 32
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_conversation_activity", side_effect=RuntimeError("synthetic")
+        ):
+            result = self._get("/api/wechat/groups", "secret")
+        self.assertTrue(result["ok"])
+        self.assertEqual([row["id"] for row in result["groups"]], ["w2", "w1"])
+
     def test_wechat_groups_require_token(self) -> None:
         status, _, _ = self._raw_request("/api/wechat/groups", token="")
         self.assertEqual(status, 401)
