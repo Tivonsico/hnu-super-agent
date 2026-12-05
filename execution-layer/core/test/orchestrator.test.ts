@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Files } from "../src/files.ts"
@@ -267,6 +267,40 @@ test("确认先保存成果回执，Note 未发布时重启后只补交一份", 
   const evidence = await recovered.readNoteEvidence({ note_id: references[0].id })
   assert.equal(evidence.code, "OK")
   assert.deepEqual(evidence.records.map(record => [record.ref.id, record.sender_is_confirmed_user]), [["original", true]])
+})
+
+test("Note 鉴权失败时保留待办，重启后处理通知可重新筛选", async t => {
+  const packageId = "pkg-note-auth"
+  const ticketId = newTicketId(packageId)
+  const nodeId = ticketId + "/result"
+  const { o, dot, files, loop } = await setup({
+    router: [createTurn(ticketId)],
+    note: [async () => ({ ok: false, error: { status: 402, message: "额度不足" } })],
+  })
+  t.after(async () => { await o.stopPackages(); await o.stopConfirmedNotes(); await rm(dot, { recursive: true, force: true }) })
+  await o.notify({ id: packageId })
+  await o.waitForPackageWork()
+  await files.append(ticketId, { node_id: nodeId, kind: "result", text: "成果", refs: [], created_at: "2026-11-17T20:30:00+08:00" })
+  assert.equal((await o.confirm({ operation: "confirm", operation_id: "note-auth", ticket_id: ticketId, node_id: nodeId })).code, "OK")
+  await o.waitForConfirmedNotes()
+  assert.equal(loop.deliveries.filter(delivery => JSON.parse(delivery.text).kind === "confirm").length, 1)
+  const notice = (await o.listNotifications("pending")).find(item => item.code === "ERROR")
+  assert.equal(notice?.ticket_id, ticketId)
+  await o.stopConfirmedNotes()
+
+  const recovered = new Orchestrator({ superdot: dot, files, store: new MessageTools(store),
+    loop: new FakeLoop({ note: [async ({ tool }) => {
+      assert.deepEqual(await tool("publishConfirmedNote", { content: "以后使用学校模板。" }), { code: "OK" })
+    }] }),
+  })
+  t.after(() => recovered.stopConfirmedNotes())
+  await recovered.resumeConfirmedNotes()
+  await recovered.waitForConfirmedNotes()
+  assert.deepEqual((await recovered.getTicket(ticketId))?.note_refs, [])
+  assert.equal((await recovered.handleNotification(notice!.id)).code, "OK")
+  await recovered.waitForConfirmedNotes()
+  assert.equal((await recovered.handleNotification(notice!.id)).code, "REPLAYED")
+  assert.equal((await recovered.getTicket(ticketId))?.note_refs.length, 1)
 })
 
 test("Note 按时序读取跨渠道原话，无可复用内容时不发布或重复筛选", async t => {

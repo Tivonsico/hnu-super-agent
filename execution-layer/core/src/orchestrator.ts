@@ -42,6 +42,7 @@ type PackageInput = Extract<WorkerInput, { kind: "package" }>
 type WorkerTurnInput = WorkerInput | { kind: "confirm"; note: NoteSteer; tool: Tool; prompt: string }
 type RouterDispatch = { package_id: string; notification?: NotificationReplyInput; attachTicketId?: string }
 type WorkerDispatch = { ticket_id: string; input: PackageInput; mode: "queue" | "steer" }
+type WorkerRetry = { id: string; queue?: "note" }
 const ok = <T>(v: T | Err): v is T => !(v && typeof v === "object" && "code" in v && isErrCode((v as Err).code))
 const isErrCode = (c: string): boolean =>
   ["INVALID_INPUT", "REF_NOT_FOUND", "CONFLICT", "STORE_UNAVAILABLE", "AUTHORIZATION_REQUIRED", "TICKET_HIDDEN"].includes(c)
@@ -108,7 +109,7 @@ export class Orchestrator {
         if (!(error instanceof Conflict) || job.mode !== "steer") throw error
         await this.packages.accept("reroute-" + id, { package_id: job.input.package_ref.id })
       }
-    }, { paused: (id, job) => this.reportFailure("worker", job.input.input_node_id, "消息包多次派发失败。检查后处理本通知可重新派工。", job.ticket_id, undefined, id) })
+    }, { paused: (id, job) => this.reportFailure("worker", job.input.input_node_id, "消息包多次派发失败。检查后处理本通知可重新派工。", job.ticket_id, undefined, { id }) })
     this.clock = deps.clock ?? (() => new Date().toISOString())
     this.tickets = new Tickets(this.files, this.clock)
     this.notices = new Notifications(this.files, {
@@ -118,7 +119,11 @@ export class Orchestrator {
     this.memory = new MemoryReviews(this.files, this.notices, this.clock, this.readNoteWithEvidence)
     this.confirmedNotes = new ConfirmedNotes(this.files, (ticketId, note, tool, prompt, attempt) =>
       this.deliverWorker(ticketId, { kind: "confirm", note, tool, prompt }, "steer", attempt),
-    this.workspace, this.store, deps.onMemoryChanged ?? (() => this.memory.check()))
+    this.workspace, this.store, deps.onMemoryChanged ?? (() => this.memory.check()),
+    (id, job, error) => this.reportFailure("worker", id, error instanceof DeferredJob
+      ? "模型鉴权失败或额度不足。修复后处理本通知，可继续筛选笔记。"
+      : "确认后的笔记多次筛选失败。检查后处理本通知可重试。",
+    job.ticket_id, undefined, { id, queue: "note" }))
   }
 
   // —— Router：看门狗唤醒，判断并派发 ——
@@ -450,10 +455,10 @@ export class Orchestrator {
     await this.reportFailure("router", notificationId, content, undefined, packageId)
   }
 
-  private async reportFailure(origin: "router" | "worker", id: string, content: string, ticketId?: string, packageId?: string, workerJobId?: string) {
-    const notification_id = origin === "router" ? id : "error-" + key(ticketId, id, workerJobId ? randomUUID() : undefined)
+  private async reportFailure(origin: "router" | "worker", id: string, content: string, ticketId?: string, packageId?: string, retry?: WorkerRetry) {
+    const notification_id = origin === "router" ? id : "error-" + key(ticketId, id, retry ? randomUUID() : undefined)
     if (await this.notices.get(notification_id)) return
-    if (workerJobId) await this.files.putRecord("worker-error-job", notification_id, { id: workerJobId })
+    if (retry) await this.files.putRecord("worker-error-job", notification_id, retry)
     const result = await this.notices.record({ notification_id, origin, code: "ERROR", content, occurred_at: this.clock(),
       ...(ticketId ? { ticket_id: ticketId, session_id: workerSessionId(ticketId) } : {}),
       ...(packageId ? { package_ref: { id: packageId } } : {}) })
@@ -474,8 +479,9 @@ export class Orchestrator {
   private async onWorkerReceipt(o: NotificationOutcome, receivedAt: string): Promise<{ code: "OK" | "REPLAYED" }> {
     const n = await this.notices.get(o.notification_id)
     if (n?.code === "ERROR") {
-      const job = await this.files.getRecord<{ id: string }>("worker-error-job", n.id)
-      if (job) await this.workerPackages.retry(job.id)
+      const job = await this.files.getRecord<WorkerRetry>("worker-error-job", n.id)
+      if (job?.queue === "note") await this.confirmedNotes.retry(job.id)
+      else if (job) await this.workerPackages.retry(job.id)
     }
     if (!n || !["INPUT_NEEDED", "APPROVAL_REQUIRED", "APPROVAL_NEEDED"].includes(n.code) || !n.ticket_id || !n.node_id) return { code: "OK" }
     const ticket = await this.tickets.ticket(n.ticket_id)
@@ -548,7 +554,7 @@ export class Orchestrator {
       try {
         const requestId = "note-" + deliveryRequestId(sessionId, "confirm", input.note.operation_id) + "-" + attempt
         await agent.send(requestId, JSON.stringify({ ...input.note, kind: "confirm", ticket_id: ticketId, session_id: sessionId }), "steer")
-        await agent.idle()
+        if (modelAccessFailure(await agent.idle())) throw new DeferredJob()
       } finally { await agent.dispose() }
       return
     }
