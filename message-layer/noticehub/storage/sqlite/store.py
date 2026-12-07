@@ -111,6 +111,9 @@ CREATE TABLE IF NOT EXISTS deliveries (
 );
 CREATE INDEX IF NOT EXISTS idx_deliveries_status ON deliveries(status, updated_at);
 
+CREATE TABLE IF NOT EXISTS read_workbench_notices (
+    id TEXT PRIMARY KEY
+);
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -2260,6 +2263,24 @@ class Store(WorkOrderRepository):
         return key
 
     # -------------------------------------------------------- 元信息与维护
+
+    def mark_notice_read(self, notice_id: str) -> None:
+        if not isinstance(notice_id, str) or not notice_id.strip() or len(notice_id) > 512:
+            raise ValueError("无效的通知编号")
+        with self._connect() as connection:
+            connection.execute("INSERT OR IGNORE INTO read_workbench_notices(id) VALUES (?)", (notice_id,))
+
+    def unread_notices(self, items: list[dict]) -> list[dict]:
+        ids = [item.get("id") for item in items if isinstance(item, dict)]
+        if not ids:
+            return items
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT id FROM read_workbench_notices WHERE id IN (SELECT value FROM json_each(?))",
+                (json.dumps(ids),),
+            )
+            read = {row["id"] for row in rows}
+        return [item for item in items if isinstance(item, dict) and item.get("id") not in read]
 
     def ui_preferences(self) -> dict:
         from noticehub.storage.sqlite import ui_preferences

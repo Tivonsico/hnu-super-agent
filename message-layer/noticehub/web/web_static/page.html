@@ -3726,6 +3726,12 @@ function renderInboxItem(item) {
   payload.appendChild(el('pre', 'inbox-package-json', JSON.stringify(item, null, 2)));
   details.appendChild(payload);
   panel.appendChild(details);
+  if (item.package_id) {
+    var failures = el('div');
+    failures.dataset.recoveryPackage = item.package_id;
+    window.superdotWorkbench?.updateRecoveryRecords(failures);
+    panel.appendChild(failures);
+  }
   row.appendChild(panel);
   // 缩略图在折叠时仍可见，展开时与原文共享滚动区。
   if (item.has_image) {

@@ -22,6 +22,7 @@ window.superdotWorkbench = (function () {
   var previousPendingCount = null;
   var pendingNotices = [];
   var pendingRequest = null;
+  var failureNotices = [];
   var noticeWrites = 0;
   var pendingOperations = new Map();
   var uploadLimitMiB = 10;
@@ -666,14 +667,14 @@ window.superdotWorkbench = (function () {
     }, ticket.created_at);
     var unresolved = new Set();
     var visibility = 'hidden';
-    var interrupted = false;
+    var interruptedNodeId = null;
     ticket.nodes.forEach(function (entry) {
       if (entry.kind === 'blocked') unresolved.add(entry.node_id);
       if (entry.kind === 'unblocked') entry.refs.forEach(function (ref) {
         if (ref.kind === 'node') unresolved.delete(ref.id);
       });
-      if (entry.kind === 'interrupted') interrupted = true;
-      if (entry.kind === 'recover' || entry.kind === 'resume') interrupted = false;
+      if (entry.kind === 'interrupted') interruptedNodeId = entry.node_id;
+      if (['recover', 'resume', 'stop', 'result', 'merge_out'].includes(entry.kind)) interruptedNodeId = null;
       if (entry.kind === 'stop') visibility = 'terminated';
       if (entry.kind === 'merge_out') visibility = 'merged';
     });
@@ -682,11 +683,11 @@ window.superdotWorkbench = (function () {
       return ['confirm', 'result', 'input', 'feedback', 'blocked', 'unblocked', 'merge_in', 'recover', 'resume'].includes(entry.kind);
     }).pop();
     var state = ticket.description.visible === 0 ? visibility
-      : interrupted ? 'interrupted' : (review ? review.blocked_node_ids.length : unresolved.size) ? 'blocked'
+      : interruptedNodeId ? 'interrupted' : (review ? review.blocked_node_ids.length : unresolved.size) ? 'blocked'
       : (review ? review.result_node_id : lastDecision && lastDecision.kind === 'result') ? 'review' : lastDecision && lastDecision.kind === 'confirm' ? 'completed' : 'visible';
     return {id: ticket.ticket_id, summary: ticket.title, created_at: ticket.created_at,
       updated_at: updated, revision: JSON.stringify([ticket, conversation, availablePackages]), deadline: '',
-      ticket: ticket, state: state, availablePackages: availablePackages || [], source_conversation: conversation};
+      ticket: ticket, state: state, interruptedNodeId: interruptedNodeId, availablePackages: availablePackages || [], source_conversation: conversation};
   }
 
   function showExecutionError(error) {
@@ -1011,6 +1012,7 @@ window.superdotWorkbench = (function () {
     var activity = node('section', 'wb-activity');
     activity.append(node('h3', '', '节点记录'));
     var timeline = node('ol', 'wb-timeline');
+    timeline.dataset.recoveryTicket = order.id;
     timeline.setAttribute('role', 'list');
     timeline.append(creationNode(order));
     var names = {requirement: '原始要求', session: 'Worker 会话', input: '补充内容', feedback: '成果反馈',
@@ -1019,7 +1021,6 @@ window.superdotWorkbench = (function () {
       note: '执行笔记', interrupted: '执行中断'};
     var confirmed = new Set();
     var resolved = new Set();
-    var latestInterrupted = null;
     ticket.nodes.forEach(function (entry) {
       if (entry.kind === 'result') {
         latestResult = awaitingReview = entry;
@@ -1030,8 +1031,6 @@ window.superdotWorkbench = (function () {
       } else if (['input', 'feedback', 'resume', 'recover', 'merge_in', 'unblocked'].includes(entry.kind)) {
         awaitingReview = null;
       }
-      if (entry.kind === 'interrupted') latestInterrupted = entry.node_id;
-      if (entry.kind === 'recover') latestInterrupted = null;
       entry.refs.forEach(function (ref) {
         if (ref.kind !== 'node') return;
         if (entry.kind === 'confirm') confirmed.add(ref.id);
@@ -1104,20 +1103,19 @@ window.superdotWorkbench = (function () {
         }
         if (!reviewActions.childElementCount) reviewActions.remove();
       }
+      if (order.state === 'interrupted' && entry.node_id === order.interruptedNodeId) {
+        item.append(button('重试', 'btn primary', function () {
+          simpleAction(order, 'recover', '重试这一步', entry);
+        }));
+      }
       timeline.append(item);
     });
-    if (order.state === 'interrupted' && latestInterrupted) {
-      var recovery = block('待接续执行', '');
-      recovery.append(button('接续执行', 'btn primary', function () {
-        simpleAction(order, 'recover', '接续执行', {node_id: latestInterrupted});
-      }));
-      body.append(recovery);
-    }
     activity.append(timeline);
     if (delivery) body.prepend(delivery);
     body.append(nextTasks);
     body.append(activity);
     if (actions.childElementCount) head.insertBefore(actions, head.querySelector('.wb-reply'));
+    updateRecoveryRecords(timeline);
     alignDetailSticker(timeline);
     detail.append(head, body);
     renderTicketNotices();
@@ -1167,6 +1165,65 @@ window.superdotWorkbench = (function () {
       .replace(/([^\s])[^\S\n]*(?=[①②③④⑤⑥⑦⑧⑨⑩])/g, '$1\n');
   }
 
+  function updateRecoveryRecords(host) {
+    var ticketId = host.dataset.recoveryTicket;
+    var packageId = host.dataset.recoveryPackage;
+    var errors = failureNotices.filter(function (notice) {
+      if (ticketId) {
+        // Older hosts identify paused queue jobs in their error instructions.
+        // Worker interruptions have their own recover action on the actual node.
+        return notice.ticket_id === ticketId && notice.origin === 'worker' &&
+          (notice.retryable === true || (notice.retryable === undefined && (notice.content || '').includes('处理本通知')));
+      }
+      return packageId && !notice.ticket_id && notice.origin === 'router' && notice.package_ref?.id === packageId;
+    });
+    var signature = JSON.stringify(errors);
+    if (host.dataset.recoverySnapshot === signature) return;
+    host.dataset.recoverySnapshot = signature;
+    host.querySelectorAll('[data-queue-error]').forEach(row => row.remove());
+    errors.forEach(function (notice) {
+      var row = ticketId ? timelineNode('执行错误', notice.occurred_at, notice.content) : node('div', 'inbox-missing', notice.content);
+      row.dataset.queueError = notice.id;
+      var message = node('span', 'wb-status');
+      var retry = button('重试', 'btn', async function () {
+        if (retry.disabled) return;
+        retry.disabled = true;
+        try {
+          var data = await post('/api/notifications/' + encodeURIComponent(notice.id) + '/handle', {});
+          requireCode(data, ['OK', 'REPLAYED']);
+          if (data.id !== notice.id || data.state !== 'handled') throw new Error('重试回执不匹配，请刷新后检查。');
+          noticeWrites++;
+          failureNotices = failureNotices.filter(n => n.id !== notice.id);
+          renderRecoveryRecords();
+          refreshNotices();
+        } catch (error) {
+          message.textContent = error.message;
+          retry.disabled = false;
+        }
+      });
+      row.append(retry, message);
+      host.append(row);
+    });
+  }
+
+  function renderRecoveryRecords() {
+    document.querySelectorAll('[data-recovery-ticket], [data-recovery-package]').forEach(updateRecoveryRecords);
+  }
+
+  function readNotice(id) {
+    return post('/api/workbench/notice-read', {id: id}).then(function (data) {
+      requireCode(data, ['OK']);
+      if (data.id !== id) throw new Error('未能保存已读状态，请重试。');
+      noticeWrites++;
+      pendingNotices = pendingNotices.filter(item => item.id !== id);
+      notices = notices.filter(item => item.id !== id);
+      updateBellWork();
+      list.querySelectorAll('[data-approval-ticket]').forEach(updateApprovalBadge);
+      renderNotices();
+      renderTicketNotices();
+    });
+  }
+
   function notificationCard(notice, inTicket, draft) {
     var view = node('section', 'wb-box');
     view.dataset.noticeId = notice.id;
@@ -1194,10 +1251,7 @@ window.superdotWorkbench = (function () {
         target.tabIndex = -1;
         target.focus();
         if (linkedResult && !notice.read && notice.state === 'pending') {
-          return post('/api/notifications/' + encodeURIComponent(notice.id) + '/handle', {}).then(function (receipt) {
-            requireCode(receipt, ['OK', 'REPLAYED']);
-            return refreshNotices();
-          });
+          return readNotice(notice.id);
         }
       }).catch(showExecutionError);
     }));
@@ -1248,7 +1302,7 @@ window.superdotWorkbench = (function () {
       if (draft !== undefined) input.value = draft;
       reply.append(input);
     }
-    var submit = node('button', 'btn primary', input ? '提交答复' : notice.code === 'ERROR' && notice.origin === 'router' ? '已修复，重新处理' : '标为已读');
+    var submit = node('button', 'btn primary', input ? '提交答复' : '标为已读');
     submit.type = 'submit';
     var errorLine = node('p', 'wb-status', '');
     errorLine.setAttribute('role', 'alert');
@@ -1261,7 +1315,12 @@ window.superdotWorkbench = (function () {
       }
       var answer = input ? input.value : '';
       submit.disabled = true;
-      var args = input ? {answer: answer} : {};
+      if (!input) {
+        readNotice(notice.id).catch(function (error) { errorLine.textContent = error.message; })
+          .finally(function () { submit.disabled = false; });
+        return;
+      }
+      var args = {answer: answer};
       post('/api/notifications/' + encodeURIComponent(notice.id) + '/handle', args).then(function (data) {
         requireCode(data, ['OK', 'REPLAYED']);
         if (data.id !== notice.id || data.state !== 'handled') throw new Error('通知回执无法核对，请重试。');
@@ -1312,7 +1371,11 @@ window.superdotWorkbench = (function () {
           return card.dataset.noticeId === id;
         });
         if (!target && notice.code === 'RESULT_READY') target = detail.querySelector('[data-result-node]');
-        if (target) { target.tabIndex = -1; target.focus(); }
+        if (target) {
+          target.tabIndex = -1;
+          target.focus();
+          if (notice.code === 'RESULT_READY') readNotice(id).catch(showExecutionError);
+        }
         else showNoticePanel(id);
       }).catch(function () { showNoticePanel(id); });
       return;
@@ -1362,6 +1425,8 @@ window.superdotWorkbench = (function () {
       requireCode(data, ['OK']);
       if (writes !== noticeWrites) return pendingNotices;
       pendingNotices = data.items;
+      failureNotices = data.errors || [];
+      renderRecoveryRecords();
       updateBellWork();
       list.querySelectorAll('[data-approval-ticket]').forEach(updateApprovalBadge);
       renderTicketNotices();
@@ -1591,7 +1656,7 @@ window.superdotWorkbench = (function () {
       (content, files) => sendTicketMessage(order, 'supplement', content, files));
   }
 
-  return {selectedOrder: () => selection, deskOrders, activityOrders, mountDeskReply, refresh: refresh, open: open, openDesktopNotice: openDesktopNotice, showPending: showPending, ticketIdsForPackage: ticketIdsForPackage,
+  return {updateRecoveryRecords, selectedOrder: () => selection, deskOrders, activityOrders, mountDeskReply, refresh: refresh, open: open, openDesktopNotice: openDesktopNotice, showPending: showPending, ticketIdsForPackage: ticketIdsForPackage,
     conversationLabel: conversationLabel, isExecutionConfigured: function () { return execution; },
     evidenceDisclosure: evidenceDisclosure, noteEvidence: noteEvidence, submitOperation: submitOperation};
 })();

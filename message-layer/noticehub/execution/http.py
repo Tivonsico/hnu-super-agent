@@ -107,6 +107,14 @@ class ExecutionRoutes:
         except (ConnectionError, OSError):
             self.close_connection = True
 
+    def _route_read_workbench_notice(self, path: str) -> None:
+        def mark_read():
+            notice_id = self._product_body().get("id")
+            self.server.desktop_pet.mark_notice_read(notice_id)
+            return {"code": "OK", "id": notice_id}
+
+        self._product_response(mark_read, {"OK": 200})
+
     def _route_execution_proxy(self, path: str) -> None:
         from noticehub.execution.web import ABILITY_PREFIX, MAX_MEMORY_BODY_BYTES, forward
 
@@ -138,6 +146,15 @@ class ExecutionRoutes:
         if status == 200 and self.command == "GET" and path.startswith("/api/tickets"):
             self._add_ticket_conversations(path, result)
         if status == 200 and self.command == "GET" and path == "/api/notifications":
+            if isinstance(result.get("items"), list):
+                # Job failures must remain reachable on their ticket/package after the banner is read.
+                if urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("state") == ["pending"]:
+                    result["errors"] = [n for n in result["items"] if isinstance(n, dict) and n.get("code") == "ERROR"]
+                try:
+                    result["items"] = self.store.unread_notices(result["items"])
+                except sqlite3.Error:
+                    self._json(503, {"code": "STORE_UNAVAILABLE"})
+                    return
             desktop_notice_id = self.server.desktop_pet.active_notice_id()
             if desktop_notice_id:
                 result["desktop_notice_id"] = desktop_notice_id

@@ -171,6 +171,23 @@ class DesktopPetTest(TestCase):
                 self.assertEqual(snapshot["pendingCount"], 3)
                 notices.remove(next(n for n in notices if n["id"] == expected.split(":")[1]))
 
+    def test_read_error_disappears_across_pet_and_workbench_without_handling_the_job(self):
+        self.pet.set_enabled(True)
+        self.pet.execution = ExecutionHost("")
+        errors = [{"id": key, "code": "ERROR", "ticket_id": "t"} for key in ("a", "b")]
+        ticket = {"ticket_id": "t", "title": "报告"}
+        with patch.object(self.pet, "_local_work_orders", return_value=({"items": [{"ticket": ticket}]}, {"items": errors})), patch.object(self.pet, "_call"), patch.object(self.pet, "_clear_status"):
+            self.pet._update_work_order()
+            shown = self.pet.snapshot()["bubbles"][0]["readNoticeId"]
+            self.assertEqual(self.pet.native_action({"kind": "read-notice", "noticeId": shown}), (200, {"ok": True}))
+            remaining = self.store.unread_notices(errors)
+            self.assertEqual(len(remaining), 1)
+            self.assertNotEqual(remaining[0]["id"], shown)
+            self.pet.mark_notice_read(remaining[0]["id"])
+            # No execution poll is needed to remove a cached bubble.
+            self.assertEqual(self.pet.snapshot()["bubbles"], [])
+            self.assertEqual(self.pet.snapshot()["pendingCount"], 0)
+
     def test_snapshot_combines_multiple_transients_and_pending_for_same_ticket(self):
         self.pet.set_enabled(True)
         self.pet.transient = {kind: (float("inf"), {"id": kind, "kind": kind, "target": "ticket:7"})
