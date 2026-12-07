@@ -99,36 +99,63 @@ function initOnboarding() {
   }));
 
   function selected(list) {
-    return [...list.querySelectorAll('input:checked')].map((input) => input.value);
+    return [...(list._guideSelection || [])];
   }
 
   function choices(list, rows, ids, emptyText) {
+    const checked = new Set(ids);
+    list._guideSelection = checked;
     list.replaceChildren();
+    // 列表为空时「全选」没有可操作对象，一并藏起来，别让一个点了没反应的按钮悬在空列表上。
+    const selectAll = list.id ? document.querySelector('[data-select-list="#' + list.id + '"]') : null;
+    if (selectAll) selectAll.hidden = rows.length === 0;
     if (!rows.length) {
       const message = document.createElement('p');
       message.textContent = emptyText;
       list.append(message);
       return;
     }
-    const checked = new Set(ids);
-    rows.forEach(({id, name, private: direct}) => {
-      const label = document.createElement('label');
-      const input = document.createElement('input');
-      input.type = 'checkbox';
-      input.value = id;
-      input.dataset.direct = String(!!direct);
-      input.checked = checked.has(id);
-      label.append(input, document.createTextNode(name));
-      list.append(label);
-    });
+    // 会话可能上万条：一次渲染 100 条，点「向下查看」再追加；勾选状态单独保存。
+    const PAGE = 100;
+    let shown = 0;
+    const more = document.createElement('button');
+    more.type = 'button';
+    more.className = 'btn';
+    more.addEventListener('click', renderBatch);
+    function renderBatch() {
+      rows.slice(shown, shown + PAGE).forEach(({id, name, private: direct}) => {
+        const label = document.createElement('label');
+        const input = document.createElement('input');
+        input.type = 'checkbox';
+        input.value = id;
+        input.dataset.direct = String(!!direct);
+        input.checked = checked.has(id);
+        input.addEventListener('change', () => {
+          if (input.checked) checked.add(id);
+          else checked.delete(id);
+        });
+        label.append(input, document.createTextNode(name));
+        list.append(label);
+      });
+      shown = Math.min(shown + PAGE, rows.length);
+      const left = rows.length - shown;
+      more.hidden = left <= 0;
+      more.textContent = '向下查看（还有 ' + left + ' 条）';
+      if (left > 0) list.append(more);
+    }
+    renderBatch();
   }
 
   function withSavedChoices(rows, ids) {
+    // 分批渲染下已勾的会话必须落在第一段：已保存但没读到的 ID 放最前，其余已勾的排在新读到的前面。
     const byId = new Map(rows.map((row) => [row.id, row]));
+    const missing = [];
     ids.forEach((id) => {
-      if (!byId.has(id)) byId.set(id, {id, name: id});
+      if (!byId.has(id)) missing.push({id, name: id});
     });
-    return [...byId.values()];
+    const saved = new Set(ids);
+    const rest = [...byId.values()].sort((a, b) => Number(saved.has(b.id)) - Number(saved.has(a.id)));
+    return [...missing, ...rest];
   }
 
   async function saveChannel(channel, keys) {
@@ -175,26 +202,27 @@ function initOnboarding() {
     choices(node('guide-' + channel + '-list'), withSavedChoices(rows, ids), ids, picker.empty);
     if (isWechat) {
       node('guide-wechat-switch').hidden = !rows.length;
-      note('guide-wechat-status', rows.length ? '已检测' : '暂无会话');
-      note('guide-wechat-note', rows.length ? '勾选要接入的会话。' : picker.empty);
+      note('guide-wechat-status', rows.length ? '已连接' : '暂无会话');
+      note('guide-wechat-note', rows.length ? (result.notice || '') : '');
     } else if (channel === 'chaoxing') {
       node('guide-chaoxing-switch').hidden = !rows.length && !data.chaoxing_enabled;
       node('guide-chaoxing-load').textContent = '刷新课程';
       node('guide-chaoxing-load').hidden = false;
-      cookieButton.textContent = '重新连接';
+      cookieButton.textContent = '重新授权 SuperDot';
       node('guide-chaoxing-select-all').hidden = !rows.length;
       note('guide-chaoxing-status', '已连接');
-      note('guide-chaoxing-note', rows.length ? '勾选要接收通知的课程。' : '');
+      note('guide-chaoxing-note', '');
     } else {
-      note('guide-' + channel + '-status', rows.length ? '勾选要接入的项目' : (result.error || picker.empty));
+      node('guide-dingtalk-switch').hidden = !rows.length && !data.dingtalk_enabled;
+      note('guide-dingtalk-status', rows.length ? '已连接' : '暂无群聊');
+      note('guide-dingtalk-note', result.error || '');
     }
   }
 
   channels.forEach((channel) => {
     const list = node('guide-' + channel + '-list');
     const button = node('guide-' + channel + '-load');
-    const noteId = 'guide-' + channel + '-status';
-    if (channel === 'dingtalk') button.onclick = () => runAction(button, noteId, '正在读取…', () => loadPicker(channel));
+    if (channel === 'dingtalk') button.onclick = () => runAction(button, 'guide-dingtalk-note', '正在读取群聊…', () => loadPicker(channel));
     list.addEventListener('change', () => {
       const ids = selected(list);
       const draft = changes[channel];
@@ -207,15 +235,13 @@ function initOnboarding() {
   });
 
   let wechatEnableEdited = false;
-  let wechatChecked = false;
   const wechatButton = node('guide-wechat-load');
   const wechatConnection = node('guide-wechat-connection');
   node('guide-wechat-enabled').addEventListener('change', () => { wechatEnableEdited = true; });
-  wechatButton.onclick = () => runAction(wechatButton, 'guide-wechat-note', '正在检测：弹授权框就输密码，等它扫完…', async () => {
-    wechatChecked = true;
+  wechatButton.onclick = () => runAction(wechatButton, 'guide-wechat-note', '正在读取微信会话。如系统请求授权，请在系统窗口确认。', async () => {
     try {
       await loadPicker('wechat');
-      wechatButton.textContent = '重新检测';
+      wechatButton.textContent = '重新连接微信';
     } catch (error) {
       const unsupported = error.category === 'unsupported_platform';
       const needsAdmin = error.category === 'needs_admin';
@@ -235,7 +261,7 @@ function initOnboarding() {
         });
       }
       wechatButton.hidden = unsupported;
-      wechatButton.textContent = '重新检测';
+      wechatButton.textContent = '重新连接微信';
       throw error;
     }
   });
@@ -251,12 +277,25 @@ function initOnboarding() {
     cookieButton.hidden = status.official_login_supported !== true;
     chaoxingLoad.hidden = !hasCookie;
     const ready = hasCookie && status.validation === '有效' && !status.expired;
-    cookieButton.textContent = ready ? '重新连接' : '连接学习通';
+    cookieButton.textContent = hasCookie ? '重新授权 SuperDot' : '授权 SuperDot';
     note('guide-chaoxing-status', status.expired ? '登录已过期' : ready ? '已连接' : hasCookie ? '待验证' : '未连接');
-    note('guide-chaoxing-note', status.expired ? '登录已过期，请重新连接。'
+    note('guide-chaoxing-note', status.expired ? '登录已过期，请重新授权 SuperDot。'
       : hasCookie ? '' : chaoxingDetectionHint(status));
   }
 
+  const detectChaoxing = node('guide-chaoxing-detect');
+  detectChaoxing.onclick = () => runAction(detectChaoxing, 'guide-chaoxing-note', '正在检测连接…', async () => {
+    const data = await setupApi('/api/chaoxing/cookie/validate', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}',
+    });
+    if (data.temporary) throw Error(data.error);
+    const current = await loadSettings();
+    current.chaoxing_status = {...current.chaoxing_status, has_cookie: data.has_cookie,
+      validation: data.result, expired: data.result === '失效'};
+    showChaoxingConnection(current);
+    if (data.ok) { await loadPicker('chaoxing'); return; }
+    note('guide-chaoxing-note', data.has_cookie ? '登录已过期，请重新授权 SuperDot。' : '请先授权 SuperDot，再检测连接。');
+  });
   cookieButton.onclick = () => runAction(cookieButton, 'guide-chaoxing-note', '请在学习通官方窗口中完成登录…', async () => {
     const settingsData = await loadSettings();
     const result = await request('/api/chaoxing/auto_cookie', {}, 240000);
@@ -284,17 +323,15 @@ function initOnboarding() {
   });
 
   async function readRule() {
-    const data = await request('/api/settings/package-rule');
-    ruleDraft = data;
-    const rule = data.rule;
-    ruleFields.querySelectorAll('[name=roles]').forEach((input) => {
-      input.checked = rule.roles.includes(input.value);
-    });
-    ruleFields.querySelector('[name=include_self]').checked = rule.include_self;
-    ['keywords', 'sender_ids'].forEach((key) => {
-      ruleFields.querySelector('[name="' + key + '"]').value = rule[key].join('，');
-    });
-    ruleNumbers.forEach((input) => { input.value = rule[input.name]; });
+    const data = await request('/api/settings/screening');
+    ruleDraft = data.screening;
+    const mode = ruleFields.elements.keyword_mode;
+    const words = ruleFields.elements.keywords;
+    mode.value = ruleDraft.mode || 'keywords';
+    words.value = ruleDraft.keywords.join('，');
+    mode.onchange = () => { words.closest('label').hidden = mode.value === 'no_keywords'; };
+    mode.onchange();
+    ruleNumbers.forEach(input => { input.value = ruleDraft.windows[input.name]; });
     ruleFields.disabled = false;
   }
 
@@ -315,12 +352,16 @@ function initOnboarding() {
     }));
     const byId = new Map((data.conversations || []).map((row) => [String(row.id), row]));
     groups.forEach((row) => byId.set(row.id, {...byId.get(row.id), ...row}));
+    const retained = qqDirty ? (qqGroups._guideSelection || new Set()) : null;
+    if (retained) (qqDraft || []).forEach(row => {
+      if (!byId.has(row.id) && retained.has(row.id)) byId.set(row.id, row);
+    });
     subscription.groups.forEach((row) => {
       if (!byId.has(row.id)) byId.set(row.id, {...row, selected: true});
     });
-    const retained = qqDirty ? new Map([...qqGroups.querySelectorAll('input')].map((input) => [input.value, input.checked])) : new Map();
+    const previousIds = new Set((qqDraft || []).map(row => row.id));
     qqDraft = [...byId.values()];
-    const ids = qqDraft.filter((row) => retained.has(row.id) ? retained.get(row.id) : row.selected).map((row) => row.id);
+    const ids = qqDraft.filter((row) => retained && previousIds.has(row.id) ? retained.has(row.id) : row.selected).map((row) => row.id);
     choices(qqGroups, qqDraft, ids, '未读取到 QQ 会话。');
   }
 
@@ -365,14 +406,14 @@ function initOnboarding() {
         }
         qrImage.hidden = true;
       } catch (error) {
-        note('guide-qq-status', '尚未连接');
+        note('guide-qq-status', '当前离线');
         throw error;
       }
       node('guide-qq-token').value = '';
-      note('guide-qq-status', 'QQ 已连接');
+      note('guide-qq-status', '已连接');
       note('guide-qq-note', '正在读取 QQ 会话…');
       await readQQ();
-      note('guide-qq-note', '勾选要接入的群聊或私聊。');
+      note('guide-qq-note', '');
     });
   }
 
@@ -402,14 +443,14 @@ function initOnboarding() {
       const open = toggle === button ? expands : section === 'rule' || toggle.dataset.guidePanel === 'rule'
         ? toggle.getAttribute('aria-expanded') === 'true' : false;
       toggle.setAttribute('aria-expanded', String(open));
+      if (toggle.dataset.guidePanel !== 'rule') toggle.textContent = open ? '收起' : '展开';
       node(toggle.getAttribute('aria-controls')).hidden = !open;
     });
     if (!expands) return;
-    if (section === 'qq' && !qqDraft && !qq.disabled) detectQQ();
-    if (section === 'wechat' && !wechatChecked) wechatButton.click();
-    if (section !== 'wechat' && channels.includes(section)) {
+    if (channels.includes(section)) {
       loadSettings().then((data) => {
         if (section === 'chaoxing') showChaoxingConnection(data);
+        if (section === 'dingtalk' && data.dingtalk_enabled) node('guide-dingtalk-switch').hidden = false;
       }).catch((error) => note('guide-' + section + '-status', error.message));
     }
     if (section === 'rule' && !ruleDraft) {
@@ -458,17 +499,12 @@ function initOnboarding() {
   }
 
   async function saveRule() {
-    const split = (value) => value.split(/[,，\n]+/).map((item) => item.trim()).filter(Boolean);
-    const rule = {
-      roles: [...ruleFields.querySelectorAll('[name=roles]:checked')].map((input) => input.value),
-      include_self: ruleFields.querySelector('[name=include_self]').checked,
-    };
-    ['keywords', 'sender_ids'].forEach((key) => {
-      rule[key] = split(ruleFields.querySelector('[name="' + key + '"]').value);
-    });
-    ruleNumbers.forEach((input) => { rule[input.name] = Number(input.value); });
-    const result = await request('/api/settings/package-rule', rule);
-    ruleDraft.rule = result.rule;
+    const latest = await request('/api/settings/screening');
+    const keywords = [...new Set(ruleFields.elements.keywords.value.split(/[,，\n]+/).map(word => word.trim()).filter(Boolean))];
+    const windows = Object.fromEntries(ruleNumbers.map(input => [input.name, Number(input.value)]));
+    const rule = {...latest.screening, mode:ruleFields.elements.keyword_mode.value, keywords, windows};
+    await request('/api/settings/screening', rule);
+    ruleDraft = rule;
     ruleDirty = false;
   }
 
@@ -517,13 +553,11 @@ function initOnboarding() {
     modal.showModal();
     request('/api/setup/status').then(({platforms = {}}) => {
       node('guide-model-status').hidden = !platforms.llm?.configured;
-      channels.forEach((channel) => {
-        const status = node('guide-' + channel + '-status');
-        if (status.textContent === '待配置' && platforms[channel]?.configured) status.textContent = '已配置';
+      ['qq', ...channels].forEach((channel) => {
+        const state = platforms[channel];
+        if (state) note('guide-' + channel + '-status', state.connection_label || (state.configured ? '已接入' : '未接入'));
       });
-      const status = node('guide-qq-status');
-      if (status.textContent === '待检测' && platforms.qq?.configured) status.textContent = 'QQ 已连接';
-    }).catch(() => {});
+    }).catch(() => ['qq', ...channels].forEach(channel => note('guide-' + channel + '-status', '状态暂不可用')));
   }
 
   node('onboarding-open').onclick = openGuide;

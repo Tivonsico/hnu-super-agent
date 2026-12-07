@@ -125,7 +125,8 @@ class ChaoxingClient:
         final = urlparse(final_url)
         login_redirect = final.hostname in {"passport2.chaoxing.com", "passport.chaoxing.com"} or "login" in final.path.lower()
         login_body = any(marker in low for marker in ("fanyalogin", "请输入验证码", "请登录", "统一身份认证", "账号密码登录"))
-        if status in (401, 403) or login_redirect or login_body:
+        work_form = final.path.endswith("/work/dowork") and 'class="mark_name ' in low
+        if status in (401, 403) or login_redirect or (login_body and not work_form):
             raise ChaoxingAuthError("Chaoxing login session is invalid or expired")
         if status < 200 or status >= 300:
             raise ChaoxingHTTPError(f"Chaoxing HTTP {status} for {url}")
@@ -477,7 +478,7 @@ class ChaoxingReader:
             deadline = parse_deadline(window[1], now=dt.datetime.now())
             if not deadline or dt.datetime.strptime(deadline, "%Y-%m-%d %H:%M") <= dt.datetime.now(): continue
             work_id = (re.search(r"[?&]workId=([^&]+)", item["url"]) or ["", item["url"]])[1]
-            records.append(to_record(cid, course.get("course_name") or cid, f"work:{cid}:{work_id}", item["title"], f"未提交作业\n截止时间：{deadline}", event="WORK_DUE"))
+            records.append(to_record(cid, course.get("course_name") or cid, f"work:{cid}:{work_id}", item["title"], f"未提交作业\n截止时间：{deadline}\n详情：{urljoin(client.endpoints['course_page'], item['url'])}", event="WORK_DUE"))
         return records
 
     def _work_records(self, client: ChaoxingClient, courses: list[dict[str, str]], baseline: bool) -> list[dict[str, Any]]:
@@ -519,6 +520,8 @@ class ChaoxingReader:
                     self.logger.warning("学习通课程列表读取失败，通知按正文尝试匹配：%s", exc)
                     course_rows = []
                 course_rows = [row for row in course_rows if isinstance(row, dict)]
+                if self.store and course_rows and hasattr(self.store, "remember_chaoxing_courses"):
+                    self.store.remember_chaoxing_courses(course_rows)
                 seen = set(str(x) for x in state.get("notice_ids", []))
                 baseline_pushed = 0
                 for notice_id, record, deadline in notice_records(notices, course_rows):

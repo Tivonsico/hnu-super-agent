@@ -38,6 +38,7 @@ GET_ROUTES: dict[str, tuple[str, bool]] = {
     '/api/hosting/status': ('_route_get_api_hosting_status', False),  # GET
     '/api/qq/conversations': ('_route_get_api_qq_conversations', False),  # GET
     '/api/inbox': ('_route_get_api_inbox', False),  # GET
+    '/api/inbox/arrivals': ('_route_get_api_inbox_arrivals', False),
     '/api/inbox/image': ('_route_get_api_inbox_image', False),  # GET
     '/api/lab/rules': ('_route_get_api_lab_rules', False),  # GET
     '/api/meta': ('_route_get_api_meta', False),  # GET

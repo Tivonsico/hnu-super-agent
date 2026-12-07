@@ -20,6 +20,18 @@ from noticehub.receivers.chaoxing_receiver import (
 
 
 class ChaoxingTests(unittest.TestCase):
+    def test_course_name_survives_restart_and_id_only_refresh(self):
+        from noticehub.storage.sqlite.store import Store
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "test.sqlite3"
+            store = Store(path)
+            store.remember_chaoxing_courses([{"course_id": "123", "course_name": "计算机网络"}])
+            store = Store(path)
+            store.remember_group_names({"123": "同编号 QQ 群"})
+            store.remember_chaoxing_courses([{"course_id": "123", "course_name": "123"}])
+            self.assertEqual(store.chaoxing_course_names(["123"]), {"123": "计算机网络"})
+            self.assertEqual(store.group_names(["123"]), {"123": "同编号 QQ 群"})
+
     @patch("noticehub.receivers.chaoxing_receiver.urlopen")
     def test_unauthorized_response_is_expired_cookie(self, opener):
         opener.side_effect = HTTPError("https://i.chaoxing.com/base", 403, "forbidden", {}, io.BytesIO(b""))
@@ -53,8 +65,11 @@ class ChaoxingTests(unittest.TestCase):
             server.start()
             self.addCleanup(server.stop)
             request = urllib.request.Request(f"http://127.0.0.1:{server.server.server_address[1]}/api/chaoxing/status", headers={"X-Token": "test-token"})
-            with urllib.request.urlopen(request) as response:
-                body = response.read().decode("utf-8")
+            try:
+                with urllib.request.urlopen(request) as response:
+                    body = response.read().decode("utf-8")
+            finally:
+                server.stop()
             self.assertIn('"expired": true', body)
             self.assertIn("读取学习通 Cookie", body)
             self.assertIn("https://passport2.chaoxing.com/login", body)
@@ -607,6 +622,30 @@ class ChaoxingTests(unittest.TestCase):
         text = '<li onclick="goTask(this);" data="https%3A%2F%2Fexample.com%2Fwork%3FworkId%3Dw1"><p class="overHidden2 fl">作业</p><p class="status fl">未提交</p>'
         self.assertEqual(ChaoxingClient.parse_work_list(text)[0]["url"], "https://example.com/work?workId=w1")
         with self.assertRaises(ChaoxingError): ChaoxingClient.parse_work_list("无权限的操作")
+
+    def test_assignment_ignores_hidden_verification_and_includes_docx(self):
+        from types import SimpleNamespace
+        from zipfile import ZipFile
+        from noticehub.receivers.chaoxing_work import with_assignment_details
+        url = "https://mooc1-api.chaoxing.com/mooc-ans/mooc2/work/dowork"
+        doc = io.BytesIO()
+        with ZipFile(doc, "w") as z:
+            z.writestr("word/document.xml", '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:t>每人负责一题</w:t></w:p></w:document>')
+        page = '<h3 class="mark_name colorDeep">讨论要求<iframe class="attach-iframe" objectid="' + '5'*32 + '" filename="要求.docx"></iframe></h3><aside hidden>请输入验证码</aside>'
+        client = ChaoxingClient("test")
+        with patch.object(client, "_fetch", return_value=(200, b"", page, url)):
+            self.assertEqual(client.work_detail(url), page)
+        record = {"source":"chaoxing", "content":"作业\n详情：" + url.replace("/dowork", "/task")}
+        with patch("noticehub.receivers.chaoxing_work._read", side_effect=[
+            (url,page.encode()), (url,b'<a class="btnDown" href="https://d0.cldisk.com/doc">Get</a>'), (url,doc.getvalue())
+        ]) as read:
+            with_assignment_details({"records":[record]}, SimpleNamespace(chaoxing_cookie="test"))
+            self.assertNotIn("Cookie", read.call_args.args[1])
+        self.assertIn("每人负责一题", record["content"])
+        self.assertNotIn("验证码", record["content"])
+        with patch.object(client, "_fetch", return_value=(200,b"","请输入验证码",url)):
+            with self.assertRaises(ChaoxingError):
+                client.work_detail(url)
 
     def test_work_detail_window(self):
         self.assertEqual(ChaoxingClient.parse_work_window("<div>作答时间：10-08 11:40 至 10-08 23:59</div>"), ("10-08 11:40", "10-08 23:59"))

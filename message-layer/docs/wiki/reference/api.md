@@ -574,10 +574,6 @@ F:\notice-hub\qq-live-digest.exe --env F:\notice-hub\.env run
 | `NOTICEHUB_QQ_EXE` | 字符串 | 空 | QQ 可执行文件路径（自动发现失败时手填） | 保存即生效 |
 | `NOTICEHUB_HTTP_TIMEOUT` | int | `15` | 调 NapCat/学习通等外部接口超时（秒） | 保存即生效 |
 | `NOTICEHUB_QQ_GROUP_REFRESH_INTERVAL_SECONDS` | int | `300` | 群列表刷新间隔（秒） | 保存即生效 |
-| `NOTICEHUB_CATCHUP_ENABLED` | bool | `0` | 自动历史补采 | 保存即生效 |
-| `NOTICEHUB_CATCHUP_HOURS` | int | `24` | 补采回溯多少小时 | 保存即生效 |
-| `NOTICEHUB_CATCHUP_COUNT` | int | `50` | 每轮补采条数上限 | 保存即生效 |
-| `NOTICEHUB_CATCHUP_INTERVAL_MINUTES` | int | `30` | 补采间隔（分钟） | 保存即生效 |
 | `NOTICEHUB_DINGTALK_ENABLED` | bool | `0` | 启用钉钉接入 | 保存即生效 |
 | `NOTICEHUB_DINGTALK_GROUP_WHITELIST` | 列表 | 空 | 要监听的钉钉群 | 保存即生效 |
 | `NOTICEHUB_DINGTALK_SCAN_INTERVAL_SECONDS` | int | `30` | 钉钉扫描间隔（最小 5） | 保存即生效 |

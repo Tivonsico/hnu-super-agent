@@ -27,7 +27,7 @@ def parse_day(value: Any, *, end: bool = False) -> dt.datetime | None:
     day = dt.date.fromisoformat(text)
     if day.isoformat() != text:
         raise ValueError("日期格式应为 YYYY-MM-DD")
-    return dt.datetime.combine(day, dt.time(23, 59, 59) if end else dt.time.min)
+    return dt.datetime.combine(day, dt.time.max if end else dt.time.min)
 
 
 def poll_job(kind: str, *, snapshot: Callable[[str], dict[str, Any]]) -> dict[str, Any]:

@@ -4,7 +4,6 @@
 子命令（`python main.py <子命令>`）：
     run          常驻监听、汇总、推送（服务本体）
     tick         只跑一次调度，适合交给任务计划程序
-    catchup      从 NapCat 补采订阅群的近期消息
     send-test    发一条测试推送，用来验证通道配好没
     doctor       自检配置、数据库、机器人凭证
     stats        消息 / 摘要 / 投递的计数
@@ -41,7 +40,6 @@ _COMMANDS = (
         ),
     ),
     ("stats", "查看统计", cli_commands.command_stats, ()),
-    ("catchup", "从 NapCat 补采最近的历史群消息", cli_commands.command_catchup, ()),
     (
         "doctor", "自检", cli_commands.command_doctor,
         (

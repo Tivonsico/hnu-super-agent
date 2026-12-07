@@ -225,10 +225,7 @@ def build_settings(
         onebot_host=env_value(source, "ONEBOT_HOST", "127.0.0.1").strip() or "127.0.0.1",
         onebot_port=parse_int(env_value(source, "ONEBOT_PORT", "8765"), 8765),
         onebot_token=onebot_token,
-        catchup_enabled=parse_bool(env_value(source, "CATCHUP_ENABLED", "0"), False),
-        catchup_hours=max(1, parse_int(env_value(source, "CATCHUP_HOURS", "24"), 24)),
         catchup_count=max(1, parse_int(env_value(source, "CATCHUP_COUNT", "50"), 50)),
-        catchup_interval_minutes=max(5, parse_int(env_value(source, "CATCHUP_INTERVAL_MINUTES", "30"), 30)),
         napcat_api_url=env_value(source, "NAPCAT_API_URL", "http://127.0.0.1:3001").strip()
         or "http://127.0.0.1:3001",
         napcat_api_token=napcat_api_token,

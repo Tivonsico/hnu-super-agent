@@ -361,12 +361,8 @@ class Settings:
     onebot_token: str = ""
     qq_private_ids: tuple[str, ...] = ()
 
-
-    # NapCat 历史消息补采：用于服务重启、NapCat 掉线、关机期间的消息找回。
-    catchup_enabled: bool = False
-    catchup_hours: int = 24
+    # Framework 在线轮询每页读取的消息数。沿用旧环境变量名以兼容部署。
     catchup_count: int = 50
-    catchup_interval_minutes: int = 30
     napcat_api_url: str = "http://127.0.0.1:3001"
     napcat_api_token: str = ""
     napcat_mode: str = "framework"
@@ -509,8 +505,6 @@ class Settings:
                 "已启用 OneBot 接收但未设置 NOTICEHUB_ONEBOT_TOKEN：环回地址仍会启动（否则 NapCat 的消息会被静默拒收），"
                 "接口对本机任何进程开放——属已知残留风险，建议在设置页配一个令牌。"
             )
-        if self.catchup_enabled and not self.napcat_api_token:
-            issues.append("已启用历史消息补收。如 Framework 要求认证，请在 QQ 接入中配置连接令牌。")
         return issues
 
     @property
@@ -602,13 +596,6 @@ class Settings:
             "urgent_immediate": self.urgent_immediate,
             "min_score": self.min_score,
             "onebot": {"enabled": self.onebot_enabled, "host": self.onebot_host, "port": self.onebot_port},
-            "catchup": {
-                "enabled": self.catchup_enabled,
-                "hours": self.catchup_hours,
-                "count": self.catchup_count,
-                "interval_minutes": self.catchup_interval_minutes,
-                "api_url": self.napcat_api_url,
-            },
             "data_dir": str(self.data_dir),
             "log_dir": str(self.log_dir),
         }

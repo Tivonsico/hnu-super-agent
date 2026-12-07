@@ -14,7 +14,15 @@ function noticeStackCount() {
 // 通知是瞬时卡片：有卡就显示卡，没卡给一句空状态，别让用户对着空白以为没加载出来。
 function syncNoticePane() {
   var empty = document.getElementById('announce-pane-notice-empty');
-  if (empty) empty.hidden = noticeStackCount() > 0;
+  var work = document.getElementById('announce-work-items');
+  var hasWork = !!work && !work.hidden;
+  if (empty) empty.hidden = hasWork || noticeStackCount() > 0;
+  var bell = document.getElementById('announce-bell');
+  var needsAttention = hasWork || !!document.querySelector('#notice-stack [data-level="warn"], #notice-stack [data-level="error"]');
+  if (bell) {
+    bell.classList.toggle('has-pending', needsAttention);
+    bell.setAttribute('aria-label', needsAttention ? '通知，有待处理事项' : '通知');
+  }
 }
 function announcePanelFocusable(panel) {
   if (!panel || !panel.querySelectorAll) return [];

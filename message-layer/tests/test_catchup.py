@@ -5,13 +5,14 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from noticehub.runtime.service import DigestService
-from noticehub.receivers.qq.history_client import backfill, backfill_range, history_to_record  # noqa: E402
+from noticehub.receivers.qq.history_client import NapCatClient, poll_group_messages, backfill_range, history_to_record  # noqa: E402
 from noticehub.platform.config import Settings  # noqa: E402
 from noticehub.storage.sqlite.store import Store  # noqa: E402
 
@@ -94,8 +95,6 @@ def make_settings(**overrides) -> Settings:
     base = {
         "group_whitelist": ("g1",),
         "group_aliases": {"g1": "学院通知群"},
-        "catchup_enabled": True,
-        "catchup_hours": 24,
         "catchup_count": 50,
         "napcat_api_token": "token",
     }
@@ -104,6 +103,24 @@ def make_settings(**overrides) -> Settings:
 
 
 class CatchupTest(unittest.TestCase):
+    def test_recent_history_reads_multiple_pages_even_when_server_caps_page_size(self):
+        client = NapCatClient("http://127.0.0.1:3000")
+        newest = history_message("newest", minutes_ago=1, message_seq=9)
+        older = history_message("older", minutes_ago=3, message_seq=8)
+        outside = history_message("outside", minutes_ago=6, message_seq=7)
+        with patch.object(client, "group_history", side_effect=[[newest], [older, outside]]) as history:
+            self.assertEqual(client.history_since("g1", 50, NOW - dt.timedelta(minutes=5)), [newest, older])
+        self.assertEqual([call.args[-1] for call in history.call_args_list], [None, 9])
+
+    def test_busy_group_drains_more_than_twenty_pages(self):
+        client = NapCatClient("http://127.0.0.1:3000")
+        records = [history_message(f"msg-{seq}", minutes_ago=40-seq, message_seq=seq)
+                   for seq in range(40, 0, -1)]
+        pages = [[row] for row in records]
+        with patch.object(client, "group_history", side_effect=pages):
+            found = client.history_since("g1", 50, NOW - dt.timedelta(minutes=30))
+        self.assertEqual(found, records[:31])
+
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -112,7 +129,8 @@ class CatchupTest(unittest.TestCase):
 
     def backfill_with(self, client, **overrides) -> int:
         """默认按「强制全量采一次」调用；用例只给 client，个别参数按需覆盖。"""
-        return backfill(self.settings, self.store, client=client, now=NOW, force=True, **overrides)
+        return poll_group_messages(self.settings, self.store, client=client, now=NOW,
+                                   since=NOW - dt.timedelta(hours=24), **overrides)
 
     def test_backfill_inserts_recent_messages_and_dedupes(self) -> None:
         # 一批里混四种该跳过的情况：自己发的、超窗口、白名单外，只留两条真该入库的。
@@ -133,7 +151,7 @@ class CatchupTest(unittest.TestCase):
         self.assertEqual(self.backfill_with(client), 0)
         self.assertEqual(self.store.counts()["messages"], 2)
 
-    def test_startup_backfill_packages_missing_messages_once_in_original_order(self) -> None:
+    def test_online_poll_packages_messages_once_in_original_order(self) -> None:
         self.settings = make_settings(group_whitelist=("12345",))
         self.store.save_package_rule({"group_ids": ["12345"]})
         context = history_message("context", group="12345", minutes_ago=22, text="课程背景")
@@ -149,6 +167,29 @@ class CatchupTest(unittest.TestCase):
                          ["课程背景", "交报告", "请用 PDF"])
         self.assertEqual(self.backfill_with(client), 0)
         self.assertEqual(len(self.store.list_message_packages()), 1)
+
+    def test_manual_range_after_restart_skips_delivered_message_but_recovers_missing_one(self):
+        self.settings = make_settings(group_whitelist=("12345",))
+        self.store.save_package_rule({"group_ids": ["12345"]})
+        delivered = history_message("old", group="12345", minutes_ago=80, text="交第一份报告",
+                                    sender={"role": "admin"})
+        missing = history_message("new", group="12345", minutes_ago=20, text="交第二份报告",
+                                  sender={"role": "admin"})
+        self.assertEqual(self.backfill_with(FakeNapCat([delivered])), 1)
+        package_id = self.store.next_package_delivery()
+        self.assertTrue(self.store.acknowledge_package_delivery(
+            package_id, {"code": "OK", "package_ref": {"id": package_id}}, NOW))
+        self.store = Store(Path(self.tmp.name) / "catchup.sqlite3")
+        for expected in (1, 0):
+            result = backfill_range(self.settings, self.store, since=NOW - dt.timedelta(hours=2),
+                                    until=NOW, client=PagedNapCat([[missing, delivered]]))
+            self.assertEqual(result["inserted"], expected)
+            self.assertIsNotNone(self.store.next_package_delivery())
+        self.assertEqual(self.backfill_with(FakeNapCat([missing, delivered])), 0)
+        recovered = self.store.next_package_delivery()
+        self.assertIsNotNone(recovered)
+        self.assertNotEqual(recovered, package_id)
+        self.assertEqual(len(self.store.list_message_packages()), 2)
 
     def test_older_catchup_can_trigger_its_own_package_while_live_window_is_open(self) -> None:
         self.settings.group_whitelist = ("12345",)
@@ -170,27 +211,6 @@ class CatchupTest(unittest.TestCase):
         self.assertEqual(set(entries), {"live", "onebot:12345:late"})
         records = self.store.read_package(entries["onebot:12345:late"]["package_id"])["records"]
         self.assertEqual([record["content"] for record in records], ["之前漏收的消息", "补充材料"])
-
-    def test_due_window_can_collect_messages_while_startup_catchup_is_running(self) -> None:
-        self.settings = make_settings(group_whitelist=("12345",), data_dir=Path(self.tmp.name))
-        self.store.save_package_rule({"group_ids": ["12345"]})
-        service = DigestService(self.settings, store=self.store, pushers=[])
-        start = NOW - dt.timedelta(minutes=10)
-        self.store.insert_message(
-            msg_id="onebot:12345:live-trigger", source="onebot", group_id="12345",
-            sender_id="10001", sender_role="admin", event="GROUP_MESSAGE_CREATE", account_id="999",
-            received_at=start, ts=start, content="交报告",
-        )
-
-        service.catchup_state = "running"
-        service.tick(NOW)
-        self.assertIsNone(self.store.next_package_delivery())
-
-        missed = history_message("missed", group="12345", minutes_ago=8, text="请用 PDF")
-        self.assertEqual(self.backfill_with(FakeNapCat([missed])), 1)
-        package_id = self.store.next_package_delivery()
-        self.assertEqual([item["content"] for item in self.store.read_package(package_id)["records"]],
-                         ["交报告", "请用 PDF"])
 
     def test_subscribed_group_backfills_without_separate_package_selection(self):
         self.settings.group_whitelist = ("23456",)
@@ -239,19 +259,23 @@ class CatchupTest(unittest.TestCase):
                                         client=PagedNapCat([[other]]))["inserted"], 0)
         self.assertEqual(backfill_range(self.settings, self.store, client=PagedNapCat([[own]]))["inserted"], 1)
 
-    def test_manual_import_does_not_prevent_automatic_package_of_same_message(self) -> None:
+    def test_manual_import_does_not_prevent_online_package_of_same_message(self) -> None:
         self.settings.group_whitelist = ("12345",)
         self.store.save_package_rule({"include_self": True})
         self.store.save_screening({"mode": "no_keywords", "keywords": ["作业"]})
         own = history_message("manually-imported", group="12345", post_type="message_sent",
                               user="999", text="知道了")
         self.assertEqual(backfill_range(self.settings, self.store, client=PagedNapCat([[own]]))["inserted"], 1)
-        self.assertEqual(self.store.list_message_packages(), [])
+        self.assertEqual(len(self.store.list_message_packages()), 1)
+        self.assertEqual(self.store.unprocessed_messages(), [])
         for _ in range(2):
             self.assertEqual(self.backfill_with(FakeNapCat([own])), 0)
         package, = self.store.list_message_packages()
         self.assertEqual(self.store.next_package_delivery(), package["package_id"])
         self.assertEqual(self.store.counts()["messages"], 1)
+        arrivals = self.store.inbox_package_arrivals(0)
+        self.assertEqual(arrivals["count"], 1)
+        self.assertEqual(self.store.inbox_package_arrivals(arrivals["cursor"])["count"], 0)
 
     def test_own_history_message_can_trigger_without_keywords_and_is_deduplicated(self) -> None:
         self.settings.group_whitelist = ("12345",)

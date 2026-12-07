@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from copy import copy
 import logging
+from collections import defaultdict
 
-from noticehub.platform.timeutil import parse_iso
+from noticehub.platform.timeutil import now_local, parse_iso
 from noticehub.receivers import chaoxing_receiver, dingtalk_receiver, wechat_receiver
 from noticehub.receivers.ingest import rule_mark
 
@@ -75,6 +76,7 @@ def import_range(settings, store, *, source, groups, since, until, progress, can
     try:
         report("正在读取历史消息")
         records, read_error = _read_records(settings, source, groups, since, report)
+        batches = defaultdict(list)
         for index, record in enumerate(records):
             if index % 20 == 0:
                 report("正在保存历史消息", index, len(records))
@@ -87,16 +89,21 @@ def import_range(settings, store, *, source, groups, since, until, progress, can
             detail = details[group_id]
             detail["scanned"] += 1
             result["scanned"] += 1
-            inserted = store.insert_message(
+            account = record.get("account_id") or ""
+            batches[(group_id, account)].append(dict(
                 msg_id=record["msg_id"], group_id=group_id,
                 group_name=record.get("group_name") or "",
                 sender_id=record.get("sender_id") or "", sender_name=record.get("sender_name") or "",
                 source=source, event=record["event"], content=record["content"],
                 ts=stamp, received_at=stamp,
+                account_id=account, route_to_router=True,
                 inbox_mark=rule_mark(record, group_id, settings=settings, logger=LOGGER),
-            )
-            detail["inserted"] += int(inserted)
-            result["inserted"] += int(inserted)
+            ))
+        for (group_id, _), batch in batches.items():
+            report("正在恢复消息包")
+            inserted = store.insert_catchup_messages(sorted(batch, key=lambda row: row["ts"]), now_local())
+            details[group_id]["inserted"] += len(inserted)
+            result["inserted"] += len(inserted)
         report("历史消息已保存", len(records), len(records))
     except ImportCancelled:
         return {**result, "cancelled": True, "error": "已取消"}

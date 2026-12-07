@@ -254,8 +254,8 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(settings.napcat_api_token, "tok")
         self.assertFalse(settings.official_bot_enabled)
         self.assertEqual(settings.push_channels(), ["wxpusher"])
-        self.assertTrue(settings.catchup_enabled)
-        self.assertEqual(settings.catchup_hours, 12)
+        self.assertFalse(hasattr(settings, "catchup_enabled"))
+        self.assertFalse(hasattr(settings, "catchup_hours"))
         self.assertEqual(settings.catchup_count, 25)
 
     def test_frozen_defaults_use_the_platform_profile(self) -> None:

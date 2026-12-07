@@ -49,6 +49,26 @@ class StoreRecoveryTest(unittest.TestCase):
                 connection.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION
             )
 
+    def test_service_refuses_to_replace_corrupt_store(self) -> None:
+        contents = b"broken sqlite" * 100
+        self.path.write_bytes(contents)
+        with self.assertRaisesRegex(RuntimeError, "消息数据库损坏"):
+            Store(self.path, strict=True)
+        self.assertEqual(self.path.read_bytes(), contents)
+        self.assertEqual(list(self.dir.iterdir()), [self.path])
+
+    def test_schema_upgrade_keeps_existing_records_and_backs_up_old_version(self) -> None:
+        Store(self.path).meta_set("test-version", "retained")
+        previous = SCHEMA_VERSION - 1
+        with contextlib.closing(sqlite3.connect(self.path)) as connection:
+            connection.execute(f"PRAGMA user_version={previous}")
+        self.assertEqual(Store(self.path).meta_get("test-version"), "retained")
+        backup, = (self.dir / "snapshots" / "schema").glob("*.sqlite3")
+        with contextlib.closing(sqlite3.connect(backup)) as connection:
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], previous)
+            self.assertEqual(connection.execute("SELECT value FROM meta WHERE key='test-version'").fetchone(),
+                             ("retained",))
+
     def test_newer_database_refuses_to_start(self) -> None:
         Store(self.path)
         with contextlib.closing(sqlite3.connect(self.path)) as connection:

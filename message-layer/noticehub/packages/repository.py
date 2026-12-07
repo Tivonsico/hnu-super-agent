@@ -40,7 +40,7 @@ _SCOPED_MESSAGES = (
     " m.received_at,m.content,m.rowid AS position,c.package_id AS covered_by"
     " FROM messages AS m LEFT JOIN message_package_coverage AS c ON c.msg_id=m.msg_id"
     " WHERE (m.source=? OR (?='onebot' AND m.source='onebot-catchup' AND m.package_managed=1))"
-    " AND m.account_id=? AND m.group_id=?"
+    " AND m.account_id=? AND m.group_id=? AND m.history_only=0"
 )
 
 
