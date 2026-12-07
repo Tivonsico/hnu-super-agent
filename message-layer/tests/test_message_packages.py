@@ -144,6 +144,22 @@ class MessagePackageTest(unittest.TestCase):
         entries = self.store.inbox_feed(source="qq", q="", limit=10, offset=0)
         self.assertEqual([entry["trigger_msg_id"] for entry in entries], ["private-new"])
 
+    def test_inbox_capture_origin_follows_the_trigger_and_survives_duplicate_delivery(self):
+        self.store.save_package_rule({"group_ids": ["12345"]})
+        self.message("background", 0)
+        record = dict(msg_id="trigger", group_id="12345", content="作业", source="onebot",
+                      event="GROUP_MESSAGE_CREATE", received_at=self.at(10), sender_role="admin",
+                      account_id="83001", subscribed_qq=True, route_to_router=True, capture_origin="backfill")
+        self.store.insert_catchup_messages([record], self.at(500))
+        self.store.insert_message(**{**record, "capture_origin": "live"})
+        self.store.seal_message_packages(self.at(501))
+        item, = self.store.inbox_feed(source="qq", q="", limit=5, offset=0)
+        self.assertEqual((item["trigger_msg_id"], item["capture_origin"]), ("trigger", "backfill"))
+        with self.store._connect() as db:
+            db.execute("UPDATE messages SET capture_origin=NULL WHERE msg_id='trigger'")
+        item, = self.store.inbox_feed(source="qq", q="", limit=5, offset=0)
+        self.assertIsNone(item["capture_origin"])
+
     def test_inbox_feed_paginates_packages_and_older_messages_together(self):
         self.store.save_package_rule({"group_ids": ["12345"]})
         self.message("before", 5, text="用 Python 写")
@@ -161,6 +177,7 @@ class MessagePackageTest(unittest.TestCase):
         existing, package = items
         self.assertEqual([m["msg_id"] for m in package["context"]], ["before"])
         self.assertEqual(package["trigger_msg_id"], "trigger")
+        self.assertEqual(package["capture_origin"], "live")
         records = self.store.read_package(package["package_id"])["records"]
         self.assertEqual([(r["message_id"], r["package_role"]) for r in records],
                          [("before", "history"), ("trigger", "trigger"), ("background", "followup")])

@@ -88,7 +88,7 @@ def import_range(settings, store, *, source, groups, since, until, progress, can
             detail["scanned"] += 1
             result["scanned"] += 1
             inserted = store.insert_message(
-                msg_id=record["msg_id"], group_id=group_id,
+                capture_origin="backfill", msg_id=record["msg_id"], group_id=group_id,
                 group_name=record.get("group_name") or "",
                 sender_id=record.get("sender_id") or "", sender_name=record.get("sender_name") or "",
                 source=source, event=record["event"], content=record["content"],
