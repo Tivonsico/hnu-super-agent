@@ -132,12 +132,15 @@ class Day2HttpTest(TestCase):
         self.memory_markdown = ""
         self.memory_views = {}
         self.handled_notices = []
+        self.pending_notices = [{"id": "notice-1"}]
+        self.execution_posts = []
         test = self
 
         class ExecutionFixture(BaseHTTPRequestHandler):
             def do_POST(self):
                 payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 self.assert_authorized()
+                test.execution_posts.append(self.path)
                 if self.path == "/api/router/notify":
                     ref = payload["package_ref"]
                     test.received.append(ref)
@@ -170,9 +173,11 @@ class Day2HttpTest(TestCase):
             def do_GET(self):
                 self.assert_authorized()
                 if self.path == "/api/notifications?state=pending":
-                    self.respond(200, {"code": "OK", "items": [{"id": "notice-1"}]})
+                    self.respond(200, {"code": "OK", "items": test.pending_notices})
                 elif self.path == "/api/notifications?state=handled":
                     self.respond(200, {"code": "OK", "items": test.handled_notices})
+                elif self.path == "/api/tickets":
+                    self.respond(200, {"code": "OK", "items": [{"ticket": t} for t in test.tickets.values()]})
                 elif self.path == "/api/memory":
                     self.respond(200, {"code": "OK", "markdown": test.memory_markdown, "exceptions": []})
                 elif self.path.startswith(("/api/memory/entries", "/api/memory/abilities")):
@@ -221,6 +226,21 @@ class Day2HttpTest(TestCase):
         self.assertTrue(self.web.start())
         self.addCleanup(self.web.stop)
         self.base_url = "http://127.0.0.1:" + str(self.web.server.server_address[1])
+
+    def test_read_notification_is_local_persistent_and_idempotent(self):
+        error = {"id": "notice-1", "code": "ERROR", "origin": "router", "package_ref": {"id": "p1"}}
+        self.pending_notices = [error]
+        path = "/api/workbench/notice-read"
+        self.assertEqual(self.request(path, {"id": "notice-1"}, authenticated=False)[0], 401)
+        for _ in range(2):
+            self.assertEqual(self.request(path, {"id": "notice-1"}),
+                             (200, {"code": "OK", "id": "notice-1"}))
+        pending = self.request("/api/notifications?state=pending")[1]
+        self.assertEqual(pending["items"], [])
+        self.assertEqual(pending["errors"], [error])
+        self.assertEqual(Store(self.store.path).unread_notices([error]), [])
+        self.assertEqual(self.request(path, {"id": ""})[0], 400)
+        self.assertEqual(self.execution_posts, [])
 
     def request(self, path, payload=None, *, authenticated=True, extra_headers=None):
         headers = {"X-Token": "web-secret"} if authenticated else {}

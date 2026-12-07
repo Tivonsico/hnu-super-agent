@@ -96,6 +96,7 @@ GET_ROUTES: dict[str, tuple[str, bool]] = {
 }
 
 POST_ROUTES: dict[str, tuple[str, bool]] = {
+    "/api/workbench/notice-read": ("_route_read_workbench_notice", False),
     "/api/settings/reminders": ("_route_post_reminder_settings", False),
     "/api/settings/desktop-pet": ("_route_post_desktop_pet", False),
     "/api/desktop-pet/action": ("_route_post_desktop_pet_action", True),

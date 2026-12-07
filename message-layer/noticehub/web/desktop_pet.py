@@ -144,6 +144,7 @@ class DesktopPet:
         self.pending_bubbles: list[dict] = []
         self.transient: dict[str, tuple[float, dict]] = {}
         self.targets: dict[str, str] = {}
+        self.pending_routes: dict[str, tuple[str, str]] = {}
         self.pending_count = 0
         self.pending_target = ""
         self.notice_unavailable = False
@@ -243,9 +244,22 @@ class DesktopPet:
                 "idleActionMinutes": self.idle_action_minutes(), "bubbles": _ticket_bubbles(bubbles),
                 "palette": json.loads(self.store.meta_get("desktop_pet_palette", "{}"))}
 
+    def mark_notice_read(self, notice_id: str) -> None:
+        with self.lock:
+            self.store.mark_notice_read(notice_id)
+            self.pending_bubbles = [item for item in self.pending_bubbles
+                                    if item["id"] != "notice:" + notice_id]
+            self.pending_routes.pop(notice_id, None)
+            self._update_pending_target()
+
+    def _update_pending_target(self) -> None:
+        targets = dict(self.pending_routes.values())
+        self.pending_count = len(targets)
+        self.pending_target = next(iter(targets.values())) if len(targets) == 1 else ""
+
     def active_notice_id(self) -> str:
         current = self.last
-        if self.enhanced or not self.visible:
+        if self.enhanced or not self.visible or (current and current[3] not in self.pending_routes):
             return ""
         return current[3] if self.connected and current else ""
 
@@ -402,6 +416,9 @@ class DesktopPet:
 
     def native_action(self, data: dict) -> tuple[int, dict]:
         kind = data.get("kind")
+        if kind == "read-notice":
+            self.mark_notice_read(data.get("noticeId"))
+            return 200, {"ok": True}
         if kind == "open":
             target = data.get("target")
             if not isinstance(target, str):
@@ -529,7 +546,7 @@ class DesktopPet:
                         if events.get(MENU):
                             target = next(iter(self.targets.values()), "#tasks")
                     error_reported = False
-                except (OSError, ValueError):
+                except (OSError, ValueError, sqlite3.Error):
                     self.connected = False
                     self.visible = None
                     self.menu_ready = False
@@ -558,6 +575,12 @@ class DesktopPet:
             self.notice_unavailable = True
             self.message = "工单状态暂不可用，上次的待处理提醒仍保留。"
             return
+        try:
+            unread = self.store.unread_notices(notice_data["items"])
+        except sqlite3.Error:
+            self.notice_unavailable = True
+            self.message = "暂时无法读取通知已读状态，将自动重试。"
+            return
         self.notice_unavailable = False
         tickets = {}
         for item in ticket_data["items"]:
@@ -574,14 +597,14 @@ class DesktopPet:
         prefs = self.preferences()
         old_versions = self.versions
         versions = set()
-        pending_targets = {}
+        pending_routes = {}
         pending_bubbles = []
         targets = {}
         status_candidates = []
         notice_priorities = {}
         now = time.monotonic()
         self.transient = {key: item for key, item in self.transient.items() if item[0] > now}
-        for notice in notice_data["items"]:
+        for notice in unread:
             if not isinstance(notice, dict) or not notice.get("id"):
                 continue
             ticket_id, notice_id = notice.get("ticket_id") or "", str(notice["id"])
@@ -604,13 +627,15 @@ class DesktopPet:
             text = _bubble_text(title, kind)
             item = {"id": version, "kind": kind, "text": text, "label": "前往查看", "target": target,
                     "speak": bool(prefs["speech"] and kind in {"action", "result"})}
-            pending_targets[_bubble_group(item)] = targets[target]
+            if kind in {"problem", "result"} and not notice.get("options"):
+                item["readNoticeId"] = notice_id
+            pending_routes[notice_id] = (_bubble_group(item), targets[target])
             if active and prefs[kind]:
                 pending_bubbles.append(item)
                 status_candidates.append(({"action": 5, "problem": 4, "result": 3}[kind], version,
                     ticket_id, {"action": "waiting", "problem": "error", "result": "result"}[kind], text[:40], notice_id))
-        self.pending_count = len(pending_targets)
-        self.pending_target = next(iter(pending_targets.values())) if self.pending_count == 1 else ""
+        self.pending_routes = pending_routes
+        self._update_pending_target()
         self.pending_bubbles = pending_bubbles
         for ticket_id, ticket in tickets.items():
             title = str(ticket.get("title") or "工单")

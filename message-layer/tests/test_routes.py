@@ -128,6 +128,7 @@ EXPECTED_POST = {
     "/api/napcat/launch",
     "/api/napcat/restart",
     "/api/notifications/<id>/handle",
+    "/api/workbench/notice-read",
     "/api/onboarding/accept",
     "/api/packages",
     "/api/pair/approve",

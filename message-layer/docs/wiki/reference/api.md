@@ -34,7 +34,8 @@ Web 路由以 [routes.py](../../../noticehub/web/routes.py) 为准。精确路�
 | `POST` | `/api/memory/abilities/{ability_id}/entries/{entry_id}` | `{expected_text,text}`，分别是读取时的正文和要保存的新正文。新正文须非空 | 回 200 `{code:"OK",entry}`，条目标记 `corrected_by_user:true`，保留来源。已保存相同人工结论的重试回 `REPLAYED`。旧正文与当前值冲突时回 409 `CONFLICT`。 |
 | `POST` | `/api/memory/abilities/{ability_id}/entries/{entry_id}` | `{action,operation_id,expected_text}` | 在原条目上停用或恢复能力例外。 |
 | `GET` | `/api/memory/notes/{id}` | 工单节点引用的 Note ID | `{code:"OK",note}`。`note` 含原正文和 `evidence_refs`。缺少正式 Note 或已提交的工单引用时回 404 `REF_NOT_FOUND`。 |
-| `GET` | `/api/notifications` | `state` 可选，取 `pending` 或 `handled` | 执行端通知列表。Dreamer 整理通知的 `memory_review` 含 `state` 和 `result`。 |
+| `GET` | `/api/notifications` | `state` 可选，取 `pending` 或 `handled` | 展示用通知列表。查询 pending 时，items 隐藏本地已读项，errors 保留仍待重试或接续的错误，供工单和消息包使用。Dreamer 整理通知的 `memory_review` 含 `state` 和 `result`。 |
+| `POST` | `/api/workbench/notice-read` | `{"id":"通知 ID"}` | 消息层在本机记录已读，工作台和桌宠共用，重复提交结果相同。 |
 | `POST` | `/api/notifications/{id}/handle` | 通知 ID，JSON 对象 `{}` 或 `{answer}` | 执行端处理回执。 |
 | `GET` | `/api/artifacts/{ticket_id}/{filename}` | 执行端成果节点中登记的文件 | 附件字节。部署需配置 `NOTICEHUB_EXECUTION_DATA_ROOT`。 |
 

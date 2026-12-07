@@ -596,10 +596,10 @@ index 0000000..db20199
 +body.superdot-folded > .superdot-edge[data-side="bottom"]::before { bottom: 0; border-radius: 999px 999px 0 0; }
 diff --git a/dsh-pet/runtime/electron-helper/superdot.js b/dsh-pet/runtime/electron-helper/superdot.js
 new file mode 100644
-index 0000000..a064c79
+index 0000000..1a53bab
 --- /dev/null
 +++ b/dsh-pet/runtime/electron-helper/superdot.js
-@@ -0,0 +1,366 @@
+@@ -0,0 +1,375 @@
 +/* SuperDot's work-order bubbles are independent of the native chat and note panels. */
 +'use strict';
 +
@@ -662,8 +662,16 @@ index 0000000..a064c79
 +      try { await this.openSuperdot(this.superdotItem.target || 'orders'); }
 +      finally { open.disabled = false; }
 +    });
-+    const ignore = makeButton('暂时忽略', () => {
-+      this.superdotIgnored.add(this.superdotItem.id);
++    const ignore = makeButton('暂时忽略', async () => {
++      const item = this.superdotItem;
++      if (item.readNoticeId) {
++        ignore.disabled = true;
++        try {
++          const reply = await requestSuperdot('action', { kind: 'read-notice', noticeId: item.readNoticeId });
++          if (!reply.ok) { this.showSuperdotError(reply.message); return; }
++        } finally { ignore.disabled = false; }
++      }
++      this.superdotIgnored.add(item.id);
 +      this.superdotError = '';
 +      this.renderSuperdot(this.superdotOnline);
 +    });
@@ -684,7 +692,7 @@ index 0000000..a064c79
 +    actions.append(open, ignore, pager);
 +    card.append(text, status, actions);
 +    stack.append(card);
-+    this.superdotCard = { card, text, status, pager, previous, next, page };
++    this.superdotCard = { card, text, status, pager, previous, next, page, ignore };
 +    this.superdotLayoutObserver = new ResizeObserver(place);
 +    this.superdotLayoutObserver.observe(this.bubble);
 +    window.addEventListener('resize', place, { signal: this.ac.signal });
@@ -810,6 +818,7 @@ index 0000000..a064c79
 +    this.el.classList.toggle('superdot-pet-linked', Boolean(snapshot?.active));
 +    if (item) {
 +      const { card, text, status, pager, previous, next, page } = this.superdotCard;
++      this.superdotCard.ignore.textContent = item.readNoticeId ? '标为已读' : '暂时忽略';
 +      card.dataset.kind = item.kind;
 +      if (text.textContent !== item.text) text.textContent = item.text;
 +      status.textContent = this.superdotError || '';

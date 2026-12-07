@@ -454,6 +454,115 @@ class QrViewportBrowserTest(unittest.TestCase):
                 browser.close()
 
 
+    def test_workbench_reads_locally_and_retries_only_the_current_error_node(self) -> None:
+        stamp = "2026-12-07T09:00:00+08:00"
+        ticket = {"ticket_id": "B", "title": "联调工单", "description": {"text": "测试", "visible": 1},
+                  "created_at": stamp, "package_refs": [], "note_refs": [], "nodes": []}
+        def append(kind):
+            index = len(ticket["nodes"])
+            ticket["nodes"].append({"node_id": f"B/{index}", "kind": kind, "text": f"节点 {index}",
+                                    "created_at": stamp, "refs": []})
+
+        for kind in ("requirement", "interrupted", "recover", "interrupted"):
+            append(kind)
+        notice = {"id": "worker-error", "origin": "worker", "code": "ERROR", "ticket_id": "B",
+                  "state": "pending", "occurred_at": stamp, "content": "执行失败"}
+        writes = []
+        def handle(route):
+            path = route.request.url.split("/api/", 1)[1]
+            args = route.request.post_data_json
+            writes.append((path, args))
+            if path == "workbench/notice-read":
+                route.fulfill(json={"code": "OK", "id": args["id"]})
+            elif path == "tickets/actions":
+                route.fulfill(json={**args, "code": "OK" if args["operation"] == "confirm" else "ACCEPTED"})
+            else:
+                route.fulfill(status=409, json={"code": "CONFLICT"})
+
+        with sync_playwright() as runner:
+            browser = runner.chromium.launch(channel=BROWSER_CHANNEL or None, headless=True)
+            try:
+                context = browser.new_context()
+                page = context.new_page()
+                page.route("**/api/execution/status", lambda r: r.fulfill(json={"configured": True}))
+                page.route("**/api/tickets", lambda r: r.fulfill(json={"code": "OK", "items": [{"ticket": ticket}]}))
+                page.route("**/api/tickets/B", lambda r: r.fulfill(json={"code": "OK", "ticket": ticket}))
+                page.route("**/api/notifications?state=pending", lambda r: r.fulfill(json={
+                    "code": "OK", "items": [] if writes else [notice], "errors": [notice]}))
+                for path in ("workbench/notice-read", "tickets/actions", "notifications/*/handle"):
+                    page.route("**/api/" + path, handle)
+                open_authed_page(context, page, self.base, TOKEN)
+                page.locator(".mag-open").first.click()
+                detail = page.locator(".mag-expanded-ticket .wb-detail")
+                detail.get_by_role("button", name="标为已读").click()
+                expect(detail.get_by_role("button", name="标为已读")).to_have_count(0)
+                self.assertEqual(writes, [("workbench/notice-read", {"id": notice["id"]})])
+                expect(detail.get_by_role("button", name="重试", exact=True)).to_have_count(1)
+                detail.locator("li").filter(has_text="节点 3").get_by_role("button", name="重试").click()
+                submit = page.locator(".wb-dialog:visible button[type=submit]")
+                submit.click()
+                expect(submit).to_have_count(0)
+                self.assertEqual((writes[-1][1]["operation"], writes[-1][1]["node_id"]), ("recover", "B/3"))
+                append("result")
+                page.reload()
+                page.locator(".mag-open").first.click()
+                confirm = detail.get_by_role("button", name="确认完成", exact=True)
+                expect(confirm).to_be_visible()
+                expect(detail.get_by_role("button", name="重试", exact=True)).to_have_count(0)
+                self.assertEqual(len(writes), 2)
+                confirm.click()
+                submit.click()
+                expect(submit).to_have_count(0)
+                self.assertEqual((writes[-1][1]["operation"], writes[-1][1]["node_id"]), ("confirm", "B/4"))
+            finally:
+                browser.close()
+
+    def test_read_queue_errors_keep_their_explicit_retry_on_the_owner(self) -> None:
+        stamp = "2026-12-07T09:00:00+08:00"
+        ticket = {"ticket_id": "B", "title": "测试工单", "description": {"text": "", "visible": 1},
+                  "created_at": stamp, "package_refs": [], "note_refs": [], "nodes": []}
+        errors = [
+            {"id": "note-error", "origin": "worker", "ticket_id": "B", "code": "ERROR",
+             "content": "确认后的笔记多次筛选失败。检查后处理本通知可重试。", "occurred_at": stamp},
+            {"id": "router-error", "origin": "router", "package_ref": {"id": "pkg-1"}, "code": "ERROR",
+             "content": "消息包多次处理失败", "occurred_at": stamp},
+        ]
+        writes = []
+        def retry(route):
+            notice_id = route.request.url.split("/")[-2]
+            writes.append(notice_id)
+            errors[:] = [error for error in errors if error["id"] != notice_id]
+            route.fulfill(json={"code": "OK", "id": notice_id, "state": "handled"})
+
+        with sync_playwright() as runner:
+            browser = runner.chromium.launch(channel=BROWSER_CHANNEL or None, headless=True)
+            try:
+                context = browser.new_context()
+                page = context.new_page()
+                page.route("**/api/execution/status", lambda r: r.fulfill(json={"configured": True}))
+                page.route("**/api/tickets", lambda r: r.fulfill(json={"code": "OK", "items": [{"ticket": ticket}]}))
+                page.route("**/api/tickets/B", lambda r: r.fulfill(json={"code": "OK", "ticket": ticket}))
+                page.route("**/api/notifications?state=pending", lambda r: r.fulfill(json={
+                    "code": "OK", "items": [], "errors": errors}))
+                page.route("**/api/notifications/*/handle", retry)
+                package = {"package_id": "pkg-1", "title": "测试消息包", "source": "qq", "context": [],
+                           "messages": [], "context_package_refs": [], "archive_kind": "package"}
+                page.route("**/api/inbox?*", lambda r: r.fulfill(json={"ok": True, "items": [package], "total": 1}))
+                open_authed_page(context, page, self.base, TOKEN)
+                page.locator(".mag-open").first.click()
+                node = page.locator('.wb-timeline [data-queue-error="note-error"]')
+                expect(node).to_be_visible()
+                self.assertEqual(writes, [])
+                node.get_by_role("button", name="重试").click()
+                expect(node).to_have_count(0)
+                page.locator("#tab-inbox-button").click()
+                package_error = page.locator('[data-recovery-package="pkg-1"] [data-queue-error]')
+                package_error.get_by_role("button", name="重试").click(timeout=5000)
+                expect(package_error).to_have_count(0)
+                self.assertEqual(writes, ["note-error", "router-error"])
+            finally:
+                browser.close()
+
     def test_workbench_reviews_a_local_result_and_queues_followup(self) -> None:
         ticket_id = self.server.store.upsert_task(task_key="review-fixture", summary="核对展示材料")
         with sync_playwright() as runner:
