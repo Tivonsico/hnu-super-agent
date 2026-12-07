@@ -61,6 +61,29 @@ function openHost(s: Awaited<ReturnType<typeof fixture>>, files = new Files(s.do
   return { host, http, pending, answer }
 }
 
+test("记忆设置持久化，按时间策略等待后才邀请整理", async t => {
+  const s = await fixture(t)
+  const { host, http, pending } = openHost(s)
+  const settings = (method: string, policy?: unknown) =>
+    route(http, method, ["memory", "settings"], {}, () => policy)!
+  const defaults = (await settings("GET")).body as { policy: Awaited<ReturnType<typeof host.memory.policy>> }
+  assert.equal(defaults.policy.note_delay_minutes, 0)
+  assert.equal(defaults.policy.review_count, 10)
+  const policy = { ...defaults.policy, review_strategy: "time", review_days: 2, review_count: 1,
+    note_delay_minutes: 5, habits: "实验报告先写结论。" }
+  assert.equal((await settings("POST", { ...policy, review_days: 0 })).status, 400)
+  assert.deepEqual((await settings("POST", policy)).body, { code: "OK", policy })
+  assert.deepEqual(await openHost(s).host.memory.policy(), policy)
+  await s.create("A")
+  assert.equal((await s.note("A", "n")).code, "OK")
+  s.setTime("2026-11-03T09:00:00Z")
+  assert.deepEqual(await host.memory.requestMemoryReview({ notification_id: "early" }),
+    { code: "OK", notification_id: null })
+  s.setTime("2026-11-04T09:00:00Z")
+  assert.equal((await host.memory.requestMemoryReview({ notification_id: "due" })).notification_id, "due")
+  assert.equal((await pending()).find(item => item.id === "due")?.code, "MEMORY_REVIEW")
+})
+
 test("确认后只提交有本人原话的条目，工作台回读正式 Note 和 2/1 的完成统计", async t => {
   const s = await fixture(t)
   await s.create("A")

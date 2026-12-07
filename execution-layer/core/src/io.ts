@@ -1,5 +1,5 @@
 // 执行层对外输入输出类型：绑定、steer 请求、通知。字段与 06 contract.schema.$defs 一致。
-import type { Ref } from "./types.ts"
+import type { Candidate, Ref } from "./types.ts"
 
 // —— 宿主交付给 Agent 的绑定 ——
 export type NotificationReplyInput = {
@@ -15,6 +15,8 @@ export type RouterBinding = {
   session_id: string
   superdot: string
   new_ticket_id: string
+  candidate_tickets: Omit<Candidate, "package_refs">[]
+  related_ticket_ids: string[]
   notification?: NotificationReplyInput
 }
 
@@ -66,6 +68,7 @@ export type CommitAck = { code: "OK" | "REPLAYED" }
 
 export type CreateTicketArgs = { package_id: string; ticket_id: string; title: string; description: string; requirement: string }
 export type WorkerTicketNode = {
+  summary?: string
   node_id: string
   kind: "input" | "result" | "blocked" | "unblocked" | "note"
   text: string

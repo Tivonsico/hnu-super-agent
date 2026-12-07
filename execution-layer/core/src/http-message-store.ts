@@ -11,7 +11,10 @@ function batch({ body, status }: Reply): RawBatch | typeof unavailable | { code:
   if (status !== 200 || body.code !== "OK" || !Array.isArray(body.records) || !Array.isArray(body.missing_refs)) return unavailable
   if (!body.records.every(r => r && typeof r.ref?.id === "string" && typeof r.sent_at === "string") ||
       !body.missing_refs.every(r => r && typeof r.id === "string")) return unavailable
-  return { code: "OK", records: body.records, missing_refs: body.missing_refs }
+  const context = body.context_package_refs
+  const result: RawBatch = { code: "OK", records: body.records, missing_refs: body.missing_refs }
+  if (Array.isArray(context) && context.every(id => typeof id === "string")) result.context_package_refs = context
+  return result
 }
 
 export class HttpMessageStore implements MessageStore {

@@ -86,14 +86,14 @@ test("appendTicketNote：成果须在 workspace/artifacts", async t => {
   const tools = worker(s)
   const deliver = byName(tools, "publishResult")
   const resultArgs = { node_id: "B/4", content: "可查看 v1.svg", receipt: "在工单中查看新版图片。", artifacts: ["v1.svg"] }
-  assert.deepEqual(await deliver.execute(resultArgs), { code: "OK", node_id: "B/4", delivery: "在工单中查看新版图片。" })
-  assert.deepEqual(await deliver.execute(resultArgs), { code: "REPLAYED", node_id: "B/4", delivery: "在工单中查看新版图片。" })
+  assert.deepEqual(await deliver.execute(resultArgs), { code: "OK", node_id: "B/4", files: [{ path: s.files.artifactPath("B/v1.svg") }], content: resultArgs.content, delivery: "在工单中查看新版图片。" })
+  assert.deepEqual(await deliver.execute(resultArgs), { code: "REPLAYED", node_id: "B/4", files: [{ path: s.files.artifactPath("B/v1.svg") }], content: resultArgs.content, delivery: "在工单中查看新版图片。" })
   assert.deepEqual(await byName(tools, "recordNotification").execute({
     notification_id: "duplicate", code: "RESULT_READY", content: "额外通知", node_id: "B/4",
   }), { code: "REPLAYED" })
   assert.equal((await s.tickets.ticket("B"))?.nodes.at(-1)?.text, "可查看 v1.svg")
   assert.deepEqual((await s.notices.list("pending")).map(n => n.content), ["在工单中查看新版图片。"])
-  assert.deepEqual(await deliver.execute({ node_id: "B/5", content: "报名人数为 3 人。", receipt: "3 人" }), { code: "OK", node_id: "B/5", delivery: "3 人" })
+  assert.deepEqual(await deliver.execute({ node_id: "B/5", content: "报名人数为 3 人。", receipt: "3 人" }), { code: "OK", node_id: "B/5", content: "报名人数为 3 人。", delivery: "3 人" })
   assert.deepEqual((await s.notices.list("pending")).map(n => n.content), ["3 人"])
   assert.deepEqual(await deliver.execute({ node_id: "B/6", value: 0, receipt: "旧回执" }),
     { code: "OK", node_id: "B/6", delivery: "0" })
@@ -104,7 +104,7 @@ test("appendTicketNote：成果须在 workspace/artifacts", async t => {
     text: "已取得数据", refs: [{ kind: "node", id: "B/need" }] } })
   assert.equal((await deliver.execute({ node_id: "B/7", value: 2 }) as { code: string }).code, "OK")
   assert.deepEqual(await deliver.execute({ node_id: "B/8", content: "这一段是工单里可直接取用的稿件。" }),
-    { code: "OK", node_id: "B/8", delivery: "在工单中查看《标题》。" })
+    { code: "OK", node_id: "B/8", content: "这一段是工单里可直接取用的稿件。", delivery: "在工单中查看《标题》。" })
   assert.deepEqual((await s.notices.list("pending")).map(n => n.content), ["在工单中查看《标题》。"])
 })
 

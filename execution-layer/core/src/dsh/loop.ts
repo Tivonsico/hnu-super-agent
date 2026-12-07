@@ -3,7 +3,8 @@
 import { setTimeout } from "node:timers/promises"
 import type { Context } from "@deepseek-ai/cordis"
 import type { Agent as DshAgent, AgentHandle } from "@deepseek-ai/dsh-agent"
-import { createUserMessage, freezeMessage, MessageId, type UserMessage } from "@deepseek-ai/dsh-llm"
+import type {} from "@deepseek-ai/dsh-tool-present"
+import { createAssistantMessage, createUserMessage, freezeMessage, MessageId, type UserMessage } from "@deepseek-ai/dsh-llm"
 import { SessionId } from "@deepseek-ai/dsh-session"
 import type {} from "@deepseek-ai/dsh-session-persistence"
 import type { RouterBinding, WorkerBinding } from "../io.ts"
@@ -65,8 +66,8 @@ export type ModelChoice = { provider?: string; model?: string }
 export class DshAgentLoop implements AgentLoop {
   private installed = new WeakMap<object, { spec: AgentSpec; phase?: WorkerPhase }>()
   private ctx: Context
-  private model: ModelChoice
-  constructor(ctx: Context, model: ModelChoice = {}) { this.ctx = ctx; this.model = model }
+  private model: ModelChoice | (() => Promise<ModelChoice>)
+  constructor(ctx: Context, model: ModelChoice | (() => Promise<ModelChoice>) = {}) { this.ctx = ctx; this.model = model }
 
   async exists(sessionId: string): Promise<boolean> {
     return (await this.ctx.sessionPersistence.stat(SessionId(sessionId))) !== undefined
@@ -94,13 +95,14 @@ export class DshAgentLoop implements AgentLoop {
 
   async create(spec: AgentSpec): Promise<Agent> {
     const base = spec.worker ?? spec
+    const selection = typeof this.model === "function" ? await this.model() : this.model
     const handle = await this.ctx.agents.create({
       sessionId: SessionId(spec.sessionId),
       meta: { cwd: spec.cwd, agentPreset: ROLE_PRESETS[base.role] },
-      agentOptions: this.model,
+      agentOptions: selection,
       setup: (_ctx, agent) => this.setup(agent, base),
     })
-    return this.wrap(handle, spec)
+    return this.wrap(handle, spec, selection)
   }
 
   async resume(spec: AgentSpec): Promise<Agent> {
@@ -199,7 +201,30 @@ export class DshAgentLoop implements AgentLoop {
       await setTimeout(Math.min(initialDelayMs * 2 ** count, maxDelayMs), undefined, { signal })
       return { kind: "retry" }
     })
-    agentCtx.on("agent/turn-stopping", () => { note = undefined })
+    agentCtx.on("agent/turn-stopping", ({ turn }) => {
+      note = undefined
+      if (spec.role !== "worker") return
+      const events = agent.session.snapshotEvents()
+      for (let i = events.length - 1; i >= 0; i--) {
+        const event = events[i]
+        if (event.type === "turn/start") break
+        if (event.type === "assistant/message" && event.data.message.source.provider === "superdot") break
+        if (event.type !== "tool/result" || event.data.message.isError) continue
+        const meta = event.data.meta as { delivery?: string; files?: { path: string }[] } | undefined
+        if (!meta?.delivery) continue
+        const step = (events.findLast(e => e.type === "step/end")?.data.step ?? event.data.step) + 1
+        agent.session.append("step/start", { turn, step })
+        agent.session.append("assistant/message", { turn, step, stream: [],
+          message: createAssistantMessage({ source: { provider: "superdot", model: "publishResult" },
+            content: [{ type: "text", text: meta.delivery }] }),
+        }, { surfaceOp: "append" })
+        if (meta.files?.length) agent.session.append("deliverables/presented", {
+          turn, callId: event.data.message.toolCallId, files: meta.files,
+        })
+        agent.session.append("step/end", { turn, step })
+        break
+      }
+    })
     agentCtx.on("agent/status", ({ status }) => {
       if (status === "idle") { retries.clear(); staleNotes.clear(); note = undefined }
     })
@@ -242,9 +267,11 @@ export class DshAgentLoop implements AgentLoop {
       output: { schema: {}, render: (_a, value) => {
         const guidance = accepted(value) ? nextStep : undefined
         return [{ type: "text", text: [JSON.stringify(value), guidance].filter(Boolean).join("\n\n") }]
-      }, presentationMeta: (_a, value) =>
-        tool.name === "publishResult" && value && typeof value === "object" && "delivery" in value
-          ? { delivery: value.delivery } : {} },
+      }, presentationMeta: (_a, value) => {
+        if (tool.name !== "publishResult" || !accepted(value)) return {}
+        const { delivery, content, files } = value as { delivery: string; content?: string; files?: { path: string }[] }
+        return { delivery: content || delivery, ...(files?.length ? { files } : {}) }
+      } },
       execute: async (args, execution) => {
         const result = await tool.execute(args)
         if (terminal && accepted(result)) execution.concludeTurn()
@@ -253,13 +280,14 @@ export class DshAgentLoop implements AgentLoop {
     })
   }
 
-  private wrap(handle: AgentHandle, spec: AgentSpec): Agent {
+  private wrap(handle: AgentHandle, spec: AgentSpec, selection = typeof this.model === "function" ? {} : this.model): Agent {
     const agent = handle.agent
     const ctx = this.ctx
     const note = spec.worker ? spec : undefined
     const phase = this.installed.get(agent.ctx)?.phase
     let noteMessageId: string | undefined
-    const { provider, model } = this.model
+    const resolveModel = typeof this.model === "function" ? this.model : undefined
+    const { provider, model } = selection
     if (provider && model && !agent.session.requestHeader() &&
         !agent.session.snapshotEvents().some(event => event.type === "model/selection")) {
       agent.session.append("model/selection", { provider, model })
@@ -273,6 +301,13 @@ export class DshAgentLoop implements AgentLoop {
           phase.stage(noteMessageId, note)
         }
         if (await holds(ctx, agent, requestId)) { await ctx.sessionPersistence.flush(); return }
+        if (resolveModel) {
+          const { provider, model } = await resolveModel()
+          if (provider && model) {
+            const current = agent.model.current()
+            if (current?.provider !== provider || current.model !== model) agent.model.select({ provider, model })
+          }
+        }
         const content: UserMessage["content"] = [{ type: "text", text }]
         const guidance = note?.prompt ?? spec.guidance
         const message = freezeMessage({

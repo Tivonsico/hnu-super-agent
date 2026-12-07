@@ -293,14 +293,20 @@ test("DSH 直接采用已交付回执并结束当前回合", async t => {
     }
   }
   const adapter = new DeliveryAdapter()
-  const { dot, loop } = await openLoop(t, adapter)
+  const { dot, loop, ctx } = await openLoop(t, adapter)
   const agent = await loop.create({ sessionId: "worker-finish", role: "worker", cwd: dot, prompt: "处理工单",
-    tools: [{ name: "publishResult", description: "发布成果", parameters: {}, execute: async () => ({ code: "OK", delivery: "已在工单交付新版活动通知。" }) }],
+    tools: [{ name: "publishResult", description: "发布成果", parameters: {}, execute: async () => ({ code: "OK", delivery: "已在工单交付新版活动通知。", files: [{ path: join(dot, "通知.pdf") }] }) }],
   })
   try {
     await agent.send("result", "提交成果", "queue")
     assert.deepEqual(await agent.idle(), { ok: true, text: "已在工单交付新版活动通知。" })
     assert.equal(adapter.requests.length, 1)
+    const events = ctx.agents.list()[0].session.snapshotEvents()
+    const closing = events.findLast(e => e.type === "assistant/message")
+    assert.deepEqual(closing?.data.message.content, [{ type: "text", text: "已在工单交付新版活动通知。" }])
+    const presented = events.findLast(e => e.type === "deliverables/presented")
+    assert.deepEqual(presented?.data.files, [{ path: join(dot, "通知.pdf") }])
+    assert.ok(closing.seq < presented.seq && presented.seq < events.findLast(e => e.type === "turn/end")!.seq)
     await agent.send("new-input", "新的材料", "queue")
     assert.deepEqual(await agent.idle(), { ok: true, text: "完成" })
     assert.equal(adapter.requests.length, 2)

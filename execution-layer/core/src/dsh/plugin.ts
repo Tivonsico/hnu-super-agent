@@ -10,6 +10,7 @@ import { HttpMessageStore } from "../http-message-store.ts"
 import { MessageTools } from "../message-tools.ts"
 import { Orchestrator } from "../orchestrator.ts"
 import { Http, route } from "../http.ts"
+import { currentModel } from "./current-model.ts"
 import { DshAgentLoop } from "./loop.ts"
 import { installPresets } from "./presets.ts"
 import type { MessageStore } from "../ports.ts"
@@ -19,7 +20,7 @@ import type { Prompts } from "../orchestrator.ts"
 export type HnuConfig = { superdot: string; store?: MessageStore; messageServiceUrl?: string; executionToken?: string; webToken?: string; prompts?: Prompts }
 
 export const name = "hnu-execution"
-export const inject = ["agents", "sessionPersistence", "tools", "systemPrompt", "webServer", "connection", "workspaceRegistry", "sessionTitle", "sessionProjectionCache"]
+export const inject = ["agents", "sessionPersistence", "tools", "systemPrompt", "webServer", "connection", "workspaceRegistry", "sessionTitle", "sessionProjectionCache", "credentials", "settings"]
 
 export async function apply(ctx: Context, config: HnuConfig): Promise<void> {
   await installPresets(ctx)
@@ -44,7 +45,7 @@ export async function apply(ctx: Context, config: HnuConfig): Promise<void> {
     process.env.SUPERDOT_CALLBACK_TOKEN_FILE,
   )
   const model = process.env.HNU_EXECUTION_MODEL
-  const loop = new DshAgentLoop(ctx, model ? { provider: "deepseek-official", model } : {})
+  const loop = new DshAgentLoop(ctx, currentModel(ctx, process.env.SUPERDOT_MODEL_ENV_FILE, model ? { provider: "deepseek-official", model } : {}))
   const o = new Orchestrator({
     superdot: config.superdot, files, loop,
     store: new MessageTools(store), prompts: config.prompts,

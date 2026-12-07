@@ -15,7 +15,7 @@ import { loadRolePrompt, loadTurnGuidance } from "./prompts.ts"
 import { skillTool } from "./skills.ts"
 import { registerWorkerInput, routerTools, workerTools, NATIVE_TOOLS } from "./tools.ts"
 import { deliveryRequestId, downloadOperationId, key, newTicketId, routerSessionId, workerSessionId } from "./ids.ts"
-import type { AgentLoop, AgentSpec, Tool } from "./ports.ts"
+import type { AgentLoop, AgentSpec, RunEnd, Tool } from "./ports.ts"
 import type {
   ActionReceipt, ConfirmReceipt, ConfirmRequest, NotificationOutcome, NotificationReplyInput,
   NotifyReceipt, RouterBinding, RouterPackageDelivery, SteerRequest, WorkerBinding, WorkerInput,
@@ -129,12 +129,29 @@ export class Orchestrator {
     } catch { return { code: "STORE_UNAVAILABLE" } }
   }
 
+  async packageStatus(ids: string[]): Promise<Record<string, "linked" | "ignored" | "failed">> {
+    const idsToCheck = new Set(ids)
+    const linked = new Set<string>()
+    for (const ticket of await this.tickets.all()) {
+      if (ticket.description.visible) for (const ref of ticket.package_refs) if (idsToCheck.has(ref.id)) linked.add(ref.id)
+    }
+    const states = await Promise.all([...idsToCheck].map(async id => {
+      if (linked.has(id)) return [id, "linked"] as const
+      if (this.packages.isWaitingToRetry(id)) return [id, "failed"] as const
+      if (!await this.files.getRecord("package-done", id)) return
+      const attempt = (await this.files.getRecord<{ n: number }>("router-attempt-package", id))?.n ?? 0
+      const request = deliveryRequestId(routerSessionId(id), "package", id)
+      const decision = await this.files.getRecord<RouterDecision>("router-decision", attempt ? request + "-" + attempt : request)
+      if (decision && "ignore" in decision) return [id, "ignored"] as const
+    }))
+    return Object.fromEntries(states.filter(state => state !== undefined))
+  }
+
   private async runRouter(packageId: string, notification?: NotificationReplyInput, allowRecheck = false): Promise<void> {
     const sessionId = routerSessionId(packageId)
     const ticketId = newTicketId(packageId)
     const pending = await this.tickets.firstInput(ticketId, packageId)
     if (pending) return this.launchPackage(ticketId, pending)
-    const binding: RouterBinding = { package_id: packageId, session_id: sessionId, superdot: this.superdot, new_ticket_id: ticketId, ...(notification ? { notification } : {}) }
     let requestedReview = false
     const attemptKey = notification ? notification.notification_id : packageId
     const deliveryKind = notification ? "notification" : "package"
@@ -165,12 +182,38 @@ export class Orchestrator {
         return this.runRouter(packageId, notification)
       }
     }
+    const searched = { value: false }
+    const ignore = async () => {
+      if (!searched.value) {
+        const original = await this.store.readPackage({ package_id: packageId })
+        if (original.code !== "OK") return { code: "STORE_UNAVAILABLE" } as const
+        if (original.context_package_refs?.length)
+          return { code: "INVALID_INPUT", detail: "此包关联历史消息包，请先查候选工单再决定是否忽略。" } as const
+      }
+      return saveDecision({ ignore: true })
+    }
     const tools = routerTools({
-      attach: id => saveDecision({ ticket_id: id }), ignore: () => saveDecision({ ignore: true }),
+      attach: id => saveDecision({ ticket_id: id }), ignore,
       reviewed: () => { requestedReview = true }, msg: this.store, tickets: this.tickets, notices: this.notices,
-      packageId, routerSessionId: sessionId, newTicketId: ticketId, searched: { value: false },
+      packageId, routerSessionId: sessionId, newTicketId: ticketId, searched,
     })
     const end = await this.routerSlots.run(async () => {
+      const [candidates, original] = await Promise.all([
+        this.tickets.candidates(true),
+        this.store.readPackage({ package_id: packageId }),
+      ])
+      if (original.code !== "OK") throw new Error("Router could not read package: " + original.code)
+      const related = new Set(original.context_package_refs)
+      const binding: RouterBinding = {
+        package_id: packageId,
+        session_id: sessionId,
+        superdot: this.superdot,
+        new_ticket_id: ticketId,
+        candidate_tickets: candidates.map(({ package_refs, ...candidate }) => candidate),
+        related_ticket_ids: candidates.filter(ticket => ticket.package_refs?.some(ref => related.has(ref.id)))
+          .map(ticket => ticket.ticket_id),
+        ...(notification ? { notification } : {}),
+      }
       const agent = await this.spawn({ sessionId, role: "router", cwd: this.superdot, ...await this.rolePrompt("router"),
         guidance: await loadTurnGuidance(notification ? "route-review" : "route"), tools: [...tools, skillTool(this.superdot)] })
       try {
@@ -192,9 +235,7 @@ export class Orchestrator {
     }
     if (requestedReview) return
     if (end.ok && /^ignore(?:[。.!！]?|\s*[（(].*[）)])$/i.test(end.text.trim())) {
-      const ack = await saveDecision({ ignore: true })
-      if (!ok(ack)) throw new Error(ack.code)
-      return
+      if (ok(await ignore())) return
     }
     await this.files.putRecord(attempts, attemptKey, { n: attempt + 1 })
     throw new Error(end.error ? "Router failed: " + end.error.code : "Router did not commit a decision")
@@ -325,9 +366,9 @@ export class Orchestrator {
       const existing = ticket.nodes.find(node => node.node_id === nodeId)
       if (!existing && ticket.review.result_node_id !== req.node_id) return { code: "CONFLICT" }
       const job = { ticket_id: req.ticket_id, operation_id: req.operation_id, result_node_id: req.node_id, confirm_node_id: nodeId }
-      await this.confirmedNotes.prepare(job)
+      const scheduled = await this.confirmedNotes.prepare(job, (await this.memory.policy()).note_delay_minutes)
       await this.files.append(req.ticket_id, { node_id: nodeId, created_at: existing?.created_at ?? this.clock(), kind: "confirm", text: "用户确认成果。", refs: [{ kind: "operation", id: req.operation_id }, { kind: "node", id: req.node_id }] })
-      await this.confirmedNotes.enqueue(job)
+      await this.confirmedNotes.enqueue(scheduled)
     })
     if (!ok(result)) return result
     return { code: result.replay ? "REPLAYED" : "OK", operation_id: req.operation_id, ticket_id: req.ticket_id, node_id: nodeId }
@@ -469,9 +510,10 @@ export class Orchestrator {
     const exists = await this.loop.exists(sessionId)
     const agent = exists ? await this.loop.resume(spec) : await this.loop.create(spec)
     try {
-      await agent.send(attempt ? requestId + "-" + attempt : requestId, JSON.stringify(binding), mode)
+      const deliveryId = attempt ? requestId + "-" + attempt : requestId
+      await agent.send(deliveryId, JSON.stringify(binding), mode)
       const end = await agent.idle()
-      if (!end.ok && !end.aborted) await this.recordInterrupted(ticketId)
+      if (!end.ok && !end.aborted) await this.recordInterrupted(ticketId, deliveryId, end.error)
     } finally { await agent.dispose() }
   }
 
@@ -519,11 +561,18 @@ export class Orchestrator {
     await agent.dispose()
   }
 
-  private async recordInterrupted(ticketId: string): Promise<void> {
+  private async recordInterrupted(ticketId: string, deliveryId: string, error: RunEnd["error"]): Promise<void> {
+    const reason = error?.code === "PI_AI_ERROR" && /\bfinish_reason:\s*content_filter\b/i.test(error.message)
+      ? "模型服务返回内容过滤，本轮执行已中断。请检查本轮输入，再点「接续执行」。"
+      : error?.status === 401 || error?.status === 403
+        ? "模型服务拒绝了鉴权。请在「模型与 API Key」检查授权，再点「接续执行」。"
+        : error?.status === 429
+          ? "模型服务请求受限。请检查额度或稍后点「接续执行」。"
+          : "Worker 异常中断。可点「接续执行」，从已保存的工单继续。"
     await this.appendHostNode(ticketId, {
-      node_id: `${ticketId}/interrupted-${workerSessionId(ticketId)}`, kind: "interrupted",
-      text: "Worker 异常中断，本次执行已退出。", refs: [{ kind: "session", id: workerSessionId(ticketId), role: "worker" }],
-    }).catch(() => undefined)
+      node_id: `${ticketId}/interrupted-${deliveryId}`, kind: "interrupted",
+      text: reason, refs: [{ kind: "session", id: workerSessionId(ticketId), role: "worker" }],
+    })
   }
 
   private async spawn(spec: AgentSpec) {

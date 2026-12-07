@@ -38,7 +38,7 @@ export class FakeLoop implements AgentLoop {
         const turn = turns[n]
         const binding = pending ? JSON.parse(pending.text) : undefined
         const out = turn ? await turn({ binding, tool, spec }) : undefined
-        return { ok: out?.ok ?? true, text: out?.text ?? "ignore" }
+        return { ...out, ok: out?.ok ?? true, text: out?.text ?? "ignore" }
       },
       async dispose() {},
     }

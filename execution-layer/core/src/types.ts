@@ -23,7 +23,7 @@ export type RawRecord = {
   | { type: "text" }
   | { type: "file"; download_state: "NOT_DOWNLOADED" | "DOWNLOADED" | "UNAVAILABLE" }
 )
-export type RawBatch = { code: "OK"; records: RawRecord[]; missing_refs: Ref[] }
+export type RawBatch = { code: "OK"; records: RawRecord[]; missing_refs: Ref[]; context_package_refs?: string[] }
 
 // —— 证据引用 ——
 export type EvidenceRef =
@@ -42,6 +42,7 @@ export type TicketHeader = {
   created_at: string
 }
 export type Node = {
+  summary?: string
   node_id: string
   created_at: string
   kind: NodeKind
@@ -59,6 +60,7 @@ export type Candidate = {
   ticket_id: string
   title: string
   description: { text: string; visible: 1 }
+  package_refs?: Ref[]
   latest_package_ref: Ref | null
   awaiting_result_confirmation: boolean
 }

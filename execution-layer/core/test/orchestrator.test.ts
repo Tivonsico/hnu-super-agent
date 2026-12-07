@@ -49,6 +49,35 @@ test("notify 新建工单：接管、建单、启动 Worker（session 节点 + p
   assert.equal(workerDelivery.mode, "queue")
 })
 
+test("Worker 中断显示服务原因，接续后再次中断会追加新节点", async () => {
+  const pkg = "interrupt-package", ticketId = newTicketId(pkg)
+  const { o } = await setup({
+    [routerSessionId(pkg)]: [createTurn(ticketId)],
+    [workerSessionId(ticketId)]: [
+      async () => ({ ok: false, error: { code: "PI_AI_ERROR", message: "Provider finish_reason: content_filter (private detail)" } }),
+      async () => ({ ok: false, error: { status: 429, message: "private provider response" } }),
+      async () => ({ ok: false, aborted: true }),
+    ],
+  })
+  await o.notify({ id: pkg })
+  await o.waitForPackageWork()
+  const interrupted = async () => (await o.getTicket(ticketId))!.nodes.filter(node => node.kind === "interrupted")
+  const [first] = await interrupted()
+  assert.match(first.text, /内容过滤.*接续执行/)
+  assert.doesNotMatch(first.text, /private/)
+  assert.equal((await o.action({
+    operation: "recover", operation_id: "recover-first", ticket_id: ticketId, node_id: first.node_id,
+  })).code, "ACCEPTED")
+  const [, second] = await interrupted()
+  assert.notEqual(first.node_id, second.node_id)
+  assert.match(second.text, /请求受限.*接续执行/)
+  assert.doesNotMatch(second.text, /private/)
+  assert.equal((await o.action({
+    operation: "recover", operation_id: "recover-second", ticket_id: ticketId, node_id: second.node_id,
+  })).code, "ACCEPTED")
+  assert.equal((await interrupted()).length, 2)
+})
+
 test("同一宿主新建和恢复 Router、Worker 时都注入刚保存的完整记忆", async () => {
   const original = "memory-original", related = "memory-related", tid = newTicketId(original)
   const prompts: Record<string, string> = {}
@@ -108,6 +137,36 @@ test("notify 去重：同包第二次返回 REPLAYED，不再启动 Router", asy
   assert.equal(loop.deliveries.length, before)
 })
 
+test("Router 收到完整工单列表，并标出关联包对应的工单", async () => {
+  const prior = "prior-package", other = "separate-package", followup = "followup-package"
+  const priorTicket = newTicketId(prior), otherTicket = newTicketId(other)
+  const messages: MessageStore = {
+    ...store,
+    readPackage: async id => ({
+      code: "OK", records: [], missing_refs: [],
+      ...(id === followup ? { context_package_refs: [prior] } : {}),
+    }),
+  }
+  const { o, loop } = await setup({
+    [routerSessionId(prior)]: [createTurn(priorTicket)],
+    [routerSessionId(other)]: [createTurn(otherTicket)],
+    [routerSessionId(followup)]: [async ({ tool }) => {
+      await tool("readCandidateTickets", {})
+      await tool("attachToTicket", { ticket_id: priorTicket })
+    }],
+  }, messages)
+  try {
+    for (const id of [prior, other, followup]) {
+      await o.notify({ id })
+      await o.waitForPackageWork()
+    }
+    const delivery = loop.deliveries.find(item => item.sessionId === routerSessionId(followup))!
+    const binding = JSON.parse(delivery.text)
+    assert.deepEqual(new Set(binding.candidate_tickets.map(ticket => ticket.ticket_id)), new Set([priorTicket, otherTicket]))
+    assert.deepEqual(binding.related_ticket_ids, [priorTicket])
+  } finally { await o.stopPackages() }
+})
+
 test("notify 归入：Router 选择目标工单，宿主把包以 steer 交付目标 Worker", async () => {
   const pkg1 = "pkg-017", tid = newTicketId(pkg1), pkg2 = "pkg-021"
   const attachTurn: Turn = async ({ tool }) => {
@@ -130,6 +189,9 @@ test("notify 归入：Router 选择目标工单，宿主把包以 steer 交付�
   await o.waitForPackageWork()
   await o.notify({ id: pkg2 })
   await o.waitForPackageWork()
+  const routingInput = JSON.parse(loop.deliveries.find(item => item.sessionId === routerSessionId(pkg2))!.text)
+  assert.deepEqual(routingInput.related_ticket_ids, [])
+  assert.deepEqual(routingInput.candidate_tickets.map(ticket => ticket.ticket_id), [tid])
   const t = (await o.getTicket(tid))!
   const input = t.nodes.find(n => n.node_id === `${tid}/package-${pkg2}`)!
   assert.equal(input.kind, "input")
@@ -209,6 +271,41 @@ test("用户 stop：顶层记忆无法读取时仍取消 Worker 并隐藏工单"
   assert.equal(t.description.visible, 0)
   assert.equal(t.nodes.at(-1)!.kind, "stop")
   assert.ok(loop.cancelled.includes(workerSessionId(tid)))
+})
+
+test("确认立即回执，延迟笔记重启后只在到期时生成，工作习惯随新会话加载", async t => {
+  const pkg = "scheduled-note", tid = newTicketId(pkg)
+  const { o, files, loop, dot } = await setup({
+    [routerSessionId(pkg)]: [async turn => {
+      assert.match(turn.spec.resources ?? "", /实验报告先写结论/)
+      await createTurn(tid)(turn)
+    }],
+  })
+  t.after(() => o.stopConfirmedNotes())
+  await o.memory.savePolicy({ ...await o.memory.policy(), note_delay_minutes: 5, habits: "实验报告先写结论。" })
+  await o.notify({ id: pkg })
+  await o.waitForPackageWork()
+  const result = tid + "/result"
+  await files.append(tid, { node_id: result, kind: "result", text: "成果", refs: [], created_at: new Date().toISOString() })
+  const req = { operation: "confirm", operation_id: "scheduled", ticket_id: tid, node_id: result } as const
+  t.mock.method(Date, "now", () => 1000)
+  assert.equal((await o.confirm(req)).code, "OK")
+  await o.waitForConfirmedNotes()
+  assert.equal(loop.deliveries.filter(delivery => JSON.parse(delivery.text).kind === "confirm").length, 0)
+  await o.stopConfirmedNotes()
+  t.mock.restoreAll()
+  t.mock.method(Date, "now", () => 301000)
+  const nextLoop = new FakeLoop({ note: [async ({ tool }) => {
+    assert.deepEqual(await tool("publishConfirmedNote", { content: "实验报告先写结论。" }), { code: "OK" })
+  }] })
+  const reopened = new Orchestrator({ superdot: dot, files, loop: nextLoop, store: new MessageTools(store) })
+  t.after(() => reopened.stopConfirmedNotes())
+  await reopened.resumeConfirmedNotes()
+  await reopened.waitForConfirmedNotes()
+  await reopened.resumeConfirmedNotes()
+  await reopened.waitForConfirmedNotes()
+  assert.equal((await reopened.getTicket(tid))?.note_refs.length, 1)
+  assert.equal(nextLoop.deliveries.length, 1)
 })
 
 test("确认先保存成果回执，Note 未发布时重启后只补交一份", async t => {

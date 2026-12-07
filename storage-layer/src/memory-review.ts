@@ -1,3 +1,4 @@
+import { DEFAULT_MEMORY_POLICY, parseMemoryPolicy, type MemoryPolicy } from "./memory-policy.ts"
 import { randomUUID } from "node:crypto"
 import { isDeepStrictEqual } from "node:util"
 import { Conflict, ID, type Files } from "../../execution-layer/exe-part/hnu-execution/src/files.ts"
@@ -57,6 +58,15 @@ export class MemoryReviews {
     })
   }
 
+  async policy(): Promise<MemoryPolicy> {
+    return parseMemoryPolicy(await this.files.getRecord("memory-settings", "preferences")) ?? DEFAULT_MEMORY_POLICY
+  }
+
+  async savePolicy(policy: MemoryPolicy): Promise<void> {
+    await this.serialize(() => this.files.putRecord("memory-settings", "preferences", policy))
+    if (this.running) await this.check()
+  }
+
   async start(dreamer?: (id: string) => Promise<void>): Promise<void> {
     this.running = true
     this.dreamer = dreamer
@@ -81,7 +91,7 @@ export class MemoryReviews {
   private wakeAt(at: number) {
     clearTimeout(this.timer)
     if (!this.running) return
-    this.timer = setTimeout(() => { void this.check() }, Math.max(0, at - Date.parse(this.clock())))
+    this.timer = setTimeout(() => { void this.check() }, Math.min(2_147_483_647, Math.max(0, at - Date.parse(this.clock()))))
     this.timer.unref()
   }
 
@@ -312,9 +322,13 @@ export class MemoryReviews {
       }
       const notes = await this.pendingNotes(reviews)
       if (!notes.length) return { code: "OK", notification_id: null }
-      const due = Date.parse(notes[0].committed_at) + 168 * hour
-      if (notes.length < 10 && Date.parse(now) < due) {
-        this.wakeAt(due)
+      const policy = await this.policy()
+      const byTime = policy.review_strategy !== "count"
+      const due = Date.parse(notes[0].committed_at) + policy.review_days * 24 * hour
+      const enoughNotes = policy.review_strategy !== "time" && notes.length >= policy.review_count
+      if (!enoughNotes && (!byTime || Date.parse(now) < due)) {
+        if (byTime) this.wakeAt(due)
+        else clearTimeout(this.timer)
         return { code: "OK", notification_id: null }
       }
       if (await this.notices.get(id)) return { code: "CONFLICT" }

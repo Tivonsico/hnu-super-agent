@@ -501,7 +501,7 @@
     {
       "id": "WK-10",
       "family": "W4-Note 与中断接续",
-      "title": "Worker 连续中断后从原中断记录恢复",
+      "title": "Worker 连续中断后从最新中断记录恢复",
       "module": "worker",
       "focus": "fault-recovery",
       "engine": "core",
@@ -515,7 +515,7 @@
           { "id": "raw-err", "type": "text", "source": "qq", "content": "汇总本学期实验室器材盘点表。", "sent_at": "2026-11-26T16:00:00+08:00" }
         ]
       },
-      "expectedSummary": ["第一次失败记录 interrupted", "第一次恢复失败后复用同一中断记录", "再次恢复交付成果"]
+      "expectedSummary": ["第一次失败记录 interrupted", "第一次恢复失败后追加中断记录", "再次恢复交付成果"]
     },
     {
       "id": "WK-11",

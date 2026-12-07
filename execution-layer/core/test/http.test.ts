@@ -9,7 +9,7 @@ import { MemoryEntries } from "../src/memory-entries.ts"
 import type { MemoryEntry, VerifiedMemoryEdit } from "../src/memory-types.ts"
 import { Orchestrator } from "../src/orchestrator.ts"
 import { Http, route } from "../src/http.ts"
-import { newTicketId, routerSessionId, workerSessionId } from "../src/ids.ts"
+import { deliveryRequestId, newTicketId, routerSessionId, workerSessionId } from "../src/ids.ts"
 import { FakeLoop, type Turn } from "./fake-loop.ts"
 import type { MessageStore } from "../src/ports.ts"
 
@@ -19,7 +19,7 @@ const store: MessageStore = {
   download: async r => `/dl/${r}`,
 }
 let tick = 0
-const setup = async () => {
+const setup = async (otherTurns: Record<string, Turn[]> = {}) => {
   tick = 0
   const dot = await mkdtemp(join(tmpdir(), "hnu-"))
   const pkg = "pkg-017", tid = newTicketId(pkg)
@@ -27,7 +27,7 @@ const setup = async () => {
     await tool("readCandidateTickets", {})
     await tool("createTicket", { package_id: binding.package_id, ticket_id: tid, title: "标题", description: "简述。", requirement: "要求。" })
   }
-  const loop = new FakeLoop({ [routerSessionId(pkg)]: [create], [workerSessionId(tid)]: [async () => {}, async () => {}] })
+  const loop = new FakeLoop({ [routerSessionId(pkg)]: [create], [workerSessionId(tid)]: [async () => {}, async () => {}], ...otherTurns })
   const files = new Files(dot)
   const o = new Orchestrator({ superdot: dot, files, loop, store: new MessageTools(store), prompts: { router: "R", worker: "W" }, clock: () => `2026-11-17T20:30:${String(tick++).padStart(2, "0")}+08:00` })
   return { o, files, http: new Http(o), pkg, tid }
@@ -194,6 +194,28 @@ test("notify 200 OK，重投 200 REPLAYED", async () => {
   const { http, pkg } = await setup()
   assert.deepEqual(await call(http, "POST", "/router/notify", { package_ref: { id: pkg } }), { status: 200, body: { code: "OK", package_ref: { id: pkg } } })
   assert.equal((await call(http, "POST", "/router/notify", { package_ref: { id: pkg } })).body.code, "REPLAYED")
+})
+
+test("收件箱能区分已关联工单、已忽略和处理失败", async () => {
+  const { http, files, o, pkg } = await setup({
+    [routerSessionId("retrying-package")]: [async () => { throw new Error("temporary outage") }],
+  })
+  try {
+    const ignored = "ignored-package"
+    await files.putRecord("package-done", ignored, { package_id: ignored })
+    await files.putRecord("router-attempt-package", ignored, { n: 2 })
+    const request = deliveryRequestId(routerSessionId(ignored), "package", ignored)
+    await files.putRecord("router-decision", request + "-2", { ignore: true })
+    await o.notify({ id: pkg })
+    await o.waitForPackageWork()
+    await o.notify({ id: "retrying-package" })
+    await o.waitForPackageWork()
+    const reply = await call(http, "POST", "/router/package-status", { ids: [pkg, ignored, "retrying-package", "unknown"] })
+    assert.deepEqual(reply, {status: 200, body: {code: "OK", states: {
+      [pkg]: "linked", [ignored]: "ignored", "retrying-package": "failed",
+    }}})
+    assert.equal((await call(http, "POST", "/router/package-status", { ids: [""] })).status, 400)
+  } finally { await o.stopPackages() }
 })
 
 test("notify 缺字段 400", async () => {

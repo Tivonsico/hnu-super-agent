@@ -466,7 +466,9 @@ const SCENARIOS: Record<string, ScenarioFn> = {
       }, { root: env1.root, dot: env1.dot })
       await env2.o.resumePackages()
       await env2.o.waitForPackageWork()
-      t.check("重派时仍严格传标准 4 字段 RouterBinding", Boolean(recheckBinding) && Object.keys(recheckBinding!).sort().join(",") === "new_ticket_id,package_id,session_id,superdot")
+      t.check("重派携带完整的 RouterBinding 和工单候选列表", Boolean(recheckBinding) &&
+        Object.keys(recheckBinding!).sort().join(",") === "candidate_tickets,new_ticket_id,package_id,related_ticket_ids,session_id,superdot" &&
+        Array.isArray(recheckBinding!.candidate_tickets) && Array.isArray(recheckBinding!.related_ticket_ids))
       t.check("已 stop 单拒绝归入，重试后改建新单 B", rejectedHidden && Boolean(await env2.o.getTicket(tB)))
       return await snapOf(env2.o)
     } finally {
@@ -1067,8 +1069,11 @@ const SCENARIOS: Record<string, ScenarioFn> = {
       t.check("首次失败写入 interrupted 节点", Boolean(intr1))
       const rec1 = await tracedHttp(http, t, "user", "POST", "/tickets/actions", { operation: "recover", operation_id: "u-rec1", ticket_id: tid, node_id: intr1!.node_id })
       tk = (await o.getTicket(tid))!
-      t.check("recover 后二次中断幂等保持单条 interrupted", rec1.status === 202 && tk.nodes.some(n => n.kind === "recover") && tk.nodes.filter(n => n.kind === "interrupted").length === 1)
-      const rec2 = await tracedHttp(http, t, "user", "POST", "/tickets/actions", { operation: "recover", operation_id: "u-rec2", ticket_id: tid, node_id: intr1!.node_id })
+      const interruptions = tk.nodes.filter(n => n.kind === "interrupted")
+      const intr2 = interruptions.at(-1)
+      t.check("接续后再次中断会记录新节点", rec1.status === 202 && tk.nodes.some(n => n.kind === "recover") &&
+        interruptions.length === 2 && intr2?.node_id !== intr1?.node_id)
+      const rec2 = await tracedHttp(http, t, "user", "POST", "/tickets/actions", { operation: "recover", operation_id: "u-rec2", ticket_id: tid, node_id: intr2!.node_id })
       t.check("二次 recover 续跑完成并产出 result", rec2.status === 202 && (await o.getTicket(tid))!.nodes.some(n => n.kind === "result"))
       return await snapOf(o)
     } finally { await rm(root, { recursive: true, force: true }) }
@@ -2474,6 +2479,8 @@ const SCENARIOS: Record<string, ScenarioFn> = {
       ctx.provide("workspaceRegistry" as never, { create: async () => folder } as never)
       ctx.provide("sessionTitle" as never, { get: (s: any) => ({ title: s.title }), rename: (s: any, title: string) => { s.title = title } } as never)
       ctx.provide("sessionProjectionCache" as never, { cachedSnapshot: () => undefined, write: async () => {}, coldSnapshot: () => {} } as never)
+      ctx.provide("credentials" as never, { set: async () => {} } as never)
+      ctx.provide("settings" as never, { update: async () => {} } as never)
       await ctx.plugin(HnuPlugin, { superdot, store: traceStore(await buildDatasetStore(c, root), t) })
       const send = async (actor: "watchdog" | "user", method: string, url: string, body?: string, headers?: Record<string, string>) => {
         const ev = t.emit(actor, "http", `${method} ${url}`, { target: "host" })

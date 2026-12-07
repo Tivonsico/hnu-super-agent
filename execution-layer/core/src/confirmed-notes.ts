@@ -13,9 +13,10 @@ export type Confirmation = {
   operation_id: string
   result_node_id: string
   confirm_node_id: string
+  ready_at?: number
 }
 
-export type NoteSteer = Omit<Confirmation, "ticket_id"> & {
+export type NoteSteer = Omit<Confirmation, "ticket_id" | "ready_at"> & {
   note_id: string; title: string; user_words: { text: string; sent_at: string | null }[]; confirmed_result?: string
 }
 
@@ -53,10 +54,17 @@ export class ConfirmedNotes {
     this.workspace = workspace
     this.messages = messages
     this.onPublished = onPublished
-    this.queue = new DurableQueue(files, "confirmed-note", "confirmed-note-done", (id, job) => this.summarize(id, job))
+    this.queue = new DurableQueue(files, "confirmed-note", "confirmed-note-done", (id, job) => this.summarize(id, job), job => job.ready_at ?? 0)
   }
 
-  prepare = (job: Confirmation) => this.queue.prepare(noteId(job), job)
+  async prepare(job: Confirmation, delayMinutes: number): Promise<Confirmation> {
+    const id = noteId(job)
+    const saved = await this.files.getRecord<Confirmation>("confirmed-note", id)
+    if (saved) return saved
+    const scheduled = delayMinutes ? { ...job, ready_at: Date.now() + delayMinutes * 60_000 } : job
+    await this.queue.prepare(id, scheduled)
+    return scheduled
+  }
   enqueue = (job: Confirmation) => this.queue.accept(noteId(job), job)
   resume = () => this.queue.resume(async job => Boolean(await this.context(job)))
   stop = () => this.queue.stop()
@@ -142,9 +150,9 @@ export class ConfirmedNotes {
       }
       const attempt = (await this.files.getRecord<{ n: number }>("confirmed-note-attempt", id))?.n ?? 0
       await this.files.putRecord("confirmed-note-attempt", id, { n: attempt + 1 })
-      const { ticket_id, ...confirmation } = job
+      const { ticket_id, operation_id, result_node_id, confirm_node_id } = job
       await this.steer(ticket_id, {
-        ...confirmation, note_id: id, title: ticket.title,
+        operation_id, result_node_id, confirm_node_id, note_id: id, title: ticket.title,
         user_words: userWords.map(({ text, sent_at }) => ({ text, sent_at })),
         confirmed_result: nodes.find(node => node.node_id === job.result_node_id)?.text,
       }, tool, await loadRoleTemplate("note"), attempt)

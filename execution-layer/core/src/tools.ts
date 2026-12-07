@@ -1,7 +1,7 @@
 // 构造 Router / Worker 的 HNU 工具定义。原生工具由 HNU 的 DSH 预设提供，
 // 适配层只做工具名限制。此处注册的是执行层自有工具，绑定到当轮上下文。
 import { basename } from "node:path"
-import { ID } from "./files.ts"
+import { Files, ID } from "./files.ts"
 import { key } from "./ids.ts"
 import type { MessageTools } from "./message-tools.ts"
 import type { Notifications } from "./notifications.ts"
@@ -18,7 +18,7 @@ const obj = (properties: object, required: string[]) =>
 
 // 当轮上下文：Router 侧有包与 Router Session；Worker 侧有工单、工作区与下载授权核验。
 export type RouterCtx = { msg: MessageTools; tickets: Tickets; notices: Notifications; packageId: string; routerSessionId: string; newTicketId: string; searched: { value: boolean }; attach?: (ticketId: string) => Promise<RouterDecisionAck>; reviewed?: () => void; ignore?: () => Promise<RouterDecisionAck> }
-type RouterDecisionAck = { code: "OK" | "REPLAYED" | "CONFLICT" | "STORE_UNAVAILABLE" }
+type RouterDecisionAck = { code: "OK" | "REPLAYED" | "CONFLICT" | "STORE_UNAVAILABLE" | "INVALID_INPUT"; detail?: string }
 export type WorkerCtx = {
   msg: MessageTools; tickets: Tickets; notices: Notifications
   ticketId: string; workspace: string; superdot: string; noteId: string; sessionId: string
@@ -29,7 +29,7 @@ export type WorkerCtx = {
 
 const readPackage = (ctx: { msg: MessageTools }): Tool => ({
   name: "readPackage",
-  description: "按包 ID 读取原文和附件。package_role 区分触发消息、后续消息和历史上下文。",
+  description: "按包 ID 读取原文和附件。package_role 区分触发消息、后续消息和历史上下文。context_package_refs 是可回读、可对照候选工单的关联包号。",
   parameters: obj({ package_id: str }, ["package_id"]),
   execute: a => ctx.msg.readPackage(a as { package_id: string }),
 })
@@ -82,9 +82,9 @@ export function routerTools(ctx: RouterCtx): Tool[] {
     readPackage(ctx), readRawInBatch(ctx),
     {
       name: "readCandidateTickets",
-      description: "列出全部可见工单的标题与简述，供判断新建或归入。",
+      description: "列出全部可见工单的标题、简述和已关联包号。遇到追问时用包号和原文识别原工单。",
       parameters: obj({}, []),
-      execute: async () => { ctx.searched.value = true; return ctx.tickets.candidates() },
+      execute: async () => { ctx.searched.value = true; return ctx.tickets.candidates(true) },
     },
     {
       name: "createTicket",
@@ -93,11 +93,11 @@ export function routerTools(ctx: RouterCtx): Tool[] {
         package_id: { ...str, const: ctx.packageId }, ticket_id: { ...id, const: ctx.newTicketId },
         title: { ...str, description: "读者能从标题辨认这件事。" },
         description: { ...str, description: "用户要得到什么，便于对照其他工单。" },
-        requirement: { ...str, description: "来自原消息的任务和约束，留给 Worker 执行。" },
+        requirement: { ...str, maxLength: 60, description: "用60字以内概括交付目标和关键约束。完整要求由原包保留。" },
       },
         ["package_id", "ticket_id", "title", "description", "requirement"]),
       execute: a => {
-        const args = a as never
+        const args = a as Parameters<typeof checkCreate>[0]
         const bad = checkCreate(args, { packageId: ctx.packageId, ticketId: ctx.newTicketId, searched: ctx.searched.value })
         if (!bad) return ctx.tickets.create(args, ctx.routerSessionId)
         const detail = !ctx.searched.value ? "先调用 readCandidateTickets，再用本轮绑定新建工单。"
@@ -163,7 +163,7 @@ function workerNode(kind: string, text: string, references: string) {
   return obj({
     kind: { const: kind },
     node_id: { type: "string", pattern: "^[A-Za-z0-9][A-Za-z0-9_-]*/[A-Za-z0-9][A-Za-z0-9_-]*$" },
-    text: { ...str, description: text },
+    text: { ...str, ...(kind === "result" ? {} : {maxLength: 60}), description: text },
     refs: {
       type: "array", description: references,
       items: { anyOf: [
@@ -226,7 +226,7 @@ export function workerTools(ctx: WorkerCtx): Tool[] {
         node_id: { ...str, description: "本工单尚未使用的节点 ID。" },
         value: { type: "number", description: "用户只问一个数值时，填写已核实的数值。宿主直接交付数值，无需正文或回执。" },
         content: { ...str, description: "写可直接使用的成品正文、实质结论或随文件交付的说明。代写按原读者的用法交完整稿件。查询给出结果及采用它所需的范围。附文件时写真实文件名和文件提供的内容。任务复述和完成声明留在正文之外。" },
-        receipt: { ...str, description: "能帮助委托人定位是哪份成果、看到本版关键变化或采用成果时填写。先点出成果或文件名称再写变化，避免复述任务或成稿。可以直接给答案时省略。" },
+        receipt: { ...str, maxLength: 60, description: "能帮助委托人定位是哪份成果、看到本版关键变化或采用成果时填写。先点出成果或文件名称再写变化，避免复述任务或成稿。可以直接给答案时省略。" },
         artifacts: { type: "array", items: str, description: "本次交付且已写在工作区 artifacts/ 的文件名。文字已在 content 交付时无需另存。新版文件使用新名字。" },
       }, ["node_id"]),
       execute: async a => {
@@ -236,26 +236,33 @@ export function workerTools(ctx: WorkerCtx): Tool[] {
         const numeric = typeof value === "number" && Number.isFinite(value)
         const text = numeric ? String(value) : content
         if (typeof text !== "string" || !text.trim()) return { code: "INVALID_INPUT", detail: "提供数值 value 或成品正文 content。" }
+        if (!numeric && [...text].length > 60 && (typeof receipt !== "string" || !receipt.trim()))
+          return { code: "INVALID_INPUT", detail: "请用 receipt 自行概括60字以内的节点摘要，content 保留完整成果。" }
+        if (receipt && (typeof receipt !== "string" || [...receipt].length > 60))
+          return { code: "INVALID_INPUT", detail: "receipt 请概括到60字以内。" }
         if (!Array.isArray(artifacts) || artifacts.some(name => !name || typeof name !== "string" || basename(name) !== name || name === "." || name === ".."))
           return { code: "INVALID_INPUT" }
         const saved = await appendWorkerNode({ ticket_id: ctx.ticketId, node: {
-          node_id, kind: "result", text, refs: artifacts.map(name => ({ kind: "artifact", id: ctx.ticketId + "/" + name })),
+          node_id, kind: "result", text, ...(receipt?.trim() && !numeric ? { summary: receipt.trim() } : {}), refs: artifacts.map(name => ({ kind: "artifact", id: ctx.ticketId + "/" + name })),
         } }, ctx, true)
         if (saved.code !== "OK" && saved.code !== "REPLAYED") return saved
         delivered.add(node_id)
-        if (numeric) return { ...saved, node_id, delivery: text }
+        const storage = new Files(ctx.superdot)
+        const published = artifacts.length ? { files: artifacts.map(name => ({ path: storage.artifactPath(ctx.ticketId + "/" + name) })) } : {}
+        const result = { ...saved, node_id, ...published }
+        if (numeric) return { ...result, delivery: text }
 
         const ticket = await ctx.tickets.ticket(ctx.ticketId)
         const node = ticket?.nodes.find(item => item.node_id === node_id)
         const location = artifacts.length ? artifacts.join("、") : ticket?.title
         const summary = receipt?.trim()
         const delivery = summary && summary !== text.trim() ? summary : `在工单中查看《${location}》。`
-        if (!node) return { ...saved, node_id, delivery }
+        if (!node) return { ...result, delivery, content: text }
         const notification_id = "review-" + key(ctx.ticketId, node_id)
         const notice = await ctx.notices.record({ notification_id, code: "RESULT_READY", origin: "worker",
           content: delivery, occurred_at: node.created_at, ticket_id: ctx.ticketId, session_id: ctx.sessionId, node_id })
         const previous = notice.code === "CONFLICT" ? await ctx.notices.get(notification_id) : undefined
-        return { ...saved, node_id, delivery: previous?.content ?? delivery }
+        return { ...result, delivery: previous?.content ?? delivery, content: text }
       },
     },
     {

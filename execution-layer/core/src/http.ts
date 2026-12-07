@@ -1,3 +1,4 @@
+import { parseMemoryPolicy } from "../../../storage-layer/src/memory-policy.ts"
 // 对外 HTTP 接口。与框架无关：返回 {status, body}，由适配层挂到 DSH webServer。
 import { ID } from "./files.ts"
 import type { MemoryEntryRef } from "./memory-types.ts"
@@ -16,6 +17,14 @@ export class Http {
   async notify(body: NotifyRequest): Promise<Reply> {
     const r = await this.o.notify(body?.package_ref)
     return isErr(r) ? err(r) : { status: 200, body: r }
+  }
+
+  async packageStatus(body: unknown): Promise<Reply> {
+    const ids = (body as { ids?: unknown } | null)?.ids
+    if (!Array.isArray(ids) || ids.length > 100 ||
+        !ids.every(id => typeof id === "string" && id.trim() && id.length <= 256))
+      return err({ code: "INVALID_INPUT" })
+    return { status: 200, body: { code: "OK", states: await this.o.packageStatus(ids) } }
   }
 
   // POST /api/tickets/actions —— SteerRequest 或 ConfirmRequest 共用入口
@@ -58,6 +67,15 @@ export class Http {
     if (typeof expected_markdown !== "string" || typeof markdown !== "string") return err({ code: "INVALID_INPUT" })
     const result = await this.o.saveUserMemory(expected_markdown, markdown)
     return isErr(result) ? err(result) : { status: 200, body: result }
+  }
+
+  async memorySettings(body?: unknown): Promise<Reply> {
+    if (body !== undefined) {
+      const policy = parseMemoryPolicy(body)
+      if (!policy) return err({ code: "INVALID_INPUT" })
+      await this.o.memory.savePolicy(policy)
+    }
+    return { status: 200, body: { code: "OK", policy: await this.o.memory.policy() } }
   }
 
   // GET /api/memory/entries
@@ -133,11 +151,16 @@ const err = (r: { code: string }): Reply => ({ status: errStatus[r.code] ?? 500,
 export function route(http: Http, method: string, segments: string[], query: Record<string, string>, body: () => unknown): Promise<Reply> | undefined {
   const at = (i: number): string => segments[i] ?? ""
   if (method === "POST" && segments.length === 2 && at(0) === "router" && at(1) === "notify") return http.notify(body() as NotifyRequest)
+  if (method === "POST" && segments.length === 2 && at(0) === "router" && at(1) === "package-status") return http.packageStatus(body())
   if (method === "POST" && segments.length === 2 && at(0) === "tickets" && at(1) === "actions") return http.actions(body() as SteerRequest)
   if (method === "GET" && segments.length === 1 && at(0) === "tickets") return http.tickets()
   if (method === "GET" && segments.length === 2 && at(0) === "tickets") return http.ticket(at(1))
   if (method === "GET" && segments.length === 1 && at(0) === "memory") return http.memory()
   if (method === "POST" && segments.length === 1 && at(0) === "memory") return http.saveMemory(body())
+  if (segments.length === 2 && at(0) === "memory" && at(1) === "settings") {
+    if (method === "GET") return http.memorySettings()
+    if (method === "POST") return http.memorySettings(body() ?? null)
+  }
   if (method === "GET" && segments.length === 2 && at(0) === "memory" && at(1) === "entries") return http.memoryEntries()
   if (method === "GET" && (segments.length === 2 || segments.length === 3) && at(0) === "memory" && at(1) === "abilities") return http.abilities(segments[2])
   if (method === "POST" && segments.length === 5 && at(0) === "memory" && at(1) === "abilities" && at(3) === "entries")

@@ -47,7 +47,9 @@ test("新 Worker 能从另一工单的正式 Note 回查用户原话", async t =
     }],
   })
   const host = new Orchestrator({ superdot: dot, files, clock, loop, store: new MessageTools({
-    readPackage: async () => ({ code: "REF_NOT_FOUND" }),
+    readPackage: async id => id === package_id
+      ? { code: "OK", records: [], missing_refs: [] }
+      : { code: "REF_NOT_FOUND" },
     readRawInBatch: async ids => ({ code: "OK", records: ids.includes(record.ref.id) ? [record] : [], missing_refs: [] }),
     download: async () => ({ code: "REF_NOT_FOUND" }),
   }) })

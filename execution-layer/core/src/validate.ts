@@ -40,7 +40,7 @@ export function isNote(value: unknown): value is Note {
     && note.evidence_refs.every(ref => evidenceRef(ref) !== undefined)
 }
 
-export type NodeCheck = { node: { node_id: string; kind: AppendTicketNoteArgs["node"]["kind"]; text: string; refs: EvidenceRef[] } } | WriteErr
+export type NodeCheck = { node: { summary?: string; node_id: string; kind: AppendTicketNoteArgs["node"]["kind"]; text: string; refs: EvidenceRef[] } } | WriteErr
 
 // 节点形状：id 以本单号开头，kind 在 Worker 可写的五种里，text 非空，refs 逐项合规。
 export function nodeShape(ticketId: string, n: unknown): NodeCheck {
@@ -57,7 +57,7 @@ export function nodeShape(ticketId: string, n: unknown): NodeCheck {
     if (!ref) return { code: "INVALID_INPUT" }
     refs.push(ref)
   }
-  return { node: { node_id: node.node_id, kind: node.kind as AppendTicketNoteArgs["node"]["kind"], text: node.text, refs } }
+  return { node: { node_id: node.node_id, kind: node.kind as AppendTicketNoteArgs["node"]["kind"], text: node.text, ...(typeof node.summary === "string" ? { summary: node.summary } : {}), refs } }
 }
 
 // 节点约束：input 要引用包或操作，unblocked 要引用节点，note 要引用 Note。

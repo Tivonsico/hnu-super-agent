@@ -11,8 +11,11 @@ export class DurableQueue<T extends object> {
   private scheduled = new Set<string>()
   private retries = new Map<string, ReturnType<typeof setTimeout>>()
   private stopped = false
+  private readonly notBefore?: (job: T) => number
 
-  constructor(files: Files, pending: string, done: string, dispatch: (id: string, job: T) => Promise<void>) {
+  constructor(files: Files, pending: string, done: string, dispatch: (id: string, job: T) => Promise<void>,
+    notBefore?: (job: T) => number) {
+    this.notBefore = notBefore
     this.files = files
     this.dispatch = dispatch
     this.pending = pending
@@ -45,6 +48,16 @@ export class DurableQueue<T extends object> {
 
   private schedule(id: string, job: T): void {
     if (this.stopped || this.scheduled.has(id) || this.retries.has(id)) return
+    const delay = this.notBefore ? this.notBefore(job) - Date.now() : 0
+    if (delay > 0) {
+      const timer = setTimeout(() => {
+        this.retries.delete(id)
+        this.schedule(id, job)
+      }, delay)
+      timer.unref()
+      this.retries.set(id, timer)
+      return
+    }
     this.scheduled.add(id)
     const task = (async () => {
       try {
@@ -68,6 +81,8 @@ export class DurableQueue<T extends object> {
     this.work.add(task)
     void task.then(() => this.work.delete(task))
   }
+
+  isWaitingToRetry(id: string): boolean { return this.retries.has(id) }
 
   async idle(): Promise<void> {
     await this.accepting

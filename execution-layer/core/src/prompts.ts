@@ -24,15 +24,16 @@ const read = async (path: string): Promise<string> => {
 
 export async function loadRolePrompt(files: Files, role: keyof Prompts, template?: string): Promise<Pick<AgentSpec, "prompt" | "resources">> {
   const resources = join(files.superdot, "resources")
-  const [shared, base, ticket, skills, memory] = await Promise.all([
+  const [shared, base, ticket, skills, memory, policy] = await Promise.all([
     template === undefined ? read(join(promptsDir, "shared.md")) : "",
     template ?? read(join(resources, "templates", role + ".md")).then(text => text || loadRoleTemplate(role)),
     role === "worker" ? read(join(resources, "templates", "ticket.md")) : "",
     loadSkillIndex(files.superdot),
     files.readUserMemory(),
+    files.getRecord<{ habits: string }>("memory-settings", "preferences"),
   ])
   return { prompt: [shared, base].filter(Boolean).join("\n\n---\n\n"),
-    resources: [ticket, skills, memoryContext(memory)].filter(Boolean).join("\n\n---\n\n") }
+    resources: [ticket, skills, policy?.habits ? "## 用户自订习惯\n" + policy.habits : "", memoryContext(memory)].filter(Boolean).join("\n\n---\n\n") }
 }
 
 type TurnKind = "route" | "route-review" | "package" | "attach" | "supplement" | "feedback"
