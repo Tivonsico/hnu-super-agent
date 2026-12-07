@@ -1,6 +1,6 @@
 # HNU Super Agent 执行层
 
-看门狗提交消息包编号。Router 判断是否开单或归入已有工单。每张工单由固定 Worker 会话处理。用户确认成果后，原 Worker 可以留下 Note，存储层负责后续整理。
+看门狗提交消息包编号。Router 判断是否开单或归入已有工单。每张工单由固定 Worker 会话处理。成果首次已读（含直接确认）后，宿主记录待筛选的成果。达到工作台设置的条数或天数时，原 Worker 自动筛选 Note。存储层按同一策略统计新发布的 Note 并整理长期记忆。
 
 | 位置 | 内容 |
 | --- | --- |
@@ -31,7 +31,7 @@ npm run bench:ui -- --open
 ## 宿主约定
 
 - HNU 的 `/api/tickets`、`/api/notifications`、`/api/router` 和 `/api/memory` 使用消息层下发的执行令牌。普通 POST 请求体上限为 2 MiB，记忆编辑沿用消息层的 16 MiB 请求上限。
-- Worker 的原生文件读写受工单路径约束。Bash 依赖 DSH 的 `workspace-write` 执行器。确认后筛选 Note 的回合只开放 `publishConfirmedNote`。
+- Worker 的原生文件读写受工单路径约束。Bash 依赖 DSH 的 `workspace-write` 执行器。筛选 Note 的回合只开放 `publishConfirmedNote`。
 - 已关闭且没有待筛选 Note 的工作区满 30 天后移入 `work-archive/`。用户恢复主动终止的工单时取回对应草稿。
 - 角色预设由 DSH 解析插件。独立测试安装并挂载 Bash、后台作业和压缩模块，桌面部署的依赖由消息层与 DSH 配套管理。
 

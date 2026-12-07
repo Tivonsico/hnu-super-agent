@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Files } from "../src/files.ts"
-import { Http } from "../src/http.ts"
+import { Http, route } from "../src/http.ts"
 import { MessageTools } from "../src/message-tools.ts"
 import { Orchestrator } from "../src/orchestrator.ts"
 import { key, newTicketId, routerSessionId, workerSessionId } from "../src/ids.ts"
@@ -263,6 +263,7 @@ test("确认先保存成果回执，Note 未发布时重启后只补交一份", 
   await o.notify({ id: pkg })
   await o.waitForPackageWork()
   await files.append(tid, { node_id: result, kind: "result", text: "成果", refs: [], created_at: at })
+  await files.putRecord("memory-settings", "preferences", { review_strategy: "count", review_count: 1, review_days: 7, habits: "" })
   const request = { operation: "confirm", operation_id: "u-026", ticket_id: tid, node_id: result } as const
   const nodeId = `${tid}/operation-${request.operation_id}`
   assert.deepEqual(await o.confirm(request), { code: "OK", operation_id: request.operation_id, ticket_id: tid, node_id: nodeId })
@@ -299,7 +300,7 @@ test("确认先保存成果回执，Note 未发布时重启后只补交一份", 
   assert.deepEqual(evidence.records.map(record => [record.ref.id, record.sender_is_confirmed_user]), [["original", true]])
 })
 
-test("Note 鉴权失败时保留待办，重启后处理通知可重新筛选", async t => {
+test("Note 鉴权失败时保留待办，重启后已读不筛选，显式重试只筛选一次", async t => {
   const packageId = "pkg-note-auth"
   const ticketId = newTicketId(packageId)
   const nodeId = ticketId + "/result"
@@ -311,6 +312,7 @@ test("Note 鉴权失败时保留待办，重启后处理通知可重新筛选", 
   await o.notify({ id: packageId })
   await o.waitForPackageWork()
   await files.append(ticketId, { node_id: nodeId, kind: "result", text: "成果", refs: [], created_at: "2026-11-17T20:30:00+08:00" })
+  await files.putRecord("memory-settings", "preferences", { review_strategy: "count", review_count: 1, review_days: 7, habits: "" })
   assert.equal((await o.confirm({ operation: "confirm", operation_id: "note-auth", ticket_id: ticketId, node_id: nodeId })).code, "OK")
   await o.waitForConfirmedNotes()
   assert.equal(loop.deliveries.filter(delivery => JSON.parse(delivery.text).kind === "confirm").length, 1)
@@ -330,6 +332,30 @@ test("Note 鉴权失败时保留待办，重启后处理通知可重新筛选", 
   assert.equal((await recovered.handleNotification(notice!.id)).code, "OK")
   await recovered.waitForConfirmedNotes()
   assert.equal((await recovered.handleNotification(notice!.id)).code, "REPLAYED")
+  assert.deepEqual((await recovered.getTicket(ticketId))?.note_refs, [])
+  assert.equal((await recovered.listNotifications("handled")).find(item => item.id === notice!.id)?.retryable, true)
+  const http = new Http(recovered)
+  const retry = (id: string, body = {}) => route(http, "POST", ["notifications", id, "retry"], {}, () => body)!
+  assert.equal((await retry(notice!.id, { answer: "retry" })).status, 400)
+  assert.equal((await retry("unknown-error")).status, 404)
+  const originalRead = files.getRecord.bind(files)
+  const readFailure = t.mock.method(files, "getRecord", async (kind: string, id: string) => {
+    if (kind === "confirmed-note-done") throw new Error("temporary disk read failure")
+    return originalRead(kind, id)
+  })
+  try {
+    await assert.rejects(retry(notice!.id), /temporary disk read failure/)
+  } finally {
+    readFailure.mock.restore()
+  }
+  assert.equal((await recovered.listNotifications("handled")).find(item => item.id === notice!.id)?.retryable, true)
+  const retried = await Promise.all([retry(notice!.id), retry(notice!.id)])
+  assert.deepEqual(retried.map(item => item.status), [200, 200])
+  assert.deepEqual(new Set(retried.map(item => item.body)), new Set([
+    { code: "OK", id: notice!.id }, { code: "REPLAYED", id: notice!.id },
+  ]))
+  await recovered.waitForConfirmedNotes()
+  assert.equal((await recovered.listNotifications("handled")).find(item => item.id === notice!.id)?.retryable, false)
   assert.equal((await recovered.getTicket(ticketId))?.note_refs.length, 1)
 })
 
@@ -354,6 +380,7 @@ test("Note 按时序读取跨渠道原话，无可复用内容时不发布或重
   await o.waitForPackageWork()
   assert.equal((await o.action({ operation: "supplement", operation_id: "u-before-message", ticket_id: tid, text: old })).code, "ACCEPTED")
   await files.append(tid, { node_id: result, kind: "result", text: "课程材料", refs: [], created_at: "2026-11-17T20:32:00+08:00" })
+  await files.putRecord("memory-settings", "preferences", { review_strategy: "count", review_count: 1, review_days: 7, habits: "" })
   const request = { operation: "confirm", operation_id: "u-empty-note", ticket_id: tid, node_id: result } as const
   assert.equal((await o.confirm(request)).code, "OK")
   await o.waitForConfirmedNotes()
@@ -562,4 +589,108 @@ test("同一工单的归入包依次执行，其他工单可以同时交付", { 
   }
   await o.waitForPackageWork()
   assert.equal(loop.deliveries.filter(d => d.sessionId === workerSessionId(tid)).length, 5)
+})
+
+test("不同已读成果累计达标后筛选，重启和重复已读都不会重复计数", async t => {
+  const pkgs = ["read-first", "read-second"]
+  const ids = pkgs.map(newTicketId)
+  const { files, dot, o, loop } = await setup(Object.fromEntries(pkgs.map((pkg, i) => [routerSessionId(pkg), [createTurn(ids[i])]])))
+  t.after(() => rm(dot, { recursive: true, force: true }))
+  await files.putRecord("memory-settings", "preferences", { note_delay_minutes: 0, review_strategy: "count", review_days: 7, review_count: 2, habits: "" })
+  for (const [i, id] of ids.entries()) {
+    await o.notify({ id: pkgs[i] })
+    await o.waitForPackageWork()
+    await files.append(id, { node_id: id + "/result", kind: "result", text: "成果", refs: [], created_at: "2026-11-17T20:30:00Z" })
+  }
+  const notices = (await o.listNotifications()).filter(n => n.code === "RESULT_READY")
+  assert.equal(notices.length, 2)
+  assert.equal((await o.handleNotification(notices[0].id)).code, "OK")
+  assert.equal((await o.handleNotification(notices[0].id)).code, "REPLAYED")
+  assert.equal((await o.confirm({ operation: "confirm", operation_id: "confirm-first", ticket_id: notices[0].ticket_id, node_id: notices[0].node_id })).code, "OK")
+  await o.stopConfirmedNotes()
+  assert.equal(loop.deliveries.filter(item => JSON.parse(item.text).kind === "confirm").length, 0)
+  const note: Turn = async ({ tool }) => { await tool("publishConfirmedNote", { content: "" }) }
+  const afterRestart = new FakeLoop({ note: [note, note] })
+  const recovered = new Orchestrator({ superdot: dot, files, loop: afterRestart, store: new MessageTools(store) })
+  t.after(() => recovered.stopConfirmedNotes())
+  await recovered.resumeConfirmedNotes()
+  await recovered.waitForConfirmedNotes()
+  assert.equal(afterRestart.deliveries.length, 0)
+  assert.equal((await recovered.handleNotification(notices[1].id)).code, "OK")
+  await recovered.waitForConfirmedNotes()
+  assert.equal(afterRestart.deliveries.filter(item => JSON.parse(item.text).kind === "read-note").length, 2)
+  assert.ok(!(await recovered.getTicket(notices[1].ticket_id!))!.nodes.some(node => node.kind === "confirm"))
+})
+
+test("已读筛选按首次阅读满天到期，重启自动唤醒，正式笔记从实际发布日起算", async t => {
+  const pkg = "read-window", tid = newTicketId(pkg), resultId = tid + "/result"
+  const at = Date.parse("2026-11-17T12:30:00Z")
+  const { dot, files, o } = await setup({ router: [createTurn(tid)] })
+  t.after(() => rm(dot, { recursive: true, force: true }))
+  await o.notify({ id: pkg })
+  await o.waitForPackageWork()
+  await files.append(tid, { node_id: resultId, kind: "result", text: "交付物", refs: [], created_at: new Date(at - 86_400_000).toISOString() })
+  await files.putRecord("memory-settings", "preferences", { review_strategy: "time", review_count: 1, review_days: 1, habits: "" })
+  const first = new Orchestrator({ files, superdot: dot, loop: new FakeLoop({}), store: new MessageTools(store), clock: () => new Date(at).toISOString() })
+  const [notice] = (await first.listNotifications()).filter(n => n.code === "RESULT_READY")
+  assert.equal((await first.handleNotification(notice.id)).code, "OK")
+  await first.stopConfirmedNotes()
+  let now = at + 86_400_000 - 60
+  let wake!: () => void
+  const called = new Promise<void>(resolve => { wake = resolve })
+  const loop = new FakeLoop({ note: [async ({ tool }) => {
+    assert.equal((await tool("publishConfirmedNote", { content: "以后用学校模板。" }) as { code: string }).code, "OK")
+    wake()
+  }] })
+  const recovered = new Orchestrator({ files, superdot: dot, loop, store: new MessageTools(store), clock: () => new Date(now).toISOString() })
+  t.after(() => recovered.stopConfirmedNotes())
+  await recovered.resumeConfirmedNotes()
+  assert.equal(loop.deliveries.length, 0)
+  now += 60
+  let timeout: ReturnType<typeof setTimeout> | undefined
+  try {
+    await Promise.race([called, new Promise<never>((_, reject) => { timeout = setTimeout(() => reject(new Error("已读计时未唤醒")), 3000) })])
+  } finally { clearTimeout(timeout) }
+  await recovered.waitForConfirmedNotes()
+  const committed = await files.listCommittedNotes()
+  assert.equal(committed.code, "OK")
+  assert.equal(committed.items[0].committed_at, new Date(now).toISOString())
+})
+
+test("调低条数后派发半批遇到写入错误，恢复后自动补齐固定批次", async t => {
+  const tickets = ["partial-a", "partial-b"]
+  let completed = 0
+  let finish!: () => void
+  const allNotes = new Promise<void>(resolve => { finish = resolve })
+  const note: Turn = async ({ tool }) => {
+    await tool("publishConfirmedNote", { content: "" })
+    if (++completed === 2) finish()
+  }
+  const { files, o, dot } = await setup({ note: [note, note] })
+  t.after(async () => { await o.stopConfirmedNotes(); await rm(dot, { recursive: true, force: true }) })
+  const at = "2026-11-17T12:30:00Z"
+  const http = new Http(o)
+  const policy = { review_strategy: "count", review_days: 1, review_count: 3, habits: "" }
+  await http.saveMemorySettings(policy)
+  for (const id of tickets) {
+    await files.create({ ticket_id: id, title: id, description: { text: "已读" }, created_at: at },
+      { node_id: id + "/1", kind: "requirement", text: "材料", refs: [], created_at: at })
+    await files.append(id, { node_id: id + "/2", kind: "result", text: "成果", refs: [], created_at: at })
+  }
+  const notices = (await o.listNotifications()).filter(n => n.code === "RESULT_READY")
+  await Promise.all(notices.map(n => o.handleNotification(n.id)))
+  assert.equal(completed, 0)
+  const save = files.saveRecord.bind(files)
+  let dispatched = 0
+  files.saveRecord = (...args) => {
+    if (args[0] === "confirmed-note" && ++dispatched === 2) throw new Error("临时写入失败")
+    return save(...args)
+  }
+  await assert.rejects(http.saveMemorySettings({ ...policy, review_count: 2 }), /临时写入失败/)
+  let timeout: ReturnType<typeof setTimeout> | undefined
+  try {
+    await Promise.race([allNotes, new Promise<never>((_, reject) => { timeout = setTimeout(() => reject(new Error("剩余笔记未接续")), 8000) })])
+  } finally { clearTimeout(timeout) }
+  await o.waitForConfirmedNotes()
+  assert.equal(completed, 2)
 })

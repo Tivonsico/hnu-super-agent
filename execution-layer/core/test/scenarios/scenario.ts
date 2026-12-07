@@ -33,6 +33,7 @@ export async function makeCoreEnv(
   await mkdir(dot, { recursive: true })
   if (!opts.dot) await seedSuperdot(c, dot)
   const files = new Files(dot)
+  await files.putRecord("memory-settings", "preferences", { review_strategy: "count", review_count: 1, review_days: 7, habits: "" })
   const rawLoop = new FakeLoop(script)
   const loop = traceLoop(rawLoop, tracer)
   const store = traceStore(opts.store ?? await buildDatasetStore(c, root), tracer)

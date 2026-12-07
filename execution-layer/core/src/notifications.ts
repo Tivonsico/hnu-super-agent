@@ -61,6 +61,7 @@ export class Notifications {
     this.receivers = new Map(Object.entries(receivers))
     this.clock = clock
   }
+  onResultRead?: (ticketId: string, resultId: string, at: string) => Promise<void>
   register(origin: string, receiver: Receiver): void { this.receivers.set(origin, receiver) }
 
   // host-tool：来源用自分配的 notification_id 发布。首次 pending，同内容重放 REPLAYED，异内容 CONFLICT。
@@ -151,7 +152,8 @@ export class Notifications {
     }
     if (item.code === "RESULT_READY" && item.ticket_id && item.node_id && item.read !== undefined) {
       if (answer !== undefined) return { code: "INVALID_INPUT" }
-      await this.files.putRecord("result-read", key(item.ticket_id, item.node_id), { read: true })
+      if (this.onResultRead) await this.onResultRead(item.ticket_id, item.node_id, receivedAt)
+      else await this.files.putRecord("result-read", key(item.ticket_id, item.node_id), { read: true })
       return { code: item.read ? "REPLAYED" : "OK", id, state: "pending", read: true }
     }
     if (item.options?.length ? !item.options.some(o => o.value === answer) : answerRequired(item) ? typeof answer !== "string" || !answer.trim() : answer !== undefined)
@@ -159,6 +161,10 @@ export class Notifications {
     if (item.state === "handled") {
       if (item.answer === answer) return { code: "REPLAYED", id, state: "handled" }
       return { code: "CONFLICT" }
+    }
+    if (item.code === "ERROR" && answer === undefined && (item.origin === "worker" || item.origin === "router")) {
+      await this.files.putRecord("notice", id, { ...item, state: "handled", read: true })
+      return { code: "OK", id, state: "handled", read: true }
     }
     // 记住所选答复；来源没收妥时，通知仍可用相同答复重试。
     const outcome: NotificationOutcome = { notification_id: id, state: "handled", ...(answer !== undefined ? { answer } : {}) }

@@ -217,3 +217,12 @@ test("直连执行接口验证令牌、来源、解码及流式请求上限", as
   assert.deepEqual(await request(notify, { method: "POST", headers: auth, body: chunks, duplex: "half" } as RequestInit),
     [413, "INVALID_INPUT"])
 })
+
+test("工作台保存自动整理条件，错误阈值不会覆盖已保存的设置", async t => {
+  const { http } = await setup(t)
+  const policy = { review_strategy: "either", review_count: 3, review_days: 2, habits: "先列结论" }
+  const ok = { status: 200, body: { code: "OK", policy } }
+  assert.deepEqual(await call(http, "POST", "/memory/settings", policy), ok)
+  assert.equal((await call(http, "POST", "/memory/settings", { ...policy, review_count: 0 })).status, 400)
+  assert.deepEqual(await call(http, "GET", "/memory/settings"), ok)
+})

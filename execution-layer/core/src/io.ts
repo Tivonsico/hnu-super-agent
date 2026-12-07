@@ -103,6 +103,7 @@ export type NoticeItem = {
   node_id?: string
   answer?: string
   read?: boolean
+  retryable?: boolean
   resolution?: string
 }
 export type NotificationReceipt = { code: "OK" | "REPLAYED" }

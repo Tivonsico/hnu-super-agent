@@ -1,4 +1,5 @@
 // 对外 HTTP 接口。与框架无关：返回 {status, body}，由适配层挂到 DSH webServer。
+import { parseMemoryPolicy } from "../../../storage-layer/src/memory-policy.ts"
 import { ID } from "./ids.ts"
 import type { MemoryEntryRef } from "../../../storage-layer/src/memory-types.ts"
 import { inputObject, isRef, nonBlank } from "./operation-input.ts"
@@ -45,6 +46,18 @@ export class Http {
   // GET /api/tickets
   async tickets(): Promise<Reply> {
     return { status: 200, body: { code: "OK", items: (await this.orchestrator.listTickets()).map(ticket => ({ ticket })) } }
+  }
+
+  async memorySettings(): Promise<Reply> {
+    return { status: 200, body: { code: "OK", policy: await this.orchestrator.memory.policy() } }
+  }
+
+  async saveMemorySettings(body: unknown): Promise<Reply> {
+    const policy = parseMemoryPolicy(body)
+    if (!policy) return invalid()
+    await this.orchestrator.memory.savePolicy(policy)
+    await this.orchestrator.refreshReadNotes()
+    return { status: 200, body: { code: "OK", policy } }
   }
 
   // GET /api/memory
@@ -130,6 +143,12 @@ export class Http {
     return { status: 200, body: { code: "OK", items } }
   }
 
+  async retry(id: string, body: unknown): Promise<Reply> {
+    if (!nonBlank(id) || id === "." || id === ".." || /[/\\]/.test(id) || !inputObject(body, [])) return invalid()
+    const r = await this.orchestrator.retryNotification(id)
+    return isErr(r) ? err(r) : { status: 200, body: r }
+  }
+
   // POST /api/notifications/{id}/handle
   async handle(id: string, body: unknown): Promise<Reply> {
     if (!nonBlank(id) || id === "." || id === ".." || /[/\\]/.test(id) || !inputObject(body, ["answer"])) return invalid()
@@ -149,6 +168,10 @@ export function route(http: Http, method: string, segments: string[], query: Rec
   if (method === "POST" && segments.length === 2 && at(0) === "tickets" && at(1) === "actions") return http.actions(body())
   if (method === "GET" && segments.length === 1 && at(0) === "tickets") return http.tickets()
   if (method === "GET" && segments.length === 2 && at(0) === "tickets") return http.ticket(at(1))
+  if (segments.length === 2 && at(0) === "memory" && at(1) === "settings") {
+    if (method === "GET") return http.memorySettings()
+    if (method === "POST") return http.saveMemorySettings(body())
+  }
   if (method === "GET" && segments.length === 1 && at(0) === "memory") return http.memory()
   if (method === "POST" && segments.length === 1 && at(0) === "memory") return http.saveMemory(body())
   if (method === "GET" && segments.length === 2 && at(0) === "memory" && at(1) === "entries") return http.memoryEntries()
@@ -157,6 +180,7 @@ export function route(http: Http, method: string, segments: string[], query: Rec
     return http.correctAbilityEntry(at(2), at(4), body())
   if (method === "GET" && segments.length === 3 && at(0) === "memory" && at(1) === "notes") return http.note(at(2))
   if (method === "GET" && segments.length === 1 && at(0) === "notifications") return http.notifications(query.state)
+  if (method === "POST" && segments.length === 3 && at(0) === "notifications" && at(2) === "retry") return http.retry(at(1), body())
   if (method === "POST" && segments.length === 3 && at(0) === "notifications" && at(2) === "handle") return http.handle(at(1), body())
   return undefined
 }

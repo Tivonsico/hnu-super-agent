@@ -81,8 +81,8 @@ export type ModelChoice = { provider?: string; model?: string }
 export class DshAgentLoop implements AgentLoop {
   private installed = new WeakMap<object, Installation>()
   private ctx: Context
-  private model: ModelChoice
-  constructor(ctx: Context, model: ModelChoice = {}) { this.ctx = ctx; this.model = model }
+  private model: ModelChoice | (() => Promise<ModelChoice>)
+  constructor(ctx: Context, model: ModelChoice | (() => Promise<ModelChoice>) = {}) { this.ctx = ctx; this.model = model }
 
   async exists(sessionId: string): Promise<boolean> {
     return (await this.ctx.sessionPersistence.stat(SessionId(sessionId))) !== undefined
@@ -118,13 +118,14 @@ export class DshAgentLoop implements AgentLoop {
 
   async create(spec: AgentSpec): Promise<Agent> {
     const base = spec.worker ?? spec
+    const selection = typeof this.model === "function" ? await this.model() : this.model
     const handle = await this.ctx.agents.create({
       sessionId: SessionId(spec.sessionId),
       meta: { cwd: spec.cwd, agentPreset: ROLE_PRESETS[base.role] },
-      agentOptions: this.model,
+      agentOptions: selection,
       setup: (_ctx, agent) => this.setup(agent, base),
     })
-    return this.wrap(handle, spec)
+    return this.wrap(handle, spec, selection)
   }
 
   async resume(spec: AgentSpec): Promise<Agent> {
@@ -293,13 +294,14 @@ export class DshAgentLoop implements AgentLoop {
     })
   }
 
-  private wrap(handle: AgentHandle, spec: AgentSpec): Agent {
+  private wrap(handle: AgentHandle, spec: AgentSpec, selection = typeof this.model === "function" ? {} : this.model): Agent {
     const agent = handle.agent
     const ctx = this.ctx
     const note = spec.worker ? spec : undefined
     const phase = this.installed.get(agent.ctx)?.phase
     let noteMessageId: string | undefined
-    const { provider, model } = this.model
+    const resolveModel = typeof this.model === "function" ? this.model : undefined
+    const { provider, model } = selection
     if (provider && model && !agent.session.requestHeader() &&
         !agent.session.snapshotEvents().some(event => event.type === "model/selection")) {
       agent.session.append("model/selection", { provider, model })
@@ -313,6 +315,13 @@ export class DshAgentLoop implements AgentLoop {
           phase.stage(noteMessageId, note)
         }
         if (await holds(ctx, agent, requestId)) { await ctx.sessionPersistence.flush(); return }
+        if (resolveModel) {
+          const { provider, model } = await resolveModel()
+          if (provider && model) {
+            const current = agent.model.current()
+            if (current?.provider !== provider || current.model !== model) agent.model.select({ provider, model })
+          }
+        }
         const message = freezeMessage({
           id: msgId(requestId), role: "user", content: turnParts(spec, text),
           source: { kind: "hnu-exec", form: "relay" },

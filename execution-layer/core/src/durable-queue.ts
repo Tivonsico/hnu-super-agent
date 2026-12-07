@@ -5,7 +5,7 @@ import { KeyedSerial } from "./serial.ts"
 export class DeferredJob extends Error {}
 
 type QueueOptions<T> = {
-  paused?: (id: string, job: T, error: unknown) => Promise<void>
+  paused?: (id: string, job: T, error: unknown) => Promise<string | void>
 }
 
 export class DurableQueue<T extends object> {
@@ -57,12 +57,28 @@ export class DurableQueue<T extends object> {
     }
   }
 
-  async retry(id: string): Promise<void> {
-    const job = await this.files.getRecord<T>(this.pending, id)
-    if (!job) return
-    await this.work.get(id)
-    await this.files.putRecord(this.paused, id, { paused: false })
-    await this.schedule(id, job)
+  async canRetry(id: string, noticeId: string): Promise<boolean> {
+    const pause = await this.files.getRecord<{ paused: boolean; noticeId?: string }>(this.paused, id)
+    return pause?.paused === true && (!pause.noticeId || pause.noticeId === noticeId)
+  }
+
+  retry(id: string, noticeId: string): Promise<"OK" | "REPLAYED"> {
+    return this.accepting.run("retry-" + id, async () => {
+      if (!await this.canRetry(id, noticeId)) return "REPLAYED"
+      // 暂停标记已写盘，等待上次派发从运行表退出后再排队。
+      await this.work.get(id)
+      const job = await this.files.getRecord<T>(this.pending, id)
+      if (!job) throw new Error("paused job unavailable")
+      await this.files.putRecord(this.paused, id, { paused: false })
+      try {
+        await this.schedule(id, job)
+      } catch (error) {
+        // 排队前读盘失败，保留同一通知的重试入口。
+        await this.files.putRecord(this.paused, id, { paused: true, noticeId })
+        throw error
+      }
+      return "OK"
+    })
   }
 
   private async schedule(id: string, job: T): Promise<void> {
@@ -85,8 +101,8 @@ export class DurableQueue<T extends object> {
         const delay = delays[attempt]
         if (error instanceof DeferredJob || delay === undefined) {
           if (this.options.paused) {
-            await this.options.paused(id, job, error)
-            await this.files.putRecord(this.paused, id, { paused: true })
+            const noticeId = await this.options.paused(id, job, error)
+            await this.files.putRecord(this.paused, id, { paused: true, noticeId })
           }
           return
         }

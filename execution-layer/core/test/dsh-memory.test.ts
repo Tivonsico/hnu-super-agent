@@ -208,7 +208,7 @@ test("确认从原 Worker 的 steer 追加 Note 指令并限制实际工具调�
   class NoteAdapter extends InHistoryAdapter {
     async *stream(request: GenerateOptions): AsyncIterable<StreamChunk> {
       const input = request.messages.findLast(message => message.role === "user" && message.source.kind === "hnu-exec")
-      if (!input || !messageText(input).includes("成果确认后的笔记")) {
+      if (!input || !messageText(input).includes('<hnu-turn kind="confirm-note"')) {
         yield* super.stream(request)
         return
       }
@@ -229,6 +229,7 @@ test("确认从原 Worker 的 steer 追加 Note 指令并限制实际工具调�
   }
   const adapter = new NoteAdapter()
   const { dot, files, loop, ctx } = await openLoop(t, adapter)
+  await files.putRecord("memory-settings", "preferences", { review_strategy: "count", review_count: 1, review_days: 7, habits: "" })
   const ticketId = "Confirm"
   const sessionId = "worker-" + ticketId
   const resultId = ticketId + "/2"
@@ -263,7 +264,7 @@ test("确认从原 Worker 的 steer 追加 Note 指令并限制实际工具调�
     assert.ok(steer?.type === "user/message" && steer.data.content[0]?.type === "text")
     assert.equal(JSON.parse(steer.data.content[0].text).confirm_node_id, ticketId + "/operation-confirmed")
     assert.ok(messageText(steer.data).includes(await loadRoleTemplate("note")))
-    assert.ok(!adapter.requests[0].messages.some(message => messageText(message).includes("成果确认后的笔记")))
+    assert.ok(!adapter.requests[0].messages.some(message => messageText(message).includes('<hnu-turn kind="confirm-note"')))
     assert.ok(events.some(event => event.type === "tool/result" && JSON.stringify(event.data).includes("本轮只筛选并提交 Note")))
     assert.ok(!(await files.ticket(ticketId))?.nodes.some(node => node.node_id === "Confirm/blocked"))
     assert.equal((await host.action({ operation: "supplement", operation_id: "after-confirm", ticket_id: ticketId, text: "更新报名时间。" })).code, "ACCEPTED")

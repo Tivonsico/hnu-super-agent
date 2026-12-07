@@ -58,22 +58,24 @@ export async function loadRolePrompt(
   template?: string,
 ): Promise<Pick<AgentSpec, "prompt" | "context" | "resources">> {
   const resources = join(files.superdot, "resources")
-  const [shared, base, ticket, skills, memory] = await Promise.all([
+  const [shared, base, ticket, skills, memory, policy] = await Promise.all([
     template === undefined ? loadSharedPrompt() : "",
     template ?? read(join(resources, "templates", `${role}.md`)).then(text => text || loadRoleTemplate(role)),
     role === "worker" ? read(join(resources, "templates", "ticket.md")) : "",
     loadSkillIndex(files.superdot),
     files.readUserMemory(),
+    files.getRecord<{ habits?: string }>("memory-settings", "preferences"),
   ])
   const memoryText = memoryContext(memory)
   const context: ContextMap = {}
   if (ticket) context.template = ticket
   if (skills) context.skills = skills
   if (memoryText) context.memory = memoryText
+  if (policy?.habits) context.custom = "## 用户自订习惯\n" + policy.habits
   return {
     prompt: [shared, base].filter(Boolean).join("\n\n---\n\n"),
     context,
-    resources: [ticket, skills, memoryText].filter(Boolean).join("\n\n---\n\n"),
+    resources: [ticket, skills, memoryText, context.custom].filter(Boolean).join("\n\n---\n\n"),
   }
 }
 

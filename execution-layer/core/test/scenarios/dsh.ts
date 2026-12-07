@@ -170,9 +170,9 @@ export const dsh: Record<string, ScenarioFn> = {
       await o2.waitForPackageWork()
       const error = (await o2.listNotifications("pending")).find(item => item.code === "ERROR")
       t.check("重启保留鉴权失败待办和 ERROR 通知", error?.origin === "router" && calls === 1)
-      if (error) await o2.handleNotification(error.id)
+      if (error) await o2.retryNotification(error.id)
       await o2.waitForPackageWork()
-      t.check("处理 ERROR 后用新 requestId 接续并建单", Boolean(await o2.getTicket(tid)))
+      t.check("显式重试后用新 requestId 接续并建单", Boolean(await o2.getTicket(tid)))
       return await snapOf(o2)
     } finally {
       if (o2) await o2.stopPackages()
