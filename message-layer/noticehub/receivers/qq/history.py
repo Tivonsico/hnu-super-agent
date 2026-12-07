@@ -106,22 +106,19 @@ def history_to_record(
     return {**onebot_record(event), "at_me": mentions_self(message), "raw_metadata": raw_metadata(message, event)}
 
 
-def backfill(
+def poll_group_messages(
     settings: Any,
     store: Any,
     logger: logging.Logger | None = None,
     *,
     client: Any = None,
     now: dt.datetime | None = None,
-    force: bool = False,
+    since: dt.datetime,
     stats: dict[str, int] | None = None,
     attachment_sink: Callable[[Any], Any] | None = None,
 ) -> int:
-    """补采白名单群最近消息，返回新增条数。"""
+    """读取在线轮询窗口的消息，按正常 QQ 规则封包。"""
     logger = logger or LOGGER
-    if not force and not settings.catchup_enabled:
-        return 0
-
     groups = [str(item) for item in settings.group_whitelist if str(item or "").strip()]
     if not groups:
         logger.warning("历史补采未执行：群白名单为空。")
@@ -129,7 +126,7 @@ def backfill(
 
     api = _napcat(settings, client)
     stamp = now or _now()
-    cutoff = stamp - dt.timedelta(hours=max(1, int(settings.catchup_hours)))
+    cutoff = since
 
     self_id = _history_login_id(api, logger)
 
@@ -138,7 +135,9 @@ def backfill(
     failed_groups = 0
     for group_id in groups:
         try:
-            messages = api.group_history(group_id, settings.catchup_count)
+            history_since = getattr(api, "history_since", None)
+            messages = (history_since(group_id, settings.catchup_count, cutoff) if history_since
+                        else api.group_history(group_id, settings.catchup_count))
         except Exception as error:  # noqa: BLE001 - 单个群失败不影响其他群
             failed_groups += 1
             logger.warning("历史补采失败 group=%s：%s", group_id, error)
@@ -152,7 +151,7 @@ def backfill(
         original_by_id = {}
         for message in sorted(messages, key=lambda item: float(item.get("time") or 0)):
             message_ts = parse_iso(message.get("time"))
-            if message_ts is not None and message_ts < cutoff:
+            if message_ts is None or message_ts < cutoff:
                 continue
             record = history_to_record(
                 {**message, "self_id": message.get("self_id") or self_id},
@@ -163,19 +162,7 @@ def backfill(
             original_by_id[record["msg_id"]] = message
             records.append({**_history_fields(record, settings, logger), "subscribed_qq": manages_packages})
 
-        lookup = getattr(api, "member_role", None)
-        if lookup and records:
-            known = store.known_message_ids(
-                [record["msg_id"] for record in records], package_managed_only=manages_packages,
-            )
-            roles = {}
-            for record in records:
-                sender = record["sender_id"]
-                if record["msg_id"] in known or not sender:
-                    continue
-                if sender not in roles:
-                    roles[sender] = lookup(group_id, sender, record["sender_role"])
-                record["sender_role"] = roles[sender]
+        _resolve_roles(api, store, group_id, records, manages_packages)
         inserted_ids = store.insert_catchup_messages(records, stamp)
         inserted = len(inserted_ids)
         if inserted and attachment_sink is not None and not manages_packages:
@@ -195,9 +182,7 @@ def backfill(
         inserted_total += inserted
 
     if inserted_total:
-        logger.info("历史补采完成：新增 %d 条（回溯 %d 小时）", inserted_total, settings.catchup_hours)
-    elif force:
-        logger.info("历史补采完成：没有新消息。")
+        logger.info("历史补采完成：新增 %d 条（起始时间 %s）", inserted_total, iso(cutoff))
     else:
         logger.debug("历史补采完成：没有新消息。")
     if stats is not None:
@@ -223,9 +208,20 @@ def _history_fields(record: dict[str, Any], settings: Any, logger: logging.Logge
     }
 
 
-def _insert_history_record(store: Any, record: dict[str, Any], settings: Any) -> bool:
-    return bool(store.insert_message(**_history_fields(record, settings, LOGGER)))
-
+def _resolve_roles(api, store, group_id, records, manages_packages):
+    lookup = getattr(api, "member_role", None)
+    if lookup and records:
+        known = store.known_message_ids(
+            [record["msg_id"] for record in records], package_managed_only=manages_packages,
+        )
+        roles = {}
+        for record in records:
+            sender = record["sender_id"]
+            if record["msg_id"] in known or not sender:
+                continue
+            if sender not in roles:
+                roles[sender] = lookup(group_id, sender, record["sender_role"])
+            record["sender_role"] = roles[sender]
 
 
 def backfill_range(
@@ -259,6 +255,7 @@ def backfill_range(
             "capped": False,
             "error": "",
         }
+        recovered = {}
         sequence = None
         oldest = None
         seen: set[int] = set()
@@ -292,9 +289,11 @@ def backfill_range(
                     record = history_to_record(
                         message, settings, received_at=stamp, allowed_groups={group_id}, include_self=include_self,
                     )
-                    if record and _insert_history_record(store, record, settings):
-                        total_inserted += 1
-                        detail["inserted"] += 1
+                    if record:
+                        recovered[record["msg_id"]] = {
+                            **_history_fields(record, settings, LOGGER),
+                            "subscribed_qq": subscribed_qq_group(group_id, settings.group_whitelist),
+                        }
                 page_ts = parse_iso(page_oldest.get("time"))
                 if detail["capped"] or (start and page_ts and page_ts < start):
                     break
@@ -310,6 +309,11 @@ def backfill_range(
                 detail["capped"] = True
         except Exception as exc:  # noqa: BLE001
             detail["error"] = str(exc)
+        records = sorted(recovered.values(), key=lambda record: record["received_at"])
+        _resolve_roles(api, store, group_id, records, subscribed_qq_group(group_id, settings.group_whitelist))
+        inserted = store.insert_catchup_messages(records, _now())
+        detail["inserted"] = len(inserted)
+        total_inserted += len(inserted)
         detail["floor_ts"] = iso(oldest.get("time")) if oldest else None
         details.append(detail)
         if progress:
@@ -324,58 +328,3 @@ def backfill_range(
         "groups": details,
         "error": "已取消" if stopped else "",
     }
-
-
-def run_catchup(
-    host: Any,
-    *,
-    force: bool = False,
-    now: dt.datetime | None = None,
-    backfill_fn: Callable[..., int],
-) -> int:
-    stamp = now or _now()
-    host.last_catchup_attempt_at = stamp
-    api = host._catchup_client()
-    ready, reason = host._engine_ready(api)
-    if not ready:
-        # 不发起、不计失败、不推进退避：引擎上线后自动补。
-        host.catchup_state = "waiting_engine"
-        host.last_catchup_error = reason
-        host.logger.info("历史补采暂不执行：%s，引擎上线后自动补采。", reason)
-        return 0
-    host.catchup_state = "running"
-    stats: dict[str, int] = {}
-    try:
-        inserted = backfill_fn(
-            host.settings,
-            host.store,
-            host.logger,
-            client=api,
-            now=stamp,
-            force=force,
-            stats=stats,
-            attachment_sink=host._submit_attachment,
-        )
-    except Exception:  # noqa: BLE001 - 补采失败不应影响常驻服务
-        host.catchup_state = "failed"
-        host.last_catchup_error = "历史补采异常"
-        host.logger.exception("历史补采异常")
-        return 0
-    groups = int(stats.get("groups", 0) or 0)
-    ok_groups = int(stats.get("ok_groups", 0) or 0)
-    if groups and ok_groups == 0:
-        host._catchup_failures += 1
-        host.catchup_state = "failed"
-        host.last_catchup_error = "历史补采全部失败（%d 个群）" % groups
-        host.logger.warning(
-            "历史补采全部失败（%d 个群），%d 分钟后自动重试。",
-            groups,
-            max(1, host._catchup_retry_seconds() // 60),
-        )
-        return 0
-    host._catchup_failures = 0
-    host.last_catchup_at = stamp
-    host.last_catchup_ok_at = stamp
-    host.last_catchup_error = ""
-    host.catchup_state = "ok"
-    return inserted

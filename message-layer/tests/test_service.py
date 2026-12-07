@@ -104,7 +104,6 @@ def reminders_setup(path: Path, *, name: str):
         group_whitelist=("g1",),
         window_minutes=10,
         min_score=3,
-        catchup_enabled=False,
         deadline_reminders_enabled=True,
         weekly_review_enabled=False,
     )
@@ -706,8 +705,7 @@ class ServiceTest(unittest.TestCase):
     def test_missing_channels_warning_is_rate_limited(self) -> None:
         settings = Settings(
             group_whitelist=("g1",),
-            catchup_enabled=False,
-            deadline_reminders_enabled=True,
+                deadline_reminders_enabled=True,
             deadline_morning="07:30",
             deadline_evening="21:00",
         )
@@ -776,8 +774,7 @@ class ServiceTest(unittest.TestCase):
     def test_overdue_open_task_is_reminded_but_dismissed_is_not(self) -> None:
         settings = Settings(
             group_whitelist=("g1",),
-            catchup_enabled=False,
-            deadline_morning="07:30",
+                deadline_morning="07:30",
             deadline_evening="21:00",
         )
         store = Store(self.path / "overdue.sqlite3")
@@ -809,7 +806,7 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(len(pusher.calls), 1)
 
     def test_deadline_reminder_without_channel_keeps_retry_key(self) -> None:
-        settings = Settings(group_whitelist=("g1",), catchup_enabled=False, deadline_morning="07:30", deadline_evening="21:00")
+        settings = Settings(group_whitelist=("g1",), deadline_morning="07:30", deadline_evening="21:00")
         store = Store(self.path / "no-channel.sqlite3")
         svc = DigestService(settings, store=store, bot=FakeBot(), pushers=[])
         store.upsert_task(
@@ -879,146 +876,25 @@ class ServiceTest(unittest.TestCase):
         svc.tick(now=NOW.replace(hour=23, minute=30))
         self.assertEqual(len(pusher.calls), 1)
 
-    # ---------------------------------------------------------------- 补采
-    def _catchup_ready(self, stats: dict[str, int] | None = None):
-        """引擎已登录 + backfill 假实现（不碰网络）。"""
-        payload = {"groups": 1, "ok_groups": 1, "failed_groups": 0, "inserted": 0}
-        payload.update(stats or {})
-
-        def fake_backfill(
-            settings, store, logger=None, *, client=None, now=None, force=False, stats=None,
-            attachment_sink=None,
-        ):
-            if stats is not None:
-                stats.update(payload)
-            return int(payload.get("inserted", 0))
-
-        return (
-            mock.patch.object(self.svc, "_engine_ready", return_value=(True, "")),
-            mock.patch("noticehub.runtime.service.backfill", side_effect=fake_backfill),
+    def test_online_qq_poll_starts_at_service_start_and_keeps_overlap(self) -> None:
+        _, store, _, service = self.new_service(
+            napcat_mode="framework", napcat_api_url="http://127.0.0.1:3000",
+            onebot_enabled=False,
         )
-
-    def test_catchup_total_failure_retries_after_one_minute(self) -> None:
-        """首次失败 60 秒后重试：开机时引擎没登录不该被拖成半小时。"""
-        self.svc.settings.catchup_enabled = True
-        ready, patched = self._catchup_ready({"ok_groups": 0, "failed_groups": 1})
-        with ready, patched:
-            self.assertEqual(self.svc.run_catchup(now=NOW), 0)
-            self.assertIsNone(self.svc.last_catchup_at)
-            self.assertEqual(self.svc.last_catchup_attempt_at, NOW)
-            self.assertEqual(self.svc.catchup_state, "failed")
-            self.assertEqual(self.svc._catchup_failures, 1)
-
-            self.svc._maybe_catchup(NOW + dt.timedelta(seconds=30))
-            self.assertIsNone(self.svc._catchup_thread)
-
-            self.svc._maybe_catchup(NOW + dt.timedelta(seconds=61))
-            self.assertIsNotNone(self.svc._catchup_thread)
-            self.svc._catchup_thread.join(timeout=5)
-
-    def test_partial_catchup_keeps_failure_visible_and_retries_promptly(self) -> None:
-        self.svc.settings.catchup_enabled = True
-        ready, patched = self._catchup_ready({"groups": 2, "ok_groups": 1, "failed_groups": 1, "inserted": 3})
-        with ready, patched:
-            self.assertEqual(self.svc.run_catchup(now=NOW), 3)
-        self.assertEqual(self.svc.catchup_state, "partial")
-        self.assertIsNone(self.svc.last_catchup_ok_at)
-        self.assertIn("1 个群失败", self.svc.last_catchup_error)
-        with mock.patch.object(self.svc, "_schedule_catchup") as schedule:
-            self.svc._maybe_catchup(NOW + dt.timedelta(seconds=30))
+        service.started_at = NOW
+        with mock.patch.object(service, "_schedule_framework_poll", return_value=True) as schedule:
+            service._maybe_framework_poll(NOW)
+            schedule.assert_called_once_with(NOW)
+            schedule.reset_mock()
+            service._maybe_framework_poll(NOW + dt.timedelta(seconds=5))
             schedule.assert_not_called()
-            self.svc._maybe_catchup(NOW + dt.timedelta(seconds=61))
-            schedule.assert_called_once()
-
-    def test_catchup_backoff_steps_and_cap(self) -> None:
-        """第 1/2/3/4 次失败分别退避 60/120/300/600 秒，600 秒封顶。"""
-        self.svc.settings.catchup_enabled = True
-        scheduled: list[int] = []
-        self.svc._schedule_catchup = lambda: scheduled.append(1)
-        self.svc.catchup_state = "failed"
-        self.svc.last_catchup_attempt_at = NOW
-
-        for failures, expected in ((1, 60), (2, 120), (3, 300), (4, 600), (9, 600)):
-            self.svc._catchup_failures = failures
-            self.assertEqual(self.svc._catchup_retry_seconds(), expected)
-            scheduled.clear()
-            self.svc._maybe_catchup(NOW + dt.timedelta(seconds=expected - 1))
-            self.assertEqual(scheduled, [], f"第 {failures} 次失败后不足 {expected} 秒不该重试")
-            self.svc._maybe_catchup(NOW + dt.timedelta(seconds=expected + 1))
-            self.assertEqual(scheduled, [1], f"第 {failures} 次失败后满 {expected} 秒该重试")
-
-    def test_catchup_success_resets_failures_and_retry_window(self) -> None:
-        """成功一次：失败计数归零、状态 ok、退回 60 秒口径。"""
-        self.svc.settings.catchup_enabled = True
-        self.svc.catchup_state = "failed"
-        self.svc._catchup_failures = 5
-        ready, patched = self._catchup_ready()
-        with ready, patched:
-            self.svc.run_catchup(now=NOW)
-
-        self.assertEqual(self.svc._catchup_failures, 0)
-        self.assertEqual(self.svc.catchup_state, "ok")
-        self.assertEqual(self.svc.last_catchup_ok_at, NOW)
-        self.assertEqual(self.svc.last_catchup_error, "")
-        self.assertEqual(self.svc._catchup_retry_seconds(), 60)
-
-    def test_catchup_waits_for_engine_without_counting_failures(self) -> None:
-        """引擎没上线：不抓、不计失败、不动退避。"""
-        self.svc.settings.catchup_enabled = True
-        calls: list[dict] = []
-
-        def fake_backfill(*args, **kwargs):
-            calls.append(kwargs)
-            return 0
-
-        with mock.patch.object(
-            self.svc, "_engine_ready", return_value=(False, "引擎还没上线")
-        ), mock.patch("noticehub.runtime.service.backfill", side_effect=fake_backfill):
-            for _ in range(3):
-                self.assertEqual(self.svc.run_catchup(now=NOW), 0)
-                self.assertEqual(self.svc.catchup_state, "waiting_engine")
-                self.assertEqual(self.svc._catchup_failures, 0)
-                self.assertIsNone(self.svc.last_catchup_at)
-
-        self.assertEqual(calls, [], "引擎没上线就该一个群都不抓")
-        self.assertIn("引擎还没上线", self.svc.last_catchup_error)
-
-    def test_waiting_engine_polls_short_and_ignores_backoff(self) -> None:
-        """等引擎按 20 秒短轮询，不受失败退避影响。"""
-        self.svc.settings.catchup_enabled = True
-        self.svc.catchup_state = "waiting_engine"
-        self.svc.last_catchup_attempt_at = NOW
-        scheduled: list[int] = []
-        self.svc._schedule_catchup = lambda: scheduled.append(1)
-
-        self.svc._maybe_catchup(NOW + dt.timedelta(seconds=19))
-        self.assertEqual(scheduled, [])
-        self.svc._maybe_catchup(NOW + dt.timedelta(seconds=21))
-        self.assertEqual(scheduled, [1])
-
-    def test_engine_arrival_triggers_catchup_and_resets_failures(self) -> None:
-        """从「等引擎」变成可用：立刻补一次，失败计数清零。"""
-        self.svc.settings.catchup_enabled = True
-        self.svc.catchup_state = "waiting_engine"
-        self.svc._catchup_failures = 4
-        scheduled: list[int] = []
-        self.svc._schedule_catchup = lambda: scheduled.append(1)
-
-        self.svc._catchup_engine_arrived()
-        self.assertEqual(self.svc._catchup_failures, 0)
-        self.assertEqual(scheduled, [1])
-
-    def test_catchup_state_is_exposed_in_status_payloads(self) -> None:
-        self.svc.catchup_state = "waiting_engine"
-        self.svc.last_catchup_attempt_at = NOW
-        self.svc.last_catchup_error = "引擎还没上线"
-
-        for payload in (self.svc.health_payload(), self.svc.status()):
-            self.assertEqual(payload["catchup_state"], "waiting_engine")
-            self.assertTrue(payload["catchup_waiting_engine"])
-            self.assertEqual(payload["last_catchup_error"], "引擎还没上线")
-            self.assertTrue(payload["catchup_next_retry_at"])
-            self.assertIn("引擎", payload["catchup_hint"])
+            service._framework_caught_up_at = NOW + dt.timedelta(minutes=5)
+            service._maybe_framework_poll(NOW + dt.timedelta(minutes=6))
+            schedule.assert_called_once_with(NOW + dt.timedelta(minutes=3))
+        with mock.patch("noticehub.runtime.service.poll_group_messages") as fetch:
+            service._framework_poll_worker(NOW)
+            self.assertIs(fetch.call_args.args[1], store)
+            self.assertEqual(fetch.call_args.kwargs["since"], NOW)
 
 
 class DingtalkReloadTest(unittest.TestCase):

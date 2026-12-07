@@ -366,7 +366,7 @@ class Day2HttpTest(TestCase):
         self.assertEqual(status, 202)
         settings = replace(
             self.web.settings, web_enabled=False, onebot_enabled=False, attachments_enabled=False,
-            catchup_enabled=False, wechat_enabled=False, chaoxing_enabled=False, dingtalk_enabled=False,
+            wechat_enabled=False, chaoxing_enabled=False, dingtalk_enabled=False,
             log_dir=self.store.path.parent,
         )
         service = DigestService(settings, store=self.store, pushers=[])

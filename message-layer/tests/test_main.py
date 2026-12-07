@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import shutil
+import hashlib
+import socket
 import tempfile
 import unittest
 import zipfile
@@ -10,12 +12,67 @@ from pathlib import Path
 from unittest import mock
 
 import main as cli
+from noticehub.execution import runtime
+from noticehub.bootstrap.cli import _storage_binding
+from noticehub.platform.config import Settings
+
+
+class StorageBindingTest(unittest.TestCase):
+    def test_relaunch_refuses_missing_or_replaced_database(self) -> None:
+        import json
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            settings = Settings(data_dir=root)
+            binding_path, binding = _storage_binding(settings, root)
+            binding_path.write_text(json.dumps(binding))
+            database = root / "digest.sqlite3"
+            from noticehub.storage.sqlite.store import Store
+            Store(database)
+            self.assertEqual(_storage_binding(settings, root)[1], binding)
+            with self.assertRaisesRegex(RuntimeError, "确认是否迁移"):
+                _storage_binding(Settings(data_dir=root / "other"), root)
+            database.unlink()
+            with self.assertRaisesRegex(RuntimeError, "找不到上次使用"):
+                _storage_binding(settings, root)
+
+
+class ExecutionRuntimeTest(unittest.TestCase):
+    def test_startup_rejects_a_host_running_with_the_legacy_config_identity(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, socket.socket() as listener:
+            root = Path(directory).resolve()
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            port = listener.getsockname()[1]
+            message_url = "http://127.0.0.1:8766"
+            legacy = {
+                "id": hashlib.sha256(str(root).encode()).hexdigest(),
+                "messageServiceUrl": message_url,
+            }
+            with mock.patch.object(runtime, "_identity", side_effect=lambda _, expected: expected == legacy):
+                with self.assertRaisesRegex(RuntimeError, "旧配置.*重启"):
+                    runtime.ensure_execution_runtime(root, message_url=message_url, port=port,
+                                                     model_env_file=root / ".env")
+
+    def test_startup_reuses_a_host_with_the_same_model_file(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            model_file = root / ".env"
+            message_url = "http://127.0.0.1:8766"
+            with mock.patch.object(runtime, "_identity", return_value=True) as identity, \
+                 mock.patch.object(runtime, "_prepare") as prepare:
+                runtime.ensure_execution_runtime(root, message_url=message_url, model_env_file=model_file)
+                first = identity.call_args.args[1]
+                runtime.ensure_execution_runtime(root, message_url=message_url, model_env_file=model_file)
+                self.assertEqual(identity.call_args.args[1], first)
+                runtime.ensure_execution_runtime(root, message_url=message_url, model_env_file=root / "another.env")
+                self.assertNotEqual(identity.call_args.args[1], first)
+                prepare.assert_not_called()
 
 
 class ProductCommandsTest(unittest.TestCase):
     def test_the_cli_lists_the_superdot_operations(self) -> None:
         help_text = cli.build_parser().format_help()
-        self.assertIn("{run,tick,stats,catchup,doctor,send-test,attach-test}", help_text)
+        self.assertIn("{run,tick,stats,doctor,send-test,attach-test}", help_text)
         self.assertNotIn("import-existing", help_text)
 
 

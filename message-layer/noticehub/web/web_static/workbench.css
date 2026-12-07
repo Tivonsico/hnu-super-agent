@@ -42,9 +42,9 @@
 .wb-detail-head { border-bottom: 1px solid var(--wb-edge); }
 .wb-detail-head h2 { margin: 0; font-size: clamp(20px, 2.4vw, 26px); line-height: 1.32; overflow-wrap: anywhere; }
 .wb-title-row { align-items: start; margin-bottom: 5px; }
-.wb-title-row h2 { min-inline-size: 0; }
+.wb-title-row h2 { flex: 1; min-inline-size: 0; }
 .wb-title-row .wb-badge { flex: none; }
-.wb-title-row h2, .wb-row strong {
+.wb-row strong {
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
 }
 .wb-detail:focus-visible, .wb-node:focus-visible { outline-width: 1px; outline-offset: -2px; }

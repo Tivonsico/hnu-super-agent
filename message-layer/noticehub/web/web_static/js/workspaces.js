@@ -1,0 +1,268 @@
+(() => {
+  const wb = document.querySelector('#workbench');
+  const api = window.superdotWorkbench;
+  const surface = document.createElement('section');
+  surface.className = 'concept-workspace';
+  wb.prepend(surface);
+  wb.dataset.conceptView="home";
+  const captions = {blocked:'等补充',review:'待确认',interrupted:'待接续',completed:'已完成'};
+  const dateFmt = new Intl.DateTimeFormat('zh-CN',{month:'long',day:'numeric',weekday:'long'});
+  const read = k => storedPreference('sd-concept-'+k) || '';
+  const save = (k,v) => { try {localStorage.setItem('sd-concept-'+k,v);} catch {} };
+  let pin=read('pin'), filter='all';
+  let signature='';
+  function element(tag, cls, value) {
+    const el=document.createElement(tag); if(cls)el.className=cls;
+    if(value!=null)el.textContent=value;return el;
+  }
+  function button(cls,label,action){
+    const b=element('button',cls,label);b.type='button';b.onclick=action;return b;
+  }
+  const nativeDetail=wb.querySelector('.wb-detail'), nativeGrid=nativeDetail.parentElement;
+  let expanded=null;
+  function collapse(){
+    const previous=expanded;expanded=null;nativeGrid.append(nativeDetail);refresh(true);
+    [...surface.querySelectorAll('.mag-open')].find(b=>b.dataset.order===previous)?.focus();
+  }
+  function inspect(id) {
+    if (expanded === id) { collapse(); return; }
+    api.open(id).catch(e => wb.querySelector('.wb-status').textContent = e.message);
+  }
+  function toolbar(){
+    const bar=element('div','concept-tools');
+    bar.append(button('concept-new','＋ 新事务',()=>wb.querySelector('#wb-new').click()));
+    return bar;
+  }
+  const pad = value => String(value).padStart(2,'0');
+  const dayKey = date => [date.getFullYear(),pad(date.getMonth()+1),pad(date.getDate())].join('-');
+  const period = new Date();
+  let selectedDay = '', lastToday = dayKey(period);
+
+  function updateGreeting(now = new Date()){
+    const header = surface.querySelector('.mag-greeting');
+    if(!header) return;
+    const hour = now.getHours();
+    const greeting = hour < 5 ? '夜深了' : hour < 11 ? '早上好' : hour < 14 ? '中午好' : hour < 18 ? '下午好' : '晚上好';
+    header.querySelector('h1').textContent = greeting + '。';
+    const clock = header.querySelector('time');
+    clock.dateTime = now.toISOString();
+    clock.textContent = pad(hour) + ':' + pad(now.getMinutes());
+    header.querySelector('.mag-date').textContent = dateFmt.format(now);
+  }
+  function greetingHeader(){
+    const header = element('header','concept-heading mag-greeting');
+    const block = element('div'), dateline = element('div','mag-dateline');
+    dateline.append(element('time'),element('span','mag-date'));
+    block.append(dateline,element('h1'));
+    const quote = element('p','mag-epigraph','把一件挂在心上的事，轻轻放回纸上。');
+    header.append(block,quote,toolbar());
+    return header;
+  }
+  let range = 'year', tableView = false;
+  function ledgerHeading(index, title){
+    const head = element('div','mag-section-head');
+    head.append(element('span','mag-index',index),element('h2','',title));
+    return head;
+  }
+  function monthPanel(records){
+    const panel = element('section','mag-activity');
+    const head = ledgerHeading('04','活跃度');
+    const year = period.getFullYear(), month = period.getMonth();
+    const today = new Date(); today.setHours(0,0,0,0);
+    const dates = new Map();
+    let firstYear = Math.min(year,today.getFullYear()-5), lastYear = Math.max(year,today.getFullYear()+1);
+    for(const record of records){
+      const created = new Date(record.created);
+      if(!record.created || !Number.isFinite(created.getTime()))continue;
+      firstYear = Math.min(firstYear,created.getFullYear());lastYear = Math.max(lastYear,created.getFullYear());
+      const key = dayKey(created);
+      if(!dates.has(key))dates.set(key,[]);
+      dates.get(key).push(record);
+    }
+    function redraw(label){
+      const next=monthPanel(records);panel.replaceWith(next);
+      next.querySelector('[aria-label="'+label+'"]')?.focus({preventScroll:true});
+    }
+    function picker(label,options,current,onChange){
+      const select=element('select');select.setAttribute('aria-label',label);
+      for(const [value,text] of options)select.add(new Option(text,value,false,String(value)===String(current)));
+      select.onchange=()=>{selectedDay='';onChange(select.value);redraw(label);};
+      return select;
+    }
+    const selectors=element('div','mag-period');
+    const years=Array.from({length:lastYear-firstYear+1},(_,i)=>[lastYear-i,(lastYear-i)+'年']);
+    selectors.append(picker('工单年份',[['rolling','近52周'],...years],range==='rolling'?'rolling':year,value=>{
+      if(value==='rolling'){range='rolling';return;}
+      period.setFullYear(Number(value),month,1);if(range!=='month')range='year';
+    }),picker('工单月份',[['all','全年'],...Array.from({length:12},(_,i)=>[i+1,(i+1)+'月'])],range==='month'?month+1:'all',value=>{
+      if(value==='all'){range='year';return;}
+      period.setMonth(Number(value)-1,1);range='month';
+    }));
+    const toggle=button('mag-table-toggle',tableView?'热力图':'表格',()=>{tableView=!tableView;redraw('切换活跃度视图');});
+    toggle.setAttribute('aria-label','切换活跃度视图');
+    selectors.append(toggle);head.append(selectors);
+    const start=range==='rolling'?new Date(today):new Date(year,range==='month'?month:0,1);
+    if(range==='rolling')start.setDate(start.getDate()-(start.getDay()+6)%7-51*7);
+    const end=range==='rolling'?today:new Date(year,range==='month'?month+1:12,0);
+    const view=element('div','mag-chart-view');
+    const chart=element('div','mag-chart');
+    chart.dataset.range=range;
+    const detail=element('div','mag-day-detail');
+    const table=element('table','mag-day-table');
+    if(tableView){
+      const thead=table.createTHead().insertRow();
+      for(const text of ['日期','新建工单'])thead.append(element('th','',text));
+    }
+    const body=tableView?table.createTBody():null;
+    let total=0;
+    const todayKey=dayKey(today);
+    function selectDay(key,count){
+      selectedDay=key;
+      panel.querySelector('[aria-pressed=true]')?.setAttribute('aria-pressed','false');
+      detail.replaceChildren();detail.hidden=!key;
+      if(!key)return;
+      panel.querySelector('[data-day="'+key+'"]')?.setAttribute('aria-pressed','true');
+      detail.append(element('strong','',key+' · '+count+' 单'));
+      for(const row of dates.get(key)||[])detail.append(button('',row.title,()=>inspect(row.id)));
+    }
+    // Each month owns 35 slots. Day one always starts at the top of its first column.
+    for(const cursor=new Date(start.getFullYear(),start.getMonth(),1);cursor<=end;cursor.setMonth(cursor.getMonth()+1)){
+      const group=element('div','mag-month-group');
+      const cells=element('div','mag-days');
+      const label=(cursor.getMonth()+1)+'月';
+      if(!tableView){
+        group.append(element('span','mag-month-label',label),cells);
+        chart.append(group);
+      }
+      const length=new Date(cursor.getFullYear(),cursor.getMonth()+1,0).getDate();
+      for(let slot=1;slot<=35;slot++){
+        const date=new Date(cursor.getFullYear(),cursor.getMonth(),slot);
+        if(slot>length || date<start || date>end){
+          if(!tableView){
+            const blank=element('span','mag-blank');blank.setAttribute('aria-hidden','true');cells.append(blank);
+          }
+          continue;
+        }
+        const key=dayKey(date);
+        const count=dates.get(key)?.length||0;
+        total+=count;
+        const text=tableView?key:range==='month'?String(slot):'';
+        const day=button(tableView?'mag-table-day':'mag-day',text,()=>selectDay(selectedDay===key?'':key,count));
+        day.dataset.day=key;day.title=key+' · '+count+' 单';
+        day.setAttribute('aria-label',day.title);day.setAttribute('aria-pressed',String(selectedDay===key));
+        if(key===todayKey)day.setAttribute('aria-current','date');
+        if(tableView){
+          const tr=body.insertRow();tr.insertCell().append(day);tr.insertCell().textContent=count;
+        }else{
+          day.dataset.level=count===0?0:count===1?1:count<=3?2:count<=6?3:4;
+          cells.append(day);
+        }
+        if(selectedDay===key)selectDay(key,count);
+      }
+    }
+    detail.hidden=!selectedDay;
+    if(tableView)view.classList.add('is-table');
+    view.append(tableView?table:chart);
+    const foot=element('div','mag-heat-foot'), legend=element('span','mag-legend');
+    legend.setAttribute('aria-label','新建工单色阶：0、1、2 至 3、4 至 6、7 单及以上');legend.append('少');
+    for(let level=1;level<=4;level++){const swatch=element('i');swatch.dataset.level=level;legend.append(swatch);}legend.append('多');
+    const caption=range==='rolling'?'近 52 周':range==='month'?year+' 年 '+(month+1)+' 月':year+' 年';
+    foot.append(element('span','',caption+' · 新建 '+total+' 单'),legend);
+    const slot=element('div','mag-detail-slot');slot.append(detail);
+    panel.append(head,view,slot,foot);return panel;
+  }
+  function projectPanel(records){
+    const panel=element('section','mag-projects'),head=ledgerHeading('05','项目投入');
+    head.append(element('span','mag-week','本周'));
+    const start=new Date(),end=new Date();
+    start.setHours(0,0,0,0);start.setDate(start.getDate()-(start.getDay()+6)%7);
+    const rows=records.map(record=>({id:record.id,title:record.title,count:record.progress.filter(stamp=>{
+        const at=Date.parse(stamp);return at>=start && at<=end;
+      }).length})).filter(row=>row.count).sort((a,b)=>b.count-a.count||a.title.localeCompare(b.title,'zh-CN'));
+    const list=element('div','mag-bars');
+    for(const item of rows){
+      const row=button('mag-bar-row','',()=>inspect(item.id));
+      const track=element('span','mag-track'),bar=element('i');
+      bar.style.width=(item.count/rows[0].count*100)+'%';track.append(bar);
+      row.append(element('span','mag-project-name',item.title),element('span','mag-count',item.count+' 条'),track);
+      list.append(row);
+    }
+    if(!rows.length)list.append(element('p','mag-unit','本周还没有工单进展。'));
+    const total=rows.reduce((sum,row)=>sum+row.count,0);
+    const foot=element('div','mag-project-foot');
+    foot.append(element('span','','进展合计'),element('strong','',total+' 条'));
+    panel.append(head,list,foot);return panel;
+  }
+
+  let visibleCount=5;
+  function renderMagnets(orders,records){
+    const all=orders.filter(r=>filter==='archive'||filter==='all'||(filter==='wait'?['blocked','review','interrupted'].includes(r.state):filter==='done'?r.state==='completed':!captions[r.state]));
+    const ranked=[...all].sort((a,b)=>Number(b.id===pin)-Number(a.id===pin));
+    const header=greetingHeader();
+    const controls=element('nav','mag-controls');controls.setAttribute('aria-label','磁贴筛选');
+    for(const [key,label] of [['all','全部'],['wait','等我处理'],['active','进行中'],['done','已完成'],['archive','归档']]){
+      const b=button('',label,()=>{expanded=null;nativeGrid.append(nativeDetail);visibleCount=5;filter=key;refresh(true);surface.querySelector('[data-filter="'+key+'"]').focus();});
+      b.dataset.filter=key;b.setAttribute('aria-pressed',String(filter===key));controls.append(b);
+    }
+    const grid=element('div','mag-grid');
+    const selectedIndex=ranked.findIndex(r=>r.id===expanded);
+    if(selectedIndex>=visibleCount)visibleCount=Math.ceil((selectedIndex+1)/5)*5;
+    ranked.slice(0,visibleCount).forEach((r,index)=>{
+      const card=element('article','mag-note');card.dataset.type=r.state;card.dataset.pinned=String(pin===r.id);
+      const top=element('div','mag-top');const status=element('span','mag-state',captions[r.state]||'进行中');
+      const stud=button('mag-stud','',()=>{pin=pin===r.id?'':r.id;save('pin',pin);refresh(true);
+        [...surface.querySelectorAll('.mag-stud')].find(b=>b.dataset.order===r.id)?.focus({preventScroll:true});});
+      stud.dataset.order=r.id;stud.title=pin===r.id?'取消置顶':'置顶这件事';stud.setAttribute('aria-label',stud.title+' · '+r.title);stud.setAttribute('aria-pressed',String(pin===r.id));
+      top.append(status,stud);
+      const open=button('mag-open',r.title,()=>inspect(r.id));open.dataset.order=r.id;open.setAttribute('aria-expanded',String(expanded===r.id));
+      const h=element('h2');h.append(open);
+      const foot=element('footer','mag-foot');foot.append(element('span','',pin===r.id?'已置顶':r.source||'工单'),button('mag-enter','打开 ↗',()=>inspect(r.id)));
+      card.append(top,h,element('p','mag-copy',r.reason||r.request),foot);
+      if(expanded===r.id){
+        card.classList.add('mag-expanded-ticket');
+        const close=button('mag-collapse','收起工单 ↑',collapse);
+        card.append(close,nativeDetail);
+      }
+      if(index===visibleCount-1 && ranked.length>visibleCount){
+        card.append(button('mag-load-more','再加载五条 ↓',()=>{
+          const first=visibleCount;visibleCount+=5;refresh(true);
+          surface.querySelectorAll('.mag-open')[first]?.focus();
+        }));
+      }
+      if(expanded===r.id)grid.prepend(card);
+      else grid.append(card);
+    });
+    if(!ranked.length)grid.append(element('p','concept-empty',api.isExecutionConfigured()?'这里还没有事务。':'正在读取工单…'));
+    const activity=element('div','mag-ledger');
+    activity.append(monthPanel(records),projectPanel(records));
+    surface.replaceChildren(header,controls,grid,activity);
+    updateGreeting();
+  }
+  function refresh(force=false){
+    if(expanded!==null && expanded!==api.selectedOrder()){expanded=null;nativeGrid.append(nativeDetail);}
+    const orders=api.deskOrders(filter==='archive'), records=api.activityOrders();
+    const snapshot=JSON.stringify([expanded,orders,records,api.isExecutionConfigured()]);
+    if(force!==true && snapshot===signature)return;signature=snapshot;
+    renderMagnets(orders,records);
+  }
+  window.addEventListener('superdot-order-opened',event=>{
+    expanded=event.detail.id;
+    filter=wb.dataset.archive==='true'?'archive':'all';
+    refresh(true);
+    const close=surface.querySelector('.mag-collapse');
+    close?.focus({preventScroll:true});
+    close?.scrollIntoView({block:'nearest'});
+  });
+  window.addEventListener('superdot-desk-update',refresh);
+  function tick(){
+    const now=new Date(), today=dayKey(now);
+    if(lastToday!==today){
+      if(range==='rolling' || dayKey(period).slice(0,7)===lastToday.slice(0,7)){period.setTime(now.getTime());selectedDay='';}
+      lastToday=today;refresh(true);
+    }
+    updateGreeting(now);
+  }
+  window.setInterval(tick,1000*15);
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)tick();});
+  refresh(true);
+})();

@@ -1,0 +1,722 @@
+.studio-picker{display:inline-flex;align-items:center;gap:8px;font-size:12px;color:var(--dim);padding:0 8px;white-space:nowrap}.studio-picker select{font:inherit;font-weight:650;color:var(--ink);background:var(--paper-raise);border:1px solid var(--line);padding:6px 8px;min-height:36px;border-radius:8px;cursor:pointer}.masthead-tools{display:flex;align-items:center}
+html[data-studio] body:has(#tab-tasks:not([hidden])){
+ --base:#efeff3;--sheet:#fafafc;--fg:#222630;--sub:#515967;--tint:#d8deea;--key:#303b57;--line:color-mix(in srgb,var(--fg) 15%,transparent);--paper:var(--base);--page:var(--base);--surface:var(--sheet);--paper-raise:var(--sheet);--paper-sink:var(--tint);--ink:var(--fg);--text:var(--fg);--dim:var(--sub);--muted:var(--sub);--accent:var(--key);--accent-strong:var(--key);--selection-bg:color-mix(in srgb,var(--key) 10%,var(--sheet));--on-accent:var(--sheet);--studio-gutter:clamp(16px,4.2vw,76px);
+ background:var(--base);color:var(--fg);padding:0 0 46px
+}
+html[data-studio] body:has(#tab-tasks:not([hidden]))::before{display:none}
+:is(body:has(#tab-tasks:not([hidden])),html[data-studio=magnets] body) .workspace{max-width:1640px;padding-inline:var(--studio-gutter)}
+:is(body:has(#tab-tasks:not([hidden])),html[data-studio=magnets] body) .top-shell .masthead-row{
+ position:relative;inset:auto;transform:none;margin:0 auto;max-width:1640px;width:100%;height:66px;padding:0 var(--studio-gutter);border:none;border-bottom:1px solid var(--line);border-radius:0;box-shadow:none;background:var(--base);gap:14px;z-index:70
+}
+:is(body:has(#tab-tasks:not([hidden])),html[data-studio=magnets] body) .masthead-tools{margin-left:auto}
+:is(body:has(#tab-tasks:not([hidden])),html[data-studio=magnets] body) .brand{padding:0;gap:8px}
+:is(body:has(#tab-tasks:not([hidden])),html[data-studio=magnets] body) .brand-text strong{font:750 21px/1 Arial,sans-serif;letter-spacing:-1.3px}
+:is(body:has(#tab-tasks:not([hidden])),html[data-studio=magnets] body) .brand-logo,:is(body:has(#tab-tasks:not([hidden])),html[data-studio=magnets] body) .brand-mark{width:34px;height:34px}
+:is(body:has(#tab-tasks:not([hidden])),html[data-studio=magnets] body) .island-sep{display:none}
+:is(body:has(#tab-tasks:not([hidden])),html[data-studio=magnets] body) .tabs{position:static;transform:none;display:flex;gap:4px;width:auto;background:none;box-shadow:none;border:none;padding:0}
+:is(body:has(#tab-tasks:not([hidden])),html[data-studio=magnets] body) .tabs button{color:var(--sub);border-radius:8px;box-shadow:none}
+:is(body:has(#tab-tasks:not([hidden])),html[data-studio=magnets] body) .tabs button.active{background:var(--sheet);color:var(--fg)}
+:is(body:has(#tab-tasks:not([hidden])),html[data-studio=magnets] body) .tabs svg{width:16px}
+#tab-tasks #workbench{max-width:none;--wb-edge:var(--line);--wb-clue:var(--sub)}
+.studio-cover{position:relative;display:flex;align-items:center;isolation:isolate;overflow:hidden;min-height:clamp(225px,22vw,340px);border-bottom:1px solid var(--line)}
+.studio-copy{position:relative;z-index:1;pointer-events:none}.studio-copy time{font-size:13px;letter-spacing:.045em;color:var(--sub)}
+.studio-display{font:500 clamp(70px,9vw,148px)/1 'Helvetica Neue',Arial,sans-serif;letter-spacing:-.082em;margin:9px 0 12px}
+.studio-legend{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--sub)}.studio-total:not(:empty){padding-left:12px;border-left:1px solid var(--line);font-variant-numeric:tabular-nums}.studio-dot{width:8px;height:8px;background:var(--key);border-radius:50%}
+.studio-art{position:absolute;inset:-14% 0 -14% 36%;background-size:contain;background-repeat:no-repeat;background-position:center;pointer-events:none;transform:translate(var(--dx,0px),var(--dy,0px));transition:transform 180ms var(--ease-out)}
+#workbench .wb-heading{margin:20px 0 14px}#workbench .wb-heading h1{font-size:clamp(20px,2vw,28px);letter-spacing:-.035em;color:var(--fg)}
+#workbench .wb-heading h1 img{display:none}#workbench .btn{background:var(--sheet);border:1px solid var(--line);color:var(--fg);border-radius:8px;box-shadow:none}
+#workbench .btn.primary{background:var(--key);border-color:transparent;color:var(--on-accent)}
+#workbench .wb-grid{grid-template-columns:minmax(310px,.85fr) minmax(0,1.4fr);gap:20px;--wb-pane-height:clamp(390px,59vh,700px)}
+#workbench .wb-detail,#workbench .wb-queue{background:var(--sheet);border-color:var(--line);border-radius:14px}
+#workbench .wb-filters{padding:8px;gap:4px}#workbench .wb-filter{font-weight:500}#workbench .wb-filter[aria-pressed=true]{color:var(--key)}
+#workbench .wb-row{padding:15px 17px}#workbench .wb-row[aria-current=true]{box-shadow:inset 3px 0 var(--key)}
+#workbench .wb-detail-head,#workbench .wb-detail-body{padding:20px 24px}
+#workbench .wb-detail-head h2{font-size:clamp(20px,2vw,31px);color:var(--fg)}
+#workbench .wb-notices:not([hidden]){margin:8px 0}
+#task-extras{margin:18px 0;background:var(--sheet);color:var(--fg)}
+@media(max-width:800px){
+ :is(body:has(#tab-tasks:not([hidden])),html[data-studio=magnets] body) .top-shell .masthead-row{gap:5px;flex-wrap:nowrap;height:56px}
+ :is(body:has(#tab-tasks:not([hidden])),html[data-studio=magnets] body) .brand-text{display:block}:is(body:has(#tab-tasks:not([hidden])),html[data-studio=magnets] body) .brand-text strong{font-size:17px}
+ :is(body:has(#tab-tasks:not([hidden])),html[data-studio=magnets] body) .brand-logo{display:none}:is(body:has(#tab-tasks:not([hidden])),html[data-studio=magnets] body) .tabs button{min-width:unset;padding:5px 7px}
+ :is(body:has(#tab-tasks:not([hidden])),html[data-studio=magnets] body) .tabs svg,.studio-picker>span{display:none}.studio-picker{padding:0}
+ :is(body:has(#tab-tasks:not([hidden])),html[data-studio=magnets] body) .tabs button span{font-size:12px}.masthead-tools{gap:2px}
+ .studio-cover{min-height:194px}.studio-art{opacity:.95}
+ html[data-studio] .studio-display{font-size:clamp(48px,10vw,82px)}
+ html[data-studio=folio] .studio-cover{justify-content:flex-start;text-align:left}html[data-studio=folio] .studio-legend{justify-content:start}
+ html[data-studio=signal] .studio-art{inset:0 -18% 0 40%}
+ html[data-studio] #workbench .wb-grid{display:flex;flex-direction:column;gap:14px}
+ html[data-studio] #workbench :is(.wb-queue,.wb-detail){width:100%;height:auto;max-height:none}
+ #workbench .wb-list{max-height:310px}.studio-legend{font-size:12px;gap:7px}
+ #workbench .wb-detail-head,#workbench .wb-detail-body{padding:16px}
+}
+@media(max-width:480px){
+ :is(body:has(#tab-tasks:not([hidden])),html[data-studio=magnets] body) .top-shell .masthead-row{padding-inline:8px}
+ :is(body:has(#tab-tasks:not([hidden])),html[data-studio=magnets] body) .masthead-tools .announce-bell{width:30px;min-width:30px}
+ html[data-studio=lumen] .studio-art{inset:-6% -21% 0 41%}
+ html[data-studio=contour] .studio-art{inset:0 -37% 0 44%}
+ html[data-studio=press] .studio-art{inset:-12% -35% -12% 49%}
+ .studio-copy time{font-size:12px}.studio-legend{gap:5px}.studio-total:not(:empty){padding-left:6px}
+}
+@media(prefers-reduced-motion:reduce){.studio-art{transition:none!important;transform:none!important}}
+html[data-motion=paused] .studio-art{transform:none!important;transition:none!important}
+html[data-studio] #workbench .wb-filter[aria-pressed=true]{background:var(--key);color:var(--on-accent)}
+html[data-studio] #workbench .wb-detail-head{background:color-mix(in srgb,var(--sheet) 96%,var(--key))}
+html[data-studio=signal] .studio-art{inset-inline-start:43%}
+@media(max-width:480px){html[data-studio=signal] .studio-art{inset-inline-start:49%}}
+
+/* Work surfaces share the original ticket actions and secondary views. */
+.concept-workspace,.concept-return{display:none}
+html[data-studio=magnets] .studio-cover{display:none}
+html[data-studio=magnets] #workbench[data-concept-view=home]>.concept-workspace{display:block}
+html[data-studio=magnets] #workbench[data-concept-view=home]>:is(.wb-heading,.wb-grid,.wb-notices),
+html[data-studio=magnets] body:has(#tab-tasks:not([hidden]) [data-concept-view=home]) :is(#calendar-panel,#task-extras){display:none}
+html[data-studio=magnets] #workbench[data-concept-view=detail]{background:#faf9f2;color:#222;padding:18px;border-radius:8px;margin-top:14px}
+html[data-studio=magnets] #workbench[data-concept-view=detail]>.concept-return{display:block;padding:8px 14px;border-radius:6px;background:white;color:#272a24;border:1px solid #a6aaa0;cursor:pointer}
+.concept-workspace{max-width:1350px;margin:0 auto;padding:30px 0 20px;font-family:-apple-system,'PingFang SC',sans-serif}
+.concept-workspace button{cursor:pointer;font:inherit}
+.concept-workspace button:focus-visible{outline:3px solid #a83cdd;outline-offset:3px}
+.concept-heading{display:flex;gap:14px;align-items:end;justify-content:space-between;margin-bottom:20px}
+.concept-heading h1{font:800 clamp(42px,5.1vw,83px)/1.12 'PingFang SC',sans-serif;letter-spacing:-.075em;margin:6px 0}
+.concept-date{margin:0;font-size:13px}.concept-tools{display:flex;gap:8px}
+.concept-tools button,.jr-open,.jr-mark{font-size:14px;padding:9px 14px;border:1px solid currentColor;border-radius:5px;background:transparent;color:inherit}
+.concept-empty{padding:32px}
+html[data-studio=magnets] body:has(#tab-tasks:not([hidden])){--base:#e9eae2;--sheet:#faf9f1;--fg:#1e241f;--sub:#484f45;--key:#232d24;background:radial-gradient(circle,#747a632d 1px,transparent 1.4px) 0 0/16px 16px,#e9eae2}
+html[data-studio=magnets] .concept-heading h1{color:#262b20}
+html[data-studio=magnets] .concept-new{background:#252d25;color:#fff;border-color:#252d25}
+.mag-controls{display:flex;gap:5px;flex-wrap:wrap;border-block:1px solid #a3aa94;padding:9px 0;margin:0 0 22px}
+.mag-controls button{background:transparent;border:0;color:#343d33;border-radius:24px;padding:6px 16px;font-size:14px}.mag-controls button[aria-pressed=true]{background:#283527;color:white}
+.mag-grid{display:grid;grid-template-columns:1.15fr 1fr 1fr;grid-auto-rows:minmax(172px,auto);gap:16px;align-items:stretch}
+.mag-note{position:relative;isolation:isolate;min-width:0;background:#e9dff5;color:#21231e;border:1px solid #2a2a252e;border-radius:4px;box-shadow:0 3px 0 #bcbfb2,0 9px 12px -9px #38423680;display:flex;flex-direction:column;padding:17px 22px 13px}
+.mag-note[data-type=blocked],.mag-note[data-type=interrupted]{background:#f7c5a4}.mag-note[data-type=review]{background:#e4ed9e}
+.mag-note:first-child{grid-row:span 2;background:#ffe991;padding:22px 28px 15px}
+.mag-note:first-child::after{content:'';display:block;position:absolute;z-index:-1;right:8%;bottom:16%;width:30%;aspect-ratio:1;border-radius:50%;background:repeating-linear-gradient(-36deg,#242a22 0 2px,transparent 2px 6px);mask:radial-gradient(circle,transparent 26%,black 27%)}
+.mag-top,.mag-foot{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.mag-state{font-size:12px;color:#3e4339;font-weight:600}
+.mag-note:is([data-type=blocked],[data-type=review],[data-type=interrupted]) .mag-state{
+ display:inline-flex;align-items:center;gap:6px;padding:3px 9px 3px 6px;border-radius:4px;
+ background:#872e24;color:#fff;font-size:13px;line-height:18px;font-weight:700;
+}
+.mag-note:is([data-type=blocked],[data-type=review],[data-type=interrupted]) .mag-state::before{
+ content:"!";display:grid;place-items:center;width:14px;height:14px;border-radius:50%;
+ background:#fff2db;color:#872e24;font:800 11px/1 system-ui;
+}
+.mag-stud{position:relative;width:26px;height:26px;min-width:26px;padding:0;border:1px solid #6f3a24;border-radius:50%;background:radial-gradient(circle at 34% 22%,#ffbb91 0%,#ed7646 48%,#c15537 72%);box-shadow:2px 4px 1px #863e28,3px 6px 5px #54372245;transition:transform 160ms var(--ease-out)}
+.mag-note[data-type=visible] .mag-stud{filter:hue-rotate(200deg)}.mag-note[data-type=review] .mag-stud{filter:hue-rotate(83deg)}
+.mag-stud[aria-pressed=true]::after{content:'✓';color:white;font-size:16px}
+.mag-note > h2{margin:8px 0;font-size:clamp(21px,2.0vw,34px);letter-spacing:-.045em;line-height:1.24}
+.mag-note:first-child > h2{font-size:clamp(32px,3.6vw,60px);margin:21px 0 15px;max-width:8em}
+.mag-note .mag-open{border:none;background:none;color:inherit;text-align:left;padding:0;font-weight:750;overflow-wrap:anywhere;letter-spacing:inherit}
+.mag-copy{margin:0 0 14px;font-size:14px;line-height:1.65;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+.mag-note:first-child .mag-copy{font-size:17px;padding-bottom:0;margin-bottom:75px;max-width:18em}
+.mag-foot{margin-top:auto;border-top:1px solid #252a2439;padding-top:8px;font-size:12px}
+.mag-enter{border:0;background:transparent;color:#263026;padding:3px}
+@media(hover:hover) and (prefers-reduced-motion:no-preference){.mag-stud:hover{transform:translateY(-2px)}}
+@media(max-width:760px){
+ .concept-workspace{padding-top:18px}.concept-heading{gap:8px}.concept-tools{gap:4px}.concept-tools button{font-size:12px;padding:7px 8px}.concept-date{font-size:12px}
+ .mag-grid{grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:auto;gap:10px}.mag-note,.mag-note:first-child{padding:13px}
+ .mag-note:first-child{grid-column:1/-1;grid-row:auto}.mag-note:first-child .mag-copy{margin-bottom:20px;max-width:72%}.mag-note:first-child::after{width:16%}
+ .mag-note > h2{font-size:21px}.mag-copy{font-size:13px}.mag-controls{gap:2px;margin-bottom:13px}.mag-controls button{padding:5px 11px}
+ .journal-columns{grid-template-columns:1fr;gap:15px}.journal-reader{grid-row:1;min-height:235px;padding:19px;margin:0 6px 0 0}
+ .journal-reader h2{font-size:36px;margin:17px 0 10px}.journal-origin{margin:8px 0 16px}.journal-reader footer{padding-top:12px}.journal-reader::before{height:42px}.journal-stream{max-height:350px}
+}
+html[data-studio=magnets] body:has(#tab-tasks:not([hidden])){min-height:100dvh}
+
+.mag-stud::before{content:"置顶";position:absolute;right:calc(100% + 8px);top:3px;white-space:nowrap;font-size:11px;color:#34382d;font-weight:500}
+.mag-stud[aria-pressed=true]::before{content:"已置顶"}
+
+/* The message and settings pages use the wall's paper, pins and navigation.
+   Keep the user's appearance tokens for the optional light, sage and dark themes. */
+html[data-studio=magnets] body:is([data-tab=inbox],[data-tab=settings]){
+ --studio-gutter:clamp(16px,4.2vw,76px);--base:var(--paper);--sheet:var(--paper-raise);
+ --fg:var(--ink);--sub:var(--dim);--key:var(--accent-strong);--on-key:var(--on-accent);
+ --sheet-shadow:0 2px 0 #484a3324,0 6px 11px -8px #363a2f65;
+ background:radial-gradient(circle,#8388773d .8px,transparent 1.1px) 0 0/16px 16px,var(--base);
+ color:var(--fg);padding:0 0 50px;min-height:100dvh
+}
+html[data-studio=magnets][data-theme=cream] body:is([data-tab=inbox],[data-tab=settings]){
+ --base:#e9eae2;--sheet:#fbfaf4;--fg:#22291f;--sub:#505649;--key:#293728;--on-key:white;
+ --ink:var(--fg);--dim:var(--sub);--accent-strong:var(--key);--on-accent:var(--on-key);
+ --selection-edge:var(--key);--selection-bg:#dee4d4;--line:#c4c7b8;--paper-raise:var(--sheet);
+}
+html[data-studio=magnets] body:is([data-tab=inbox],[data-tab=settings])::before{display:none}
+html[data-studio=magnets] :is(#tab-inbox,#tab-settings){
+ max-width:1350px;width:100%;margin:0 auto;padding-block:30px;
+}
+html[data-studio=magnets] :is(#tab-inbox,#tab-settings)>.masthead{
+ display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:14px;
+ padding:0 0 18px;margin:0;border-bottom:1px solid var(--line-strong)
+}
+html[data-studio=magnets] :is(#tab-inbox,#tab-settings)>.masthead h1{
+ margin:0;color:var(--fg);font:800 clamp(40px,5.1vw,78px)/1.14 'PingFang SC',sans-serif;letter-spacing:-.065em
+}
+html[data-studio=magnets] :is(#tab-inbox,#tab-settings)>.masthead img{display:none}
+html[data-studio=magnets] :is(#tab-inbox,#tab-settings) .btn{border-radius:5px;box-shadow:none}
+html[data-studio=magnets] :is(#tab-inbox,#tab-settings) .btn.primary{background:var(--key);color:var(--on-key)}
+html[data-studio=magnets] #tab-inbox .inbox-masthead .btn{min-height:38px;padding-inline:15px}
+html[data-studio=magnets] #tab-inbox .inbox-layout{
+ display:grid;grid-template-columns:clamp(210px,23vw,295px) minmax(0,1fr);gap:clamp(18px,3vw,48px);align-items:start
+}
+html[data-studio=magnets] #tab-inbox .inbox-channel-panel{
+ position:sticky;top:12px;min-width:0;padding:20px 18px 14px;border:1px solid #514d352f;
+ background:#ffe998;color:#283021;border-radius:4px;box-shadow:var(--sheet-shadow)
+}
+html[data-studio=magnets] #tab-inbox .inbox-channel-panel::before{
+ content:'';position:absolute;right:18px;top:19px;width:15px;height:15px;border-radius:50%;corner-shape:round;
+ background:radial-gradient(circle at 30% 25%,#ffcc96,#df7f4f 64%,#ae5332);box-shadow:1px 2px 0 #9f5134,2px 4px 4px #94512a40
+}
+html[data-studio=magnets] #tab-inbox .inbox-channel-panel>h2{position:static;clip-path:none;width:auto;height:auto;margin:0 0 14px;font-size:19px;color:#283021}
+html[data-studio=magnets] #tab-inbox .inbox-sources{display:grid;gap:2px;grid-template-columns:minmax(0,1fr);padding:0;background:transparent;border:0}
+html[data-studio=magnets] #tab-inbox .inbox-source-actions{display:flex;align-items:center;gap:3px}
+html[data-studio=magnets] #tab-inbox [data-inbox-source]{display:flex;align-items:center;gap:9px;flex:1;text-align:left;padding:8px 12px;min-height:37px;border:0;color:#2d3226;border-radius:4px;background:transparent;font-weight:550}
+html[data-studio=magnets] #tab-inbox [data-inbox-source]::before{content:'';width:7px;height:7px;border-radius:50%;background:#756a50}
+html[data-studio=magnets] #tab-inbox [data-inbox-source=wechat]::before{background:#448969}
+html[data-studio=magnets] #tab-inbox [data-inbox-source=qq]::before{background:#4f81a6}
+html[data-studio=magnets] #tab-inbox [data-inbox-source=dingtalk]::before{background:#4f63ae}
+html[data-studio=magnets] #tab-inbox [data-inbox-source=chaoxing]::before{background:#c16c43}
+html[data-studio=magnets] #tab-inbox [data-inbox-source][aria-pressed=true]{background:#2d392b;color:white}
+html[data-studio=magnets] #tab-inbox [data-inbox-source][aria-pressed=true]::before{background:#ffdf7d}
+html[data-studio=magnets] #tab-inbox .inbox-history-toggle{color:#514f36;border:0;padding:6px;font-size:12px;background:none}
+html[data-studio=magnets] #tab-inbox #inbox-dates{margin:16px 0 0;padding-top:12px;border-top:1px solid #93875f80}
+html[data-studio=magnets] #inbox-calendar{width:100%;grid-template-columns:1fr auto;background:#fff9dc;color:#33392b;border:0;border-radius:4px;padding:5px 8px}
+html[data-studio=magnets] #inbox-calendar .month-pickers{grid-column:1;grid-row:1}
+html[data-studio=magnets] #inbox-calendar #inbox-calendar-grid{grid-column:1/-1;grid-row:2;grid-auto-rows:29px}
+html[data-studio=magnets] #inbox-calendar #inbox-month-toggle{grid-row:1;grid-column:2}
+html[data-studio=magnets] #inbox-calendar :is(button,select,span){color:#3e4639}
+html[data-studio=magnets] #inbox-calendar button[aria-pressed=true]{background:#293728;color:white}
+html[data-studio=magnets] #inbox-history{margin-top:12px;background:var(--sheet);color:var(--fg);padding:12px}
+html[data-studio=magnets] #inbox-history .history-grid{grid-template-columns:1fr}
+html[data-studio=magnets] #tab-inbox :is(.inbox-list-panel,.inbox-mailbox){background:none;border:0;box-shadow:none;padding:0;overflow:visible}
+html[data-studio=magnets] #tab-inbox .inbox-filter{display:flex;gap:7px;max-width:100%;background:transparent}
+html[data-studio=magnets] #tab-inbox #inbox-search,html[data-studio=magnets] #settings-search{background:var(--sheet);color:var(--fg);border:1px solid var(--line-strong);border-radius:5px;min-height:42px;padding-inline:12px}
+html[data-studio=magnets] #tab-inbox .inbox-section-head{margin:16px 0 8px}
+html[data-studio=magnets] #inbox-bulk:not([hidden]){margin:0;padding:6px 0;border:0;background:none}
+html[data-studio=magnets] #tab-inbox .inbox-day-heading{padding:4px 0 7px;background:none;color:var(--sub)}
+html[data-studio=magnets] #tab-inbox .inbox-day-items{display:grid;grid-template-columns:minmax(0,1fr);gap:9px}
+html[data-studio=magnets] #tab-inbox .inbox-item{padding:12px 18px;border-radius:4px;border:1px solid var(--line);border-inline-start:4px solid #bba6c9;background:var(--sheet);box-shadow:var(--sheet-shadow);gap:3px}
+html[data-studio=magnets] #tab-inbox .inbox-item:has(.inbox-select:checked){outline:2px solid var(--key);outline-offset:-2px}
+html[data-studio=magnets] #tab-inbox .inbox-item:has(.inbox-state[data-state=failed]){border-inline-start-color:#872e24}
+html[data-studio=magnets] #tab-inbox .inbox-item:has(.inbox-content[open]){block-size:auto;grid-template-rows:auto}
+html[data-studio=magnets] #tab-inbox .inbox-item:has(.inbox-content[open]) .inbox-card-panel{max-height:60vh}
+html[data-studio=magnets] #tab-inbox .inbox-title{font-size:clamp(16px,1.3vw,21px);font-weight:650;line-height:1.4}
+html[data-studio=magnets] #tab-inbox .inbox-row-meta dd{color:var(--sub)}
+html[data-studio=magnets] #tab-inbox .inbox-state{border-radius:3px;padding:2px 7px;background:#e4e8d5;color:#414c33}
+html[data-studio=magnets] #tab-inbox .inbox-state[data-state=failed]{background:#872e24;color:white}
+html[data-studio=magnets] #tab-inbox .inbox-compose{background:var(--sheet);padding:18px;border-radius:4px;border:1px solid var(--line);box-shadow:var(--sheet-shadow)}
+html[data-studio=magnets] #tab-inbox .inbox-ticket-link{font-size:13px;margin-top:3px}
+html[data-studio=magnets] #tab-inbox .inbox-content>summary{font-size:13px}
+.mag-folder-button{display:none}
+html[data-studio=magnets] #tab-settings:not([hidden]){
+ display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:21px 17px;align-content:start;align-items:start
+}
+html[data-studio=magnets] #tab-settings>.masthead{grid-column:1/-1;grid-row:1;margin:0}
+html[data-studio=magnets] #tab-settings>.settings-subnav{display:block;position:static;grid-column:1/-1;grid-row:2;margin:0;padding:0;max-height:none;overflow:visible}
+html[data-studio=magnets] #tab-settings .settings-search{max-width:480px;margin:0}
+html[data-studio=magnets] .settings-search-count:empty{display:none}
+html[data-studio=magnets] #tab-settings:has(.mag-folder-button) .settings-nav-group{display:none}
+html[data-studio=magnets] #tab-settings>:is(.settings-body,[data-setting-anchor],#settings-search-empty){grid-column:1/-1;margin:0}
+html[data-studio=magnets] #tab-settings>.settings-group{--folder:#e5dbee;position:relative;grid-column:auto;min-width:0;margin:10px 0 0;background:var(--folder);color:#292e24;border:1px solid #333c272e;border-radius:3px 8px 4px 4px;box-shadow:var(--sheet-shadow);overflow:visible}
+html[data-studio=magnets] #tab-settings>.settings-group::before{
+ content:'';position:absolute;top:-11px;left:-1px;width:36%;max-width:130px;height:13px;
+ background:var(--folder);border:1px solid #333c272e;border-bottom:0;clip-path:polygon(0 0,88% 0,100% 100%,0 100%);border-radius:4px 6px 0 0
+}
+html[data-studio=magnets] #tab-settings [data-group=channels]{--folder:#ffe798}
+html[data-studio=magnets] #tab-settings [data-group=memory]{--folder:#dce6b4}
+html[data-studio=magnets] #tab-settings [data-group=appearance]{--folder:#f4c5a4}
+html[data-studio=magnets] #tab-settings [data-group=push]{--folder:#d4e2eb}
+html[data-studio=magnets] #tab-settings [data-group=system]{--folder:#e0dfd1}
+html[data-studio=magnets] .mag-folder-button{position:relative;display:grid;align-content:end;gap:4px;text-align:left;width:100%;min-height:148px;padding:18px 22px;background:none;border:0;color:#232d21;cursor:pointer}
+html[data-studio=magnets] .mag-folder-button strong{font-size:clamp(20px,1.85vw,30px);line-height:1.25;font-weight:700;letter-spacing:-.035em}
+html[data-studio=magnets] .mag-folder-button span{font-size:13px;line-height:1.45;color:#4c5241}
+html[data-studio=magnets] .mag-folder-button::after{content:'＋';position:absolute;right:16px;top:12px;color:#4b5141;font-size:20px}
+html[data-studio=magnets] .mag-folder-button[aria-expanded=true]::after{content:'−'}
+.mag-file-symbol{position:absolute;top:15px;left:22px;width:27px;height:23px;color:#536047;border:1.7px solid;border-radius:4px}
+.mag-file-symbol::before,.mag-file-symbol::after{content:'';position:absolute}
+[data-group=ai] .mag-file-symbol{border:2px solid;border-radius:50%;width:17px;height:17px}
+[data-group=ai] .mag-file-symbol::after{width:16px;height:5px;top:5px;left:13px;border-bottom:2px solid;border-right:3px solid}
+[data-group=channels] .mag-file-symbol{width:28px;height:16px;box-shadow:3px 4px 0 -1px #ffe798,3px 4px 0 0 currentColor}
+[data-group=channels] .mag-file-symbol::after{inset:0 1px 5px;border-bottom:1.5px solid;clip-path:polygon(0 0,50% 90%,100% 0,100% 20%,50% 100%,0 20%);background:currentColor}
+[data-group=memory] .mag-file-symbol{border-left-width:5px;transform:rotate(-7deg)}
+[data-group=memory] .mag-file-symbol::after{inset:5px 4px 6px;border-block:1px solid}
+[data-group=push] .mag-file-symbol{width:16px;height:25px;border-radius:4px}
+[data-group=push] .mag-file-symbol::after{width:5px;bottom:2px;left:4px;border-top:1px solid}
+[data-group=appearance] .mag-file-symbol{border-radius:50%;background:linear-gradient(90deg,currentColor 50%,transparent 50%);width:23px}
+[data-group=system] .mag-file-symbol{border:0;background:repeating-linear-gradient(to bottom,transparent 0 3px,currentColor 3px 5px,transparent 5px 9px)}
+[data-group=system] .mag-file-symbol::before{width:4px;height:6px;background:currentColor;top:2px;left:5px;box-shadow:12px 9px 0 currentColor,0 18px 0 currentColor}
+html[data-studio=magnets] #tab-settings .settings-group:has(.mag-folder-button)>.settings-category-title{display:none}
+html[data-studio=magnets] #tab-settings:not(.mag-searching) .settings-group:has(.mag-folder-button):not(.mag-expanded)>.settings-group-body{display:none}
+html[data-studio=magnets] #tab-settings :is(.mag-expanded,.settings-group:focus-within):has(.settings-group-body :focus-visible){outline:0}
+html[data-studio=magnets] #tab-settings>.settings-group.mag-expanded,
+html[data-studio=magnets] #tab-settings.mag-searching>.settings-group{grid-column:1/-1}
+html[data-studio=magnets] #tab-settings .mag-expanded>.mag-folder-button,html[data-studio=magnets] #tab-settings.mag-searching .mag-folder-button{min-height:72px;align-content:center;padding-left:70px}
+html[data-studio=magnets] #tab-settings .settings-group-body{background:var(--sheet);color:var(--fg);border-radius:0 0 4px 4px}
+html[data-studio=magnets] #tab-settings .settings-card>summary{min-height:48px;padding-block:10px}
+html[data-studio=magnets] #tab-settings .settings-card[open] form{max-width:950px}
+@media(max-width:900px){
+ html[data-studio=magnets] #tab-settings:not([hidden]){grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:760px){
+ html[data-studio=magnets] :is(#tab-settings,#tab-inbox){padding-block:18px}
+ html[data-studio=magnets] #tab-inbox .inbox-layout{grid-template-columns:1fr;gap:12px}
+ html[data-studio=magnets] #tab-inbox .inbox-channel-panel{position:static;padding:12px 14px}
+ html[data-studio=magnets] #tab-inbox .inbox-channel-panel>h2{font-size:15px;margin-bottom:8px}
+ html[data-studio=magnets] #tab-inbox .inbox-sources{display:flex;flex-wrap:wrap;gap:4px 6px}
+ html[data-studio=magnets] #tab-inbox [data-inbox-source]{flex:0 1 auto;min-height:32px;padding:4px 8px}
+ html[data-studio=magnets] #tab-inbox .inbox-history-toggle{padding:3px 4px}
+ html[data-studio=magnets] #tab-inbox #inbox-dates{margin-top:8px;padding-top:8px}
+ html[data-studio=magnets] #inbox-calendar:not(.expanded){grid-template-columns:auto minmax(0,1fr) auto}
+ html[data-studio=magnets] #inbox-calendar:not(.expanded) #inbox-calendar-grid{grid-column:2;grid-row:1}
+ html[data-studio=magnets] #inbox-calendar:not(.expanded) #inbox-month-toggle{grid-column:3}
+ html[data-studio=magnets] #tab-inbox .inbox-item{padding:12px}
+ html[data-studio=magnets] #tab-inbox .inbox-masthead{gap:8px}
+ html[data-studio=magnets] #tab-inbox .inbox-masthead .btn{padding:5px 8px;min-height:34px}
+ html[data-studio=magnets] #tab-settings:not([hidden]){gap:15px 10px}
+ html[data-studio=magnets] .mag-folder-button{padding:13px;min-height:132px}
+ html[data-studio=magnets] .mag-folder-button strong{font-size:19px}
+ html[data-studio=magnets] .mag-folder-button span{font-size:12px}
+ .mag-file-symbol{left:14px}
+}
+html[data-studio=magnets] #tab-inbox .inbox-row-meta :is(.inbox-context-unknown,.inbox-local-author){display:none}
+html[data-studio=magnets] #tab-settings.mag-searching .mag-folder-button{display:none}
+html[data-studio=magnets] #tab-settings.mag-searching .settings-group:has(.mag-folder-button)>.settings-category-title{display:block;color:#283022;padding:10px 20px}
+
+.mag-greeting{align-items:center;gap:clamp(18px,3vw,52px)}
+.mag-dateline{display:flex;align-items:center;gap:12px;color:#46513f;font-size:13px}
+.mag-dateline time{font:600 16px/1.2 ui-monospace,monospace;color:#273122;border-right:1px solid #a6ac9b;padding-right:12px}
+.mag-greeting h1{font-size:clamp(42px,4.8vw,68px);line-height:1.05;margin:10px 0 0}
+.mag-epigraph{border-left:2px solid #9ba18c;padding-left:14px;margin:auto auto 7px 0;font:500 clamp(14px,1.2vw,18px)/1.6 'Songti SC','STSong',serif;color:#4e5646}
+.mag-greeting .concept-tools{align-self:end}
+.mag-ledger{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);align-items:stretch;gap:15px;margin-top:20px;color:#25231e}
+.mag-ledger>section{display:flex;flex-direction:column;min-width:0;min-height:295px;padding:17px 22px 13px;background:var(--stat-paper);border:1px solid #2a2a252e;border-radius:4px;box-shadow:0 3px 0 #bcbfb2,0 9px 12px -9px #38423680}
+.mag-activity{--stat-paper:#f8f7ef;--cell-gap:2px}
+.mag-projects{--stat-paper:#f2e3cb}
+.mag-section-head,.mag-heat-foot,.mag-project-foot,.mag-period,.mag-legend{display:flex;align-items:center}
+.mag-section-head{gap:9px;min-height:35px;padding-bottom:10px;border-bottom:1px solid #292c2533}
+.mag-section-head h2{margin:0 auto 0 0;color:#26231e;letter-spacing:-.04em;font:750 21px/1.25 'PingFang SC',sans-serif}
+.mag-index,.mag-count,.mag-months,.mag-legend,.mag-project-foot,.mag-heat-foot{font-family:ui-monospace,'PingFang SC',monospace;font-variant-numeric:tabular-nums}
+.mag-index,.mag-count,.mag-period,.mag-months,.mag-week,.mag-heat-foot,.mag-project-foot{color:#504f46}
+.mag-index{font-size:12px;font-weight:650;letter-spacing:.025em}
+.mag-period{gap:4px}
+.mag-period select,.mag-period .mag-table-toggle{background:transparent;color:#69655c;border:0;border-radius:3px;font:inherit;font-size:11px;min-height:25px;padding:2px;cursor:pointer}
+.mag-period .mag-table-toggle{font:inherit;font-size:12px;padding-inline:5px}
+.mag-period :is(select,button):hover{background:#edece5}
+.mag-week{font-size:11px;background:#fff5;border:1px solid #38372b35;border-radius:4px;padding:2px 8px}
+.mag-chart-view{display:grid;grid-template-columns:minmax(0,1fr);align-items:center;min-width:0;flex:1;overflow-x:auto;padding:12px 0}
+.mag-chart{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(50px,1fr);gap:var(--cell-gap);width:100%}
+.mag-month-group{min-width:0}
+.mag-month-label{display:block;color:#58584f;margin-bottom:7px;font-size:11px;font-weight:600}
+.mag-days{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));grid-template-rows:repeat(7,auto);grid-auto-flow:column;gap:var(--cell-gap)}
+.mag-days :is(.mag-day,.mag-blank){aspect-ratio:1;min-width:0;min-height:0;display:block;width:100%;padding:0;border:0;border-radius:2px;background:var(--level);font:500 11px/1 ui-monospace,monospace}
+.mag-days .mag-blank{background:transparent;box-shadow:inset 0 0 0 1px #42565a1c}
+.mag-chart[data-range=month]{width:135px;justify-self:center}
+.mag-chart[data-range=month] .mag-day{color:#203c48}
+.mag-chart[data-range=month] .mag-day:is([data-level="3"],[data-level="4"]){color:white}
+.mag-ledger [data-level="0"]{--level:#e6e2d6}
+.mag-ledger [data-level="1"]{--level:#cbe2ff}
+.mag-ledger [data-level="2"]{--level:#83bafa}
+.mag-ledger [data-level="3"]{--level:#216ed0}
+.mag-ledger [data-level="4"]{--level:#103e7b}
+.mag-day:is(:hover,[aria-pressed=true]),.mag-day[aria-current=date]{box-shadow:inset 0 0 0 1.5px #53657d}
+.mag-heat-foot,.mag-project-foot{justify-content:space-between;gap:10px;font-size:11px}
+.mag-legend{gap:3px}
+.mag-legend i{width:10px;height:10px;border-radius:2px;background:var(--level)}
+.mag-detail-slot{block-size:3.6em;flex:none;font-size:12px}
+.mag-day-detail{box-sizing:border-box;block-size:100%;overflow-y:auto;overflow-wrap:anywhere;font-size:12px}
+.mag-day-detail:not([hidden]){display:flex;gap:4px 8px;align-content:center;align-content:safe center;align-items:center;flex-wrap:wrap;padding:3px 0}
+.mag-day-detail button,.mag-day-table button{background:none;color:#225b99;border:0;padding:2px;text-decoration:underline;text-underline-offset:3px}
+.mag-chart-view.is-table{display:block;height:180px;flex:1 1 180px;max-height:210px;overflow:auto}
+.mag-day-table{width:100%;border-collapse:collapse;font-size:12px}
+.mag-day-table :is(td,th){text-align:left;padding:3px 6px;border-bottom:1px solid #e4e2da}
+.mag-day-table th{position:sticky;top:0;background:var(--stat-paper)}
+.mag-bars{display:grid;align-content:start;gap:9px;max-height:240px;overflow-y:auto;flex:1;margin:12px 0}
+.mag-bars .mag-bar-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:5px 10px;width:100%;background:none;border:0;padding:0;text-align:left;color:#26231e;font:500 14px/1.3 'PingFang SC',sans-serif}
+.mag-project-name{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+button.mag-bar-row:hover .mag-project-name{text-decoration:underline;text-underline-offset:3px}
+.mag-count{font-size:11px}
+.mag-track{grid-column:1/-1;background:#44372a1b;height:7px;overflow:hidden;border-radius:10px}
+.mag-track i{display:block;height:100%;background:#736481;border-radius:inherit}
+.mag-bar-row:first-child .mag-track i,.mag-bar-row:first-child .mag-project-name::before{background:#9b4935}
+.mag-bar-row:first-child .mag-project-name::before{content:'';display:inline-block;vertical-align:middle;width:6px;height:6px;border-radius:50%;margin-right:6px}
+.mag-project-foot{padding-top:10px;border-top:1px solid #292c2533;letter-spacing:.07em}
+.mag-project-foot strong{color:#25211d;font-size:14px;letter-spacing:0}
+.concept-workspace .mag-data-choice{display:block;margin:7px 0 0 auto;background:transparent;border:0;padding:4px;color:#655f54;font:inherit;font-size:11px}
+.mag-data-choice:hover{text-decoration:underline}
+@media(min-width:1000px) and (max-height:950px){
+ html[data-studio=magnets] .concept-workspace{padding-top:12px}
+ .mag-greeting{margin-bottom:10px}.mag-controls{margin-bottom:12px;padding-block:5px}
+ .mag-grid{grid-auto-rows:minmax(142px,auto);gap:12px}
+ .mag-note:first-child .mag-copy{margin-bottom:24px}
+ .mag-note:not(:first-child){padding-block:12px 8px}
+ .mag-note:not(:first-child) .mag-copy{margin-bottom:6px}
+}
+@media(max-width:900px){
+ .mag-ledger{grid-template-columns:1fr}
+ .mag-ledger>section{min-height:235px}
+}
+@media(max-width:760px){
+ .mag-greeting{display:grid;grid-template-columns:1fr auto;gap:8px}
+ .mag-greeting .concept-tools{grid-row:1;grid-column:2;align-self:end}
+ .mag-epigraph{grid-column:1/-1;margin:2px 0 6px;font-size:14px}
+ .mag-ledger{gap:12px;margin-top:16px}
+ .mag-ledger>section{padding:14px;min-height:215px}
+ .mag-chart:not([data-range=month]){grid-auto-flow:row;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px var(--cell-gap)}
+ .mag-chart-view{padding:12px 0}
+ .mag-bars{gap:10px}
+}
+
+/* Shared paper surfaces for the full magnetic workbench. */
+html[data-studio=magnets]{
+ --desk-edge:1px solid #343a302d;--desk-radius:4px;
+ --desk-shadow:0 3px 0 #bcbfb2,0 9px 12px -9px #38423680;
+ --desk-blue:#164e91;--desk-selection:#dfebfb
+}
+html[data-studio=magnets] #workbench[data-concept-view=detail]{
+ max-width:1350px;margin:22px auto;padding:0;background:transparent;color:var(--fg)
+}
+html[data-studio=magnets] #workbench[data-concept-view=detail] .wb-heading h1{
+ font:780 clamp(30px,3.6vw,56px)/1.18 'PingFang SC',sans-serif;letter-spacing:-.055em
+}
+html[data-studio=magnets] #workbench :is(.wb-queue,.wb-detail){
+ border:var(--desk-edge);border-radius:var(--desk-radius);background:#faf9f1;box-shadow:var(--desk-shadow)
+}
+html[data-studio=magnets] #workbench .wb-filters{background:#ede7d7;border-bottom:var(--desk-edge)}
+html[data-studio=magnets] #workbench .wb-row[aria-current=true]{background:var(--desk-selection);box-shadow:inset 4px 0 var(--desk-blue)}
+html[data-studio=magnets] #workbench .wb-detail-head{background:#f7e7b2;border-bottom:var(--desk-edge)}
+html[data-studio=magnets] #workbench .wb-detail-head h2{font-weight:750;letter-spacing:-.04em}
+html[data-studio=magnets] #workbench .wb-blocker{background:#f7d1ba;color:#662e23;border-color:#ad6d5350;border-radius:4px}
+html[data-studio=magnets] :is(dialog.wb-dialog,dialog.wb-memory-dialog,dialog.start-guide,#announce-panel,.notice-modal-card){
+ border:var(--desk-edge);border-radius:6px;background:var(--paper-raise,#faf9f1);color:var(--ink);box-shadow:var(--desk-shadow),0 18px 56px #20271e26
+}
+html[data-studio=magnets] dialog::backdrop{background:#242a2352}
+html[data-studio=magnets] .wb-dialog h2{font-weight:750;letter-spacing:-.04em;padding-bottom:12px;border-bottom:var(--desk-edge)}
+html[data-studio=magnets] #tab-inbox .inbox-item{border-radius:var(--desk-radius);box-shadow:var(--desk-shadow);border-inline-start-color:#94b6dc}
+html[data-studio=magnets] #tab-inbox .inbox-item:has(.inbox-select:checked){outline-color:var(--desk-blue)}
+html[data-studio=magnets] #tab-inbox .inbox-item:has(.inbox-state[data-state=failed]){border-inline-start-color:#872e24}
+html[data-studio=magnets] #tab-inbox [data-inbox-source][aria-pressed=true]{background:#244e75;color:white}
+html[data-studio=magnets] #tab-settings>.settings-group{box-shadow:var(--desk-shadow)}
+html[data-studio=magnets] #tab-settings [data-group=ai]{--folder:#cbe2ff}
+html[data-studio=magnets] #tab-settings [data-group=push]{--folder:#e4dbed}
+html[data-studio=magnets] #tab-settings .settings-card{border-radius:var(--desk-radius);border-color:var(--line)}
+html[data-studio=magnets] #tab-settings .settings-card[open]>summary{box-shadow:inset 3px 0 #83bafa;background:var(--selection-bg)}
+html[data-studio=magnets] :is(#tab-inbox,#tab-settings,.wb-dialog) :is(input:not([type=checkbox],[type=radio],[type=range],[type=color]),textarea,select):focus-visible{
+ outline:2px solid #467eca;outline-offset:2px
+}
+.mag-grid:has(.mag-expanded-ticket){grid-auto-flow:row}
+.mag-grid .mag-note.mag-expanded-ticket{grid-column:1/-1;grid-row:auto;padding:18px 22px;min-width:0}
+.mag-note.mag-expanded-ticket::after,.mag-expanded-ticket>.mag-copy,.mag-expanded-ticket>.mag-foot,.mag-expanded-ticket>h2{display:none}
+.mag-expanded-ticket .mag-collapse{align-self:flex-start;border:0;background:transparent;color:#35392f;margin:8px 0;padding:5px 0;font-size:13px}
+html[data-studio=magnets] #workbench .mag-expanded-ticket>.wb-detail{width:100%;max-height:none;height:auto;overflow:visible;box-shadow:none}
+html[data-studio=magnets] #workbench .mag-expanded-ticket .wb-detail-head{background:transparent}
+
+/* Writing surfaces inside an open folder */
+html[data-studio=magnets]{
+ --edit-tint:#f5e6d8;--edit-ink:#773e2c;--edit-edge:#ad684c;
+}
+html[data-studio=magnets] #tab-settings:not(.mag-searching) [data-group=ai].mag-expanded .settings-card[open]>summary{display:none}
+html[data-studio=magnets] #tab-settings .settings-card[open]>summary{
+ background:var(--edit-tint);color:var(--edit-ink);box-shadow:inset 3px 0 var(--edit-edge);padding-inline:15px;border-radius:4px
+}
+html[data-studio=magnets] #tab-settings .settings-group-body{padding:clamp(12px,1.6vw,24px)}
+html[data-studio=magnets] #tab-settings #llm-form{
+ width:100%;max-width:820px;margin:0 auto;padding:clamp(6px,1.4vw,20px) 0;gap:16px 18px;align-items:start
+}
+html[data-studio=magnets] #llm-form .llm-key-art{display:none}
+html[data-studio=magnets] #llm-form .llm-key-pair{display:block}
+html[data-studio=magnets] #tab-settings :is(.settings-card,#llm-form) :is(input:not([type=checkbox],[type=radio],[type=range],[type=file],[type=color]),select,textarea){
+ box-sizing:border-box;min-height:40px;border:1px solid var(--line-strong);border-radius:5px;background:var(--sheet);color:var(--fg);padding:8px 11px;font:inherit;font-size:14px
+}
+html[data-studio=magnets] #tab-settings .settings-card .btn{min-height:34px;padding:6px 12px;border-radius:5px;font-size:13px}
+html[data-studio=magnets] #tab-settings .llm-actions{border-top:1px solid var(--line);padding-top:14px}
+.mag-subscription>h3,.mag-rules-title{display:none}
+html[data-studio=magnets] #tab-settings .settings-card[open]:has(>.mag-subscription){
+ display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;gap:12px
+}
+html[data-studio=magnets] #tab-settings .settings-card:has(>.mag-subscription)>summary{grid-column:1/-1}
+html[data-studio=magnets] #tab-settings :is(.mag-subscription,.settings-card>.mag-subscription~[data-screening-channel]){
+ display:flex;flex-direction:column;gap:12px;min-width:0;margin:0;padding:clamp(12px,1.6vw,23px);
+ background:var(--sheet);border:1px solid var(--line);border-radius:5px
+}
+html[data-studio=magnets] #tab-settings :is(.mag-subscription>h3,.mag-rules-title){
+ display:block;font-size:17px;letter-spacing:-.035em;margin:0;padding-bottom:10px;border-bottom:1px solid var(--line)
+}
+html[data-studio=magnets] #tab-settings :is(.mag-subscription,[data-screening-channel]) .preference{
+ margin:0;padding:8px 0;min-height:36px;border-bottom:1px solid var(--line);gap:12px
+}
+html[data-studio=magnets] #tab-settings .scope-manual{display:flex;gap:8px}
+html[data-studio=magnets] #tab-settings .scope-manual input{flex:1;min-width:0}
+html[data-studio=magnets] #tab-settings [data-screening-channel] label.field{display:grid;gap:6px}
+html[data-studio=magnets] #tab-settings [data-screening-channel] label.field>input{width:100%;max-width:none}
+html[data-studio=magnets] #tab-settings .mag-subscription>button{align-self:flex-start}
+html[data-studio=magnets] #tab-settings .mag-subscription>button.primary{align-self:flex-end}
+html[data-studio=magnets] #tab-settings :is(.mag-subscription,[data-screening-channel]) p:empty{display:none}
+html[data-studio=magnets] #tab-settings .settings-card [type=checkbox]:checked{accent-color:var(--edit-edge)}
+html[data-studio=magnets] #tab-inbox [data-inbox-source][aria-pressed=true],html[data-studio=magnets] .mag-controls button[aria-pressed=true]{background:var(--edit-ink);color:white}
+html[data-studio=magnets] #tab-inbox .inbox-item:has(.inbox-select:checked){outline-color:var(--edit-edge)}
+html[data-studio=magnets] .mag-expanded-ticket .wb-detail-body{padding:clamp(12px,2vw,26px)}
+html[data-studio=magnets] .mag-expanded-ticket .wb-node{border-radius:4px;border-color:var(--line)}
+@media(max-width:760px){
+ html[data-studio=magnets] #tab-settings .settings-card[open]:has(>.mag-subscription){grid-template-columns:minmax(0,1fr)}
+ html[data-studio=magnets] #tab-settings #llm-form{grid-template-columns:minmax(0,1fr)}
+}
+html[data-studio=magnets] #tab-settings .settings-card[open]:has(>.mag-subscription){display:block}
+html[data-studio=magnets] #tab-settings .settings-card[open]:has(>.mag-subscription)::details-content{
+ display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;gap:12px
+}
+html[data-studio=magnets] #tab-settings [data-screening-channel] label.field{grid-template-columns:minmax(0,1fr)}
+@media(max-width:760px){
+ html[data-studio=magnets] #tab-settings .settings-card[open]:has(>.mag-subscription)::details-content{grid-template-columns:minmax(0,1fr)}
+}
+html[data-studio=magnets] #tab-settings [data-group=channels] .settings-group-body{padding:10px clamp(12px,2vw,30px) 20px}
+html[data-studio=magnets] #tab-settings [data-group=channels] .settings-card>summary{padding:13px 12px;line-height:1.45;font-weight:650}
+html[data-studio=magnets] #tab-settings [data-group=channels] .settings-card[open]{padding-bottom:16px}
+html[data-studio=magnets] #tab-settings [data-group=channels] :is(.section-title.sr-only,.panel-heading:has(h2.sr-only),.status-slot-fit){display:none}
+html[data-studio=magnets] #tab-settings [data-group=channels] .settings-card>p:empty{display:none}
+html[data-studio=magnets] #tab-settings [data-group=channels] .channel-connect-actions{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0 8px}
+html[data-studio=magnets] #tab-settings [data-group=channels] .settings-card :is(.package-rule-windows){display:grid;grid-template-columns:repeat(auto-fit,minmax(min(130px,100%),1fr));gap:10px}
+html[data-studio=magnets] #tab-settings [data-group=channels] .package-rule-windows label{display:grid;align-content:end;gap:5px;font-size:12px}
+html[data-studio=magnets] #tab-settings [data-group=channels] .package-rule-windows input{width:100%}
+html[data-studio=magnets] #tab-settings [data-group=channels] :is(.cx-connect,#framework-controls,#wx-connection,#channel-screening){max-width:880px;margin-inline:auto}
+html[data-studio=magnets] #tab-settings [data-group=channels] .settings-card:not(:has(>.mag-subscription))[open]::details-content{padding:12px clamp(8px,2vw,28px);background:var(--sheet);border:1px solid var(--line);border-radius:5px}
+html[data-studio=magnets] #tab-settings [data-group=channels] #channel-screening fieldset{min-width:0;border:0;padding:0}
+html[data-studio=magnets] #tab-settings [data-group=channels] .status-slot{min-height:0;height:auto}
+html[data-studio=magnets] #tab-settings [data-group=channels] :is(.setting-note,.cx-hint,.group-pull-status){line-height:1.55;font-size:13px;overflow-wrap:anywhere}
+html[data-studio=magnets] #tab-settings [data-group=channels] [hidden]{display:none!important}
+html[data-studio=magnets] #tab-settings .mag-subscription:has(#cx-subscriptions[hidden])::after{content:'授权后可选择课程';font-size:13px;color:var(--sub)}
+html[data-studio=magnets] #tab-settings .mag-subscription:has(#wx-groups:empty) [data-select-list],html[data-studio=magnets] #tab-settings .mag-subscription:has(#dt-groups:not(:has(input))) [data-select-list]{display:none}
+html[data-studio=magnets] #tab-settings [data-group=channels] :is(.cx-connect,#framework-controls,#wx-connection,#channel-screening){margin-inline:0}
+html[data-studio=magnets] #tab-settings [data-group=channels] .mag-subscription:not(:has(input[type=checkbox]:not([id$="-enabled"]))) button[data-select-list]{display:none}
+html[data-studio=magnets] #tab-settings [data-group=channels] #qq-member-roles{display:flex;flex-wrap:wrap;gap:6px}
+html[data-studio=magnets] #tab-settings [data-group=channels] #qq-member-roles label{display:inline-flex;align-items:center;gap:7px;padding:5px 9px;border:1px solid var(--line);border-radius:4px}
+html[data-studio=magnets] #tab-settings [data-group=channels] #qq-member-roles label:has(:checked){background:var(--edit-tint);color:var(--edit-ink)}
+
+html[data-studio=magnets] #tab-settings:not(.mag-searching)>.settings-group.mag-expanded{grid-row:3}
+html[data-studio=magnets] #tab-settings{
+ --scope-paper:color-mix(in srgb,var(--sheet) 86%,#eabb7b);
+ --rules-paper:color-mix(in srgb,var(--sheet) 89%,#98acbf)
+}
+html[data-studio=magnets] #tab-settings .settings-card[open]:has(>.mag-subscription)::details-content{align-items:stretch}
+html[data-studio=magnets] #tab-settings [data-group=channels] .mag-subscription{background:var(--scope-paper)}
+html[data-studio=magnets] #tab-settings [data-group=channels] .mag-subscription~[data-screening-channel]{background:var(--rules-paper)}
+html[data-studio=magnets] #tab-settings .settings-group-body{
+ font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;font-size:15px;line-height:1.55;color:var(--fg)
+}
+html[data-studio=magnets] #tab-settings [data-group=channels] :is(.mag-subscription>h3,.mag-rules-title){font-size:21px;font-weight:730;line-height:1.35;color:var(--fg)}
+html[data-studio=magnets] #tab-settings .settings-card :is(.llm-field,.llm-label,.field,.preference){font-size:15px;font-weight:600;color:var(--fg)}
+html[data-studio=magnets] #tab-settings [data-group=channels] .package-rule-windows label{font-size:14px;font-weight:600}
+html[data-studio=magnets] #tab-settings [data-group=channels] :is(.setting-note,.cx-hint,.group-pull-status){font-size:14px;color:var(--sub);line-height:1.6}
+html[data-studio=magnets] #tab-settings #groups-connect-link{align-self:flex-start;color:var(--edit-ink);font-weight:650;text-decoration:underline;text-underline-offset:3px}
+html[data-studio=magnets] #tab-settings .settings-card .editor-footer{margin-top:auto}
+html[data-studio=magnets] body .brand #brand-mark{display:block;width:36px;height:36px}
+html[data-studio=magnets] #brand-mark .brand-mark{width:100%;height:100%}
+.mag-note .mag-load-more{align-self:flex-end;margin-top:7px;padding:5px 9px;background:#fff7;border:1px solid #3335;border-radius:4px;font-size:13px}
+html[data-studio=magnets] #tab-settings .settings-card[open]:has(>.mag-subscription)::details-content{align-items:start}
+html[data-studio=magnets] #tab-settings [data-group=channels] :is(.mag-subscription,.mag-subscription~[data-screening-channel]){
+ height:clamp(330px,56dvh,560px);box-sizing:border-box;overflow-y:auto;scrollbar-gutter:stable;overscroll-behavior:contain
+}
+html[data-studio=magnets] #tab-settings [data-group=channels] :is(.mag-subscription,.mag-subscription~[data-screening-channel])>*{flex-shrink:0}
+html[data-studio=magnets] #tab-settings :is(.group-list,.gsel-list){grid-template-columns:repeat(auto-fit,minmax(min(100%,205px),1fr))}
+html[data-studio=magnets] #tab-settings :is(.group-row,.wx-group-row>label.preference,.dt-group-row>label.preference){
+ display:flex;flex-wrap:wrap;justify-content:flex-start;align-content:start;align-items:center;gap:6px;padding:9px;border:1px solid var(--line);border-radius:4px;background:var(--sheet)
+}
+html[data-studio=magnets] #tab-settings .group-meta{display:contents}
+html[data-studio=magnets] #tab-settings .group-name{display:block;order:-1;flex:0 0 100%;font-size:15px;font-weight:650;color:var(--fg);overflow-wrap:anywhere}
+html[data-studio=magnets] #tab-settings :is(.dt-group-row,.wx-group-row){display:grid;grid-template-columns:minmax(0,1fr)}
+html[data-studio=magnets] :is(.start-guide-choices,.cx-courses,.history-groups) label{display:flex;flex-direction:column-reverse;align-items:flex-start;padding:8px;gap:5px;border-bottom:1px solid var(--line)}
+html[data-studio=magnets] #onboarding .start-guide-story{background:#f2dfa9;color:#302a20;border-radius:4px}
+html[data-studio=magnets] #onboarding .start-guide-steps>li{background:var(--paper-raise);border:1px solid var(--line);border-radius:5px;padding:14px 18px;margin-bottom:10px}
+html[data-studio=magnets] #onboarding .start-guide-footer .btn.primary{background:var(--accent-strong);border-color:var(--accent-strong)}
+html[data-theme=cream][data-studio=magnets]{--accent-strong:#774a38;--edit-ink:#774a38;--edit-tint:#f5e7d8}
+html[data-theme=sage][data-studio=magnets]{--accent-strong:#365646;--edit-ink:#365646;--edit-tint:#dce9df}
+html[data-theme=dark][data-studio=magnets]{--accent-strong:#b9cbea;--edit-ink:#344965;--edit-tint:#dee6f2}
+html[data-studio=magnets][data-theme=sage] body:has(#tab-tasks:not([hidden])){--base:#e4ebe2;--sheet:#f6f9f2;--key:#365646;background-color:var(--base)}
+html[data-studio=magnets][data-theme=dark] body:has(#tab-tasks:not([hidden])){--base:#272c31;--sheet:#e9e6dc;--fg:#f4eddf;--sub:#c9c8bf;background-color:var(--base)}
+html[data-studio=magnets][data-theme=dark] :is(.concept-heading h1,.mag-date,.mag-dateline time,.mag-epigraph,.mag-controls button:not([aria-pressed=true])){color:#efeada}
+html[data-studio=magnets][data-theme=dark] .mag-expanded-ticket>.wb-detail{color:#292b26}
+html[data-studio=magnets] #onboarding{max-height:90dvh}
+
+/* Paper, ink and pressure are shared by the board, folders and message list. */
+html[data-studio=magnets] {
+  --press-ease: cubic-bezier(.2,.7,.25,1);
+  --desk-shadow: 0 2px 0 #545a492a, 0 5px 12px -9px #31382f60;
+}
+html[data-studio=magnets] .mag-note {
+  background: #e7e2ee;
+  box-shadow: var(--desk-shadow);
+}
+html[data-studio=magnets] .mag-note:is([data-type=blocked],[data-type=interrupted]) { background: #f2cdb4 }
+html[data-studio=magnets] .mag-note[data-type=review] { background: #dfe6bf }
+html[data-studio=magnets] .mag-note:first-child { background: #f6e3a0 }
+html[data-studio=magnets] .mag-note > h2 { text-wrap: balance; line-height: 1.28 }
+html[data-studio=magnets] .mag-copy { color: #373b32 }
+html[data-studio=magnets] .mag-foot { color: #45493f; border-color: #494d3c40 }
+html[data-studio=magnets] .mag-note .mag-enter { font-weight: 600 }
+html[data-studio=magnets] .mag-day[aria-pressed=true] {
+  outline: 2px solid #244b7c;
+  outline-offset: 1px;
+  position: relative;
+  z-index: 1;
+}
+html[data-studio=magnets] #tab-inbox .inbox-item:has(.inbox-select:checked) {
+  background: color-mix(in srgb,var(--sheet) 91%,var(--edit-edge));
+}
+html[data-studio=magnets] #tab-settings .group-row:has(:checked) {
+  box-shadow: inset 3px 0 var(--edit-edge);
+}
+html[data-studio=magnets] .top-shell .tabs button.active {
+  color: var(--edit-ink);
+  background: var(--edit-tint);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb,var(--edit-ink) 22%,transparent);
+}
+html[data-studio=magnets] :is(.concept-workspace,.top-shell,#tab-inbox,#tab-settings,dialog) :is(button,a,summary):focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+}
+html[data-studio=magnets] #onboarding .start-guide-footer {
+  border-top: 1px solid var(--line);
+  background: var(--paper-raise);
+}
+@media (prefers-reduced-motion:no-preference) {
+  html[data-studio=magnets]:not([data-motion=paused]) :is(.tabs button,.mag-controls button,.btn,.mag-enter,.mag-folder-button::after,[data-inbox-source]) {
+    transition: background-color 140ms ease-out, color 140ms ease-out, transform 140ms var(--press-ease);
+  }
+  html[data-studio=magnets]:not([data-motion=paused]) :is(.btn,.mag-enter,.concept-new,.mag-stud):enabled:active {
+    transform: translateY(1px);
+  }
+  html[data-studio=magnets]:not([data-motion=paused]) :is(dialog[open],.mag-expanded>.settings-group-body,.mag-expanded-ticket>.wb-detail) {
+    animation: desk-open 170ms var(--press-ease);
+  }
+  @keyframes desk-open {
+    from { opacity: .65; transform: translateY(3px) }
+    to { opacity: 1; transform: translateY(0) }
+  }
+}
+@media (hover:hover) and (pointer:fine) {
+  html[data-studio=magnets] .mag-note:has(.mag-open:hover,.mag-enter:hover) .mag-open,
+  html[data-studio=magnets] .mag-folder-button:hover strong {
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: .18em;
+  }
+  html[data-studio=magnets] .tabs button:not(.active):hover,
+  html[data-studio=magnets] .mag-controls button:not([aria-pressed=true]):hover {
+    background: color-mix(in srgb,currentColor 8%,transparent);
+  }
+}
+
+@media (min-width:761px) {
+  /* With four tickets the last paper fills the remaining space beside the lead. */
+  .mag-grid:not(:has(.mag-expanded-ticket))>.mag-note:nth-child(4):last-child { grid-column: span 2 }
+}
+html[data-studio=magnets] #onboarding .start-guide-story {
+  background: color-mix(in srgb,var(--paper-raise) 68%,#e5c479);
+  align-content: start;
+  color: var(--ink);
+}
+html[data-studio=magnets] #onboarding .start-guide-steps>li {
+  padding: clamp(12px,1.3vw,20px);
+  border-inline: 0;
+  border-radius: 0;
+  border-top: 0;
+  margin: 0;
+}
+html[data-studio=magnets] #onboarding .start-guide-steps>li:last-child { border-bottom: 0 }
+
+.mag-expanded-ticket .wb-ticket-tasks,
+.mag-expanded-ticket .wb-ticket-tasks > .wb-box {
+  grid-column: 1 / -1;
+  justify-self: stretch;
+  width: 100%;
+  box-sizing: border-box;
+}
+.mag-expanded-ticket .wb-ticket-tasks .wb-copy,
+.mag-expanded-ticket .wb-ticket-tasks .wb-approval { max-inline-size: none; width: 100% }
+.mag-expanded-ticket .wb-ticket-tasks .wb-approval button { justify-self: end }
+
+#announce-bell { position: relative; width: 38px; height: 38px }
+#announce-bell.has-pending::after {
+  content: ""; position: absolute; top: 4px; right: 4px;
+  width: 8px; height: 8px; background: #c84035; border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--paper-raise);
+}
+#announce-work-items { display: grid; gap: 0; max-height: 42dvh; overflow: auto }
+#announce-work-items[hidden] { display: none }
+#announce-work-items h3 { font-size: 14px; margin: 4px 0 8px }
+.bell-work-row { padding: 10px 3px; text-align: start; background: transparent; color: var(--ink); border: 0; border-bottom: 1px solid var(--line); cursor: pointer }
+.bell-work-row:hover { text-decoration: underline }
+#onboarding .start-guide-channel { padding: 15px; gap: 12px; background: var(--paper-raise); border-radius: 5px }
+#onboarding .start-guide-channel-header p, #onboarding .guide-scope-empty { font-size: 13px; color: var(--dim); margin: 0 }
+#onboarding .start-guide-channel > .start-guide-actions > button:first-child { background: var(--accent-strong); color: var(--on-accent) }
+#onboarding .guide-scope { border-top: 1px solid var(--line); padding-top: 12px }
+#onboarding .guide-scope-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px }
+#onboarding .guide-scope-head h5 { font: inherit; font-weight: 650; margin: 0 }
+#onboarding .start-guide-choices:not(:empty) + .guide-scope-empty { display: none }
+
+html[data-studio=magnets][data-theme=light] body:is([data-tab],:has(#tab-tasks:not([hidden]))) {
+  --base:#e6eff6; --sheet:#f7fbff; --fg:#203447; --sub:#4b6274; --key:#355c7c;
+  --paper:var(--base); --paper-raise:var(--sheet); --ink:var(--fg); --dim:var(--sub);
+  --edit-ink:#315c7f; --edit-tint:#deedf8; --edit-edge:#acc9df;
+  --accent-strong:var(--key); --selection-bg:#d4e6f4; background-color:var(--base);
+}
+html[data-studio=magnets] #tab-inbox .inbox-channel-panel {
+  --calendar-accent:#935019; --calendar-tint:#f6dfa7; --selection-bg:var(--calendar-tint);
+}
+html[data-studio=magnets] #inbox-calendar button[aria-current=date] {color:#784113;background:var(--calendar-tint)}
+html[data-studio=magnets] #inbox-calendar button[aria-pressed=true],
+html[data-studio=magnets] #tab-inbox [data-inbox-source][aria-pressed=true],
+html[data-studio=magnets] #inbox-calendar #inbox-month-toggle[aria-expanded=true] {background:var(--calendar-accent);color:white}
+html[data-studio=magnets] #inbox-calendar button:focus-visible {outline:2px solid var(--calendar-accent);outline-offset:1px}
+html[data-studio=magnets] #inbox-calendar :is(#inbox-month-toggle,#inbox-calendar-prev,#inbox-calendar-next),
+html[data-studio=magnets] :is(#cal-prev,#cal-next) {
+  display:inline-grid;place-items:center;padding:0;font-size:0;line-height:1;min-width:28px;height:30px;
+}
+html[data-studio=magnets] :is(#cal-prev,#cal-next) svg {display:none}
+html[data-studio=magnets] {
+  --fold-arrow:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath d='m4 13 6-6 6 6' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  --select-arrow:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath d='m4 7 6 6 6-6' fill='none' stroke='%2355626c' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+html[data-studio=magnets] :is(#inbox-month-toggle,#inbox-calendar-prev,#inbox-calendar-next,#cal-prev,#cal-next) {position:relative}
+html[data-studio=magnets] :is(#inbox-month-toggle,#inbox-calendar-prev,#inbox-calendar-next,#cal-prev,#cal-next)::after,
+html[data-studio=magnets] .mag-folder-button::after,
+html[data-studio=magnets] #tab-settings .settings-card>summary::after,
+html[data-studio=magnets] details.section>summary::after {
+  content:'';width:17px;height:17px;box-sizing:border-box;border:0;background:currentColor;
+  mask:var(--fold-arrow) center / contain no-repeat;
+  transform:rotate(var(--arrow-angle,180deg));align-self:center;
+}
+html[data-studio=magnets] :is(#inbox-month-toggle,#inbox-calendar-prev,#inbox-calendar-next,#cal-prev,#cal-next)::after {
+  position:absolute;inset:0;margin:auto;
+}
+html[data-studio=magnets] .mag-folder-button::after {top:50%;translate:0 -50%}
+html[data-studio=magnets] :is(#inbox-calendar-prev,#cal-prev) {--arrow-angle:-90deg}
+html[data-studio=magnets] :is(#inbox-calendar-next,#cal-next) {--arrow-angle:90deg}
+html[data-studio=magnets] :is(.mag-folder-button,#inbox-month-toggle)[aria-expanded=true],
+html[data-studio=magnets] details[open]>summary {--arrow-angle:0deg}
+html[data-studio=magnets] select:not([multiple]):not([size]),
+html[data-studio=magnets] #inbox-calendar select {
+  appearance:none;background-image:var(--select-arrow);
+  background-size:14px;background-repeat:no-repeat;background-position:right 8px center;padding-inline-end:29px;
+}
+html[data-studio=magnets] #inbox-calendar select {background-position:right 1px center;padding-inline-end:16px}
+@media (forced-colors:active) {
+  html[data-studio=magnets] select:not([multiple]):not([size]),html[data-studio=magnets] #inbox-calendar select {appearance:auto;background-image:none}
+}
+
+html[data-studio=magnets] .inbox-day {--day-paper:#e8bd70}
+html[data-studio=magnets] .inbox-day[data-paper=mint] {--day-paper:#97cbb0}
+html[data-studio=magnets] .inbox-day[data-paper=iris] {--day-paper:#baa8d7}
+html[data-studio=magnets] .inbox-day[data-paper=sky] {--day-paper:#92bddc}
+html[data-studio=magnets] #tab-inbox .inbox-item {
+  --paper-weight:29%;
+  --card-paper:color-mix(in srgb,var(--day-paper) var(--paper-weight),var(--sheet));
+  background:var(--card-paper);
+  border-inline-start-color:color-mix(in srgb,var(--day-paper) 72%,var(--fg));
+}
+html[data-studio=magnets] #tab-inbox .inbox-day-items>.inbox-item:nth-child(3n+2) {--paper-weight:18%}
+html[data-studio=magnets] #tab-inbox .inbox-day-items>.inbox-item:nth-child(3n) {--paper-weight:39%}
+html[data-studio=magnets] .inbox-content>summary::before {
+  width:14px;height:14px;margin:0;border:0;background:currentColor;
+  mask:var(--fold-arrow) center / contain no-repeat;transform:rotate(90deg);
+}
+html[data-studio=magnets] .inbox-content[open]>summary::before {transform:rotate(180deg)}
+
+html[data-studio=magnets] #tab-inbox .inbox-content[open]>summary {background:var(--card-paper)}
+html[data-studio=magnets] #tab-inbox .inbox-item:has(.inbox-select:checked) {--card-paper:color-mix(in srgb,var(--sheet) 91%,var(--edit-edge)); background:var(--card-paper)}

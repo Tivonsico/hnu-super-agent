@@ -85,8 +85,7 @@
 | `NOTICEHUB_NAPCAT_API_TOKEN` | 空 | 留空自动复用 OneBot token |
 | `NOTICEHUB_NAPCAT_QR_PATH` | 空 | 二维码文件路径，留空用 `<数据目录>/qrcode.png` |
 | `NOTICEHUB_HTTP_TIMEOUT` | `15` | 调 NapCat 的超时秒数 |
-| `NOTICEHUB_CATCHUP_ENABLED` | `1` | 断点补采 |
-| `NOTICEHUB_CATCHUP_HOURS` / `_COUNT` / `_INTERVAL_MINUTES` | `24` / `50` / `30` | 补多久、每次拉多少、隔多久拉一次 |
+| `NOTICEHUB_CATCHUP_COUNT` | `50` | QQ Framework 在线轮询每页读取条数 |
 
 ## 数据、附件、网页
 

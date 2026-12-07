@@ -180,7 +180,14 @@ def ensure_execution_runtime(runtime_dir=None, *, message_url, port=DEFAULT_PORT
     root = Path(runtime_dir).expanduser().resolve() if runtime_dir else runtime_directory()
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     url = f"http://127.0.0.1:{port}"
-    expected = {"id": hashlib.sha256(str(root).encode()).hexdigest(), "messageServiceUrl": message_url}
+    legacy = {"id": hashlib.sha256(str(root).encode()).hexdigest(), "messageServiceUrl": message_url}
+    model_path = Path(model_env_file).resolve() if model_env_file else None
+    # Include the path, so editing the same file takes effect without replacing
+    # the shared host, while changing profiles cannot silently reuse the old one.
+    expected = {
+        **legacy,
+        "id": hashlib.sha256(json.dumps([str(root), str(model_path) if model_path else None]).encode()).hexdigest(),
+    }
     if web_token is not None or not (root / "callback.token").exists():
         _save_callback_token(root, web_token or os.environ.get("NOTICEHUB_WEB_TOKEN", ""))
     from main import acquire_lock
@@ -200,15 +207,20 @@ def ensure_execution_runtime(runtime_dir=None, *, message_url, port=DEFAULT_PORT
             return url
         with socket.socket() as sock:
             if sock.connect_ex(("127.0.0.1", port)) == 0:
+                if _identity(url, legacy):
+                    raise RuntimeError("执行端仍在使用旧配置，请退出执行端后重启 SuperDot。")
                 raise RuntimeError(f"端口 {port} 已由其他进程或其他项目使用")
         cli = _command()
         patch = _prepare(root, message_url)
-        env = {k: v for k,v in os.environ.items() if k in
-               ("HOME", "PATH", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP", "SystemRoot", "USERPROFILE")}
+        env_names = {"HOME", "PATH", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP", "SystemRoot", "USERPROFILE"}
+        if os.name == "nt":
+            # Python normalizes Windows environment keys to uppercase.
+            env_names = {name.upper() for name in env_names} | {"COMSPEC", "PATHEXT"}
+        env = {k: v for k, v in os.environ.items() if k in env_names}
         env.update(DSH_HOME=str(root / "dsh"), SUPERDOT_RUNTIME_ID=expected["id"],
                    SUPERDOT_CALLBACK_TOKEN_FILE=str(root / "callback.token"))
-        if model_env_file:
-            env["SUPERDOT_MODEL_ENV_FILE"] = str(Path(model_env_file).resolve())
+        if model_path:
+            env["SUPERDOT_MODEL_ENV_FILE"] = str(model_path)
         endpoint_file = root / "model-endpoint.txt"
         if endpoint_file.is_file():
             endpoint = endpoint_file.read_text().strip()

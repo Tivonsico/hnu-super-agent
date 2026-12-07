@@ -423,23 +423,24 @@ class PageStructureTest(unittest.TestCase):
         self.assertIn("var SETTINGS_GROUPS = [", PAGE_HTML)
         groups_block = PAGE_HTML.split("var SETTINGS_GROUPS = [", 1)[1].split("];", 1)[0]
         keys = re.findall(r'key: "([a-z]+)"', groups_block)
-        self.assertEqual(keys, ["ai", "channels", "push", "appearance", "system"])
+        self.assertEqual(keys, ["ai", "channels", "memory", "push", "appearance", "system"])
         sections = [re.findall(r'"([a-z-]+)"', chunk) for chunk in re.findall(r"anchors: \[([^\]]*)\]", groups_block)]
         self.assertEqual(sections[1], [
             "rules", "qq", "groups", "wechat", "wechat-subscriptions",
             "dingtalk", "dingtalk-subscriptions", "chaoxing", "chaoxing-subscriptions", "setup",
         ])
-        self.assertEqual(sections[2], ["push", "calendar", "mobile"])
-        self.assertEqual(sections[3], ["appearance"])
+        self.assertEqual(sections[2], ["memory"])
+        self.assertEqual(sections[3], ["push", "calendar", "mobile"])
+        self.assertEqual(sections[4], ["appearance"])
         self.assertEqual(sections[-1], ["onboarding", "health", "backup", "hosting"])
-        nav_groups = re.findall(r'<details(?: open)?><summary class="grp">([^<]+)</summary><nav>(.*?)</nav></details>', PAGE_HTML, re.S)
-        for title, expected in (
-            ("渠道与规则", sections[1]), ("手机通知设置", sections[2]),
-            ("外观设置", sections[3]), ("系统设置", ["health", "backup", "hosting"]),
-        ):
-            matches = [markup for label, markup in nav_groups if label == title]
-            self.assertEqual(len(matches), 1)
-            self.assertEqual(re.findall(r'data-goto="([a-z-]+)"', matches[0]), expected)
+        nav = PAGE_HTML.split('<aside class="settings-subnav"', 1)[1].split('</aside>', 1)[0]
+        for key, label in (("qq", "QQ"), ("wechat", "微信"), ("dingtalk", "钉钉"), ("chaoxing", "学习通")):
+            self.assertIn(f'data-goto="{key}">{label} 接入</button>', nav)
+        self.assertLess(nav.index('data-settings-group="channels"'), nav.index('data-goto="memory"'))
+        self.assertLess(nav.index('data-goto="memory"'), nav.index('data-settings-group="push"'))
+        for group in ("channels", "push", "system"):
+            self.assertIn(f'aria-controls="settings-nav-{group}"', nav)
+            self.assertIn(f'<nav id="settings-nav-{group}" hidden>', nav)
         anchors = [anchor for section in sections for anchor in section]
         self.assertEqual(len(anchors), len(set(anchors)), "同一张卡不许落进两个组")
         # 每个导航项都得有归属，否则点了导航会被滚到一张没分组的卡上。
@@ -449,17 +450,10 @@ class PageStructureTest(unittest.TestCase):
         # 「托管状态」是实时摘要、没有导航项，不进组。
         self.assertNotIn('"hosting-status"', groups_block)
         self.assertNotIn('data-goto="insights"', PAGE_HTML)
-        # 折叠是 details/summary，键盘可开可关；展开状态存内存，重渲染后不回弹。
         self.assertIn("group.className = 'settings-group';", PAGE_HTML)
-        self.assertIn("group.open = groupOpen[spec.key] === undefined ? spec.open === true : groupOpen[spec.key];", PAGE_HTML)
-        self.assertIn("#tab-settings .settings-group>summary{", PAGE_HTML)
-        # 跳转前先摊开目标所在的组，否则滚到一个收起来的组上什么也看不到。
-        self.assertIn("function openGroupFor(el) {", PAGE_HTML)
-        self.assertIn("openGroupFor(el);", PAGE_HTML)
-        # settings.js 每次重建面板都换一个 render 号，分组脚本据此丢掉上一轮的旧卡片；
-        # 少了这句，重建后组里留着孤儿卡、页面里同时存在两份同锚点面板。
-        self.assertIn("root.setAttribute('data-render', String(Date.now()) + '-' + String(++settingsRenderSeq));", PAGE_SOURCE)
-        self.assertIn("var render = body.getAttribute('data-render') || '';", PAGE_HTML)
+        self.assertIn("group.scrollIntoView({block:'start'", PAGE_HTML)
+        self.assertIn("links.hidden = false;", PAGE_HTML)
+        self.assertIn("openSettingsCard(target)", PAGE_HTML)
 
     def test_motion_switch_lives_only_in_appearance(self) -> None:
         # 快捷操作里不再有暂停动效按钮；设置里只有「外观」一处开关。
@@ -676,13 +670,12 @@ class DashboardThemeTest(unittest.TestCase):
         light, dark = sorted((luminance(foreground), luminance(background)), reverse=True)
         return (light + 0.05) / (dark + 0.05)
 
-    def test_console_uses_cream_independent_of_browser_and_system_theme(self) -> None:
-        self.assertIn('<html lang="zh-CN" data-theme="cream">', PAGE_HTML)
+    def test_console_defaults_to_cream_and_applies_saved_theme(self) -> None:
+        self.assertRegex(PAGE_HTML, r'<html\b[^>]*\bdata-theme="cream"(?:\s|>)')
         head = PAGE_HTML.split("</head>", 1)[0].split("<style>", 1)[0]
-        self.assertIn('name="theme-color" content="#F5F1E8"', head)
-        self.assertNotIn("nh_theme", head)
+        self.assertIn("applyConsoleTheme(uiPreferences.theme)", head)
         self.assertNotIn("prefers-color-scheme", head)
-        self.assertNotIn('id="pref-theme"', PAGE_SOURCE)
+        self.assertIn('id="pref-theme"', PAGE_SOURCE)
 
     def test_history_cancel_control_tracks_cancelled_terminal_state(self) -> None:
         self.assertIn('<button id="history-cancel" class="btn" type="button" hidden>取消导入</button>', PAGE_SOURCE)
@@ -1366,7 +1359,8 @@ class DashboardThemeTest(unittest.TestCase):
 
 
     def test_setup_wizard_and_group_status_are_wired(self) -> None:
-        self.assertIn('id="platform-setup-wizard"', PAGE_SOURCE)
+        self.assertNotIn('id="platform-setup-wizard"', PAGE_SOURCE)
+        self.assertIn('window.openSuperDotStartGuide();', PAGE_SOURCE)
         # 「还有 N 项没配好」不再占页头横幅：走右上角悬浮通知 + 详情弹窗。
         self.assertNotIn('id="platform-setup-banner"', PAGE_SOURCE)
         self.assertNotIn('id="platform-setup-panel"', PAGE_SOURCE)
@@ -1394,8 +1388,7 @@ class DashboardThemeTest(unittest.TestCase):
         self.assertNotIn("window.setTimeout(function(){var target=document.getElementById(id)", PAGE_SOURCE)
         # 横幅文案由「未配好那几行」的名字拼出来：名字来自同一个 platformRows，不另起一份推导。
         self.assertIn("setupRows.map(function(row){return row.name;}).join('、')", PAGE_SOURCE)
-        self.assertIn("title:'还有 '+setupRows.length+' 项没配好'", PAGE_SOURCE)
-        self.assertIn("暂不可用（开发中）", PAGE_SOURCE)
+        self.assertIn("title:'还有 '+setupRows.length+' 项待配置'", PAGE_SOURCE)
 
     def test_dashboard_notices_and_layout_regressions(self) -> None:
         # 公告横幅已并进右上角悬浮通知：公告弹窗只让位给首装向导、升级引导页与欢迎框，不再等页头横幅。
@@ -1867,22 +1860,18 @@ class DashboardThemeTest(unittest.TestCase):
     def test_hosting_shortcut_and_onboarding_journey_are_wired(self) -> None:
         self.assertIn('id="host-state"', PAGE_SOURCE)
         self.assertIn('id="host-quick"', PAGE_SOURCE)
-        self.assertIn('id="journey"', PAGE_SOURCE)
-        self.assertIn('id="journey-steps"', PAGE_SOURCE)
-        self.assertIn('id="journey-action"', PAGE_SOURCE)
-        self.assertIn('id="journey-dismiss"', PAGE_SOURCE)
+        self.assertNotIn('id="journey"', PAGE_HTML)
+        self.assertIn('id="guide-rule-fields"', PAGE_HTML)
+        self.assertIn("window.openSuperDotStartGuide = openGuide", PAGE_SCRIPT)
+        self.assertIn("await request('/api/settings/screening', rule)", PAGE_SCRIPT)
         self.assertIn("function fetchHostingStatus()", PAGE_SOURCE)
         self.assertIn("api('/api/hosting/'+desired", PAGE_SOURCE)
         self.assertIn("status.hosting_active", PAGE_SOURCE)
         self.assertIn("status.napcat_running", PAGE_SOURCE)
         self.assertIn("status.napcat_online", PAGE_SOURCE)
-        self.assertIn("Number(status.groups_selected||0)>0", PAGE_SOURCE)
-        self.assertIn("Array.isArray(info.calendars)&&info.calendars.length", PAGE_SOURCE)
-        self.assertIn("localStorage.getItem('qq_digest_journey_hidden')", PAGE_SOURCE)
         self.assertIn("window.setInterval(fetchHostingStatus, 10000)", PAGE_SOURCE)
         self.assertIn("initPinnedResize();", PAGE_SOURCE)
-        self.assertIn("initJourney();", PAGE_SOURCE)
-        self.assertLess(PAGE_HTML.index('id="journey"'), PAGE_HTML.index('id="action-feedback"'))
+        self.assertIn('id="platform-setup-rerun"', PAGE_SCRIPT)
 
     def test_calendar_month_turn_and_event_titles_are_explained(self) -> None:
         css = self._current_stylesheet()
@@ -3836,18 +3825,18 @@ class TaskApiTest(unittest.TestCase):
 
     def test_wechat_groups_include_suggestions_and_preserve_existing_fields(self) -> None:
         self.settings.llm_enabled = False
-        self.settings.wechat_group_whitelist = ("w1",)
-        self.settings.wechat_group_aliases = {"w1": "学院通知"}
-        self.store.insert_message(msg_id="w-sample", source="wechat", group_id="w1", group_name="课程通知群", content="本周课程安排", received_at=NOW)
+        self.settings.wechat_group_whitelist = ("w1@chatroom",)
+        self.settings.wechat_group_aliases = {"w1@chatroom": "学院通知"}
+        self.store.insert_message(msg_id="w-sample", source="wechat", group_id="w1@chatroom", group_name="课程通知群", content="本周课程安排", received_at=NOW)
         with mock.patch("noticehub.web.webapp.wechat_locate_storage", return_value=Path(self.tmp.name)), mock.patch(
-            "noticehub.web.webapp.wechat_group_names", return_value={"w1": "课程通知群", "w2": "社团活动群"}
+            "noticehub.web.webapp.wechat_group_names", return_value={"w1@chatroom": "课程通知群", "w2@chatroom": "社团活动群"}
         ):
             result = self._get("/api/wechat/groups", "secret")
         self.assertTrue(result["ok"])
         self.assertEqual(result["suggest_source"], "heuristic")
-        first = next(row for row in result["groups"] if row["id"] == "w1")
+        first = next(row for row in result["groups"] if row["id"] == "w1@chatroom")
         self.assertEqual({key: first[key] for key in ("id", "name", "alias", "selected")}, {
-            "id": "w1", "name": "课程通知群", "alias": "学院通知", "selected": True,
+            "id": "w1@chatroom", "name": "课程通知群", "alias": "学院通知", "selected": True,
         })
         self.assertEqual(first["category"], "course")
         self.assertTrue(first["suggested"])
@@ -5381,12 +5370,12 @@ class TaskApiTest(unittest.TestCase):
     def test_ui_preferences_survive_reopen_and_migration_never_overwrites_saved_values(self) -> None:
         path = "/api/settings/ui"
         self.assertEqual(self._get(path, "secret")["preferences"], {})
-        self._post(path, {"patch": {"motion": "paused", "font_scale": "large",
+        self._post(path, {"patch": {"motion": "paused", "font_scale": "large", "theme": "dark",
                                    "hidden_orders": {"ticket:visible": False}}})
         self._post(path, {"migrate": True, "patch": {"motion": "on", "pinned_height": 350,
                                                     "hidden_orders": {"ticket:visible": True, "ticket:archived": True}}})
         self._post(path, {"patch": {"hidden_orders": {"ticket:other": True}}})
-        expected = {"motion": "paused", "font_scale": "large", "pinned_height": 350,
+        expected = {"motion": "paused", "font_scale": "large", "theme": "dark", "pinned_height": 350,
                     "hidden_orders": {"ticket:visible": False, "ticket:archived": True, "ticket:other": True}}
         self.assertEqual(Store(self.store.path).ui_preferences(), expected)
         self.assertEqual(self._get(path, "secret")["preferences"], expected)
@@ -5405,9 +5394,9 @@ class TaskApiTest(unittest.TestCase):
 
         def import_batch(settings, store, **kwargs):
             store.insert_message(msg_id="imported-notice", group_id=group, content=body,
-                                 source="onebot-catchup", received_at="2026-11-22T10:00:00")
+                                 source="onebot-catchup", received_at="2026-11-22T10:00:00", history_only=True)
             store.insert_message(msg_id="imported-chatter", group_id=group, content="哈哈",
-                                 source="onebot-catchup", received_at="2026-11-22T10:01:00")
+                                 source="onebot-catchup", received_at="2026-11-22T10:01:00", history_only=True)
             return {"ok": True, "inserted": 2}
 
         with mock.patch.object(webapp.catchup, "backfill_range", side_effect=import_batch):
@@ -5422,6 +5411,36 @@ class TaskApiTest(unittest.TestCase):
             self.assertTrue(status["result"]["ok"])
         feed = self._get("/api/inbox?feed=packages&source=qq", "secret")
         self.assertEqual([item["msg_id"] for item in feed["items"]], ["imported-notice"])
+
+    def test_qq_history_http_replay_keeps_delivered_package_and_routes_only_missing_trigger(self):
+        from tests.test_catchup import NOW as stamp, PagedNapCat, history_message
+        self.settings.group_whitelist = ("12345",)
+        self.store.save_package_rule({"group_ids": ["12345"]})
+        first = history_message("delivered", group="12345", minutes_ago=80, sender={"role": "admin"})
+        second = history_message("missing", group="12345", minutes_ago=15, sender={"role": "admin"})
+        payload = {"source": "qq", "groups": ["12345"], "since": "2026-09-28", "until": "2026-09-29"}
+        def restore(messages):
+            with mock.patch("noticehub.receivers.qq.history._napcat", return_value=PagedNapCat([messages])):
+                self.assertTrue(self._post("/api/history/fetch", payload)["started"])
+                for _ in range(100):
+                    job = self._get("/api/history/fetch/status", "secret")
+                    if not job["running"]:
+                        break
+                    time.sleep(.01)
+                self.assertFalse(job["running"])
+                self.assertTrue(job["result"]["ok"])
+                return job["result"]["inserted"]
+        self.assertEqual(restore([first]), 1)
+        delivered = self.store.next_package_delivery()
+        self.assertTrue(self.store.acknowledge_package_delivery(
+            delivered, {"code": "OK", "package_ref": {"id": delivered}}, stamp))
+        self.assertEqual(restore([second, first]), 1)
+        pending = self.store.next_package_delivery()
+        self.assertIsNotNone(pending)
+        self.assertNotEqual(pending, delivered)
+        self.assertEqual(restore([second, first]), 0)
+        self.assertEqual(self.store.next_package_delivery(), pending)
+        self.assertEqual(len(self.store.list_message_packages()), 2)
 
     def test_history_dispatches_by_channel_and_deduplicates_only_dated_subscribed_records(self) -> None:
         from noticehub.receivers import local_history
@@ -5458,7 +5477,7 @@ class TaskApiTest(unittest.TestCase):
                         self.assertEqual(status["result"]["scanned"], 1)
                     self.assertEqual(reader.call_args.args[1:4], (channel, ["s1"], dt.datetime(2026, 11, 22)))
                 feed = self._get(f"/api/inbox?feed=packages&source={channel}", "secret")
-                self.assertEqual([item["msg_id"] for item in feed["items"]], [f"{channel}:valid"])
+                self.assertEqual([item["trigger_msg_id"] for item in feed["items"]], [f"{channel}:valid"])
 
     def test_history_job_reports_progress_and_excludes_a_second_import(self) -> None:
         history_started = threading.Event()
@@ -5480,7 +5499,7 @@ class TaskApiTest(unittest.TestCase):
             self.assertTrue(status["running"])
             self.assertEqual((status["done"], status["total"], status["stage"]), (1, 2, "history"))
             for path, payload in (
-                ("/api/history/fetch", {"groups": ["g1"]}),
+                ("/api/history/fetch", {"groups": ["g1"], "since": "2026-10-01", "until": "2026-10-02"}),
             ):
                 request = urllib.request.Request(self.base + path, data=json.dumps(payload).encode(), headers={"X-Token": "secret", "Content-Type": "application/json"}, method="POST")
                 with self.assertRaises(urllib.error.HTTPError) as context:
@@ -5496,7 +5515,7 @@ class TaskApiTest(unittest.TestCase):
             self.assertFalse(status["running"])
             self.assertEqual(status["result"]["inserted"], 3)
             self.assertEqual(backfill_mock.call_args.kwargs["since"], dt.datetime(2026, 10, 1))
-            self.assertEqual(backfill_mock.call_args.kwargs["until"], dt.datetime(2026, 10, 2, 23, 59, 59))
+            self.assertEqual(backfill_mock.call_args.kwargs["until"], dt.datetime(2026, 10, 2, 23, 59, 59, 999999))
 
         history_release.set()
 
@@ -5926,21 +5945,9 @@ class TaskApiTest(unittest.TestCase):
         self.assertTrue(result["ok"], result)
         self.assertTrue(result["task_id"], "收件箱藏起来不等于这条不存在，转待办必须仍能找到它")
 
-    def test_catchup_settings_round_trip_existing_keys_and_preserves_env(self) -> None:
-        env_path = Path(self.tmp.name) / ".env"
-        env_path.write_text("QQ_DIGEST_CATCHUP_ENABLED=0\nQQ_DIGEST_CATCHUP_HOURS=24\nKEEP=yes\n", encoding="utf-8")
-        self.server.settings.env_file = env_path
-        self.assertEqual(self._get("/api/settings", "secret")["catchup_hours"], 24)
-        result = self._post("/api/settings", {"catchup_enabled": True, "catchup_hours": 72})
-        self.assertTrue(result["ok"])
-        self.assertTrue(result["catchup_enabled"])
-        self.assertEqual(result["catchup_hours"], 72)
-        self.assertFalse(self.settings.catchup_enabled)
-        self.assertEqual(self.settings.catchup_hours, 24)
-        saved = self._get("/api/settings", "secret")
-        self.assertTrue(saved["catchup_enabled"])
-        self.assertEqual(saved["catchup_hours"], 72)
-        self.assertEqual(env_path.read_text(encoding="utf-8"), "NOTICEHUB_CATCHUP_ENABLED=1\nNOTICEHUB_CATCHUP_HOURS=72\nKEEP=yes\n")
+    def test_history_fetch_requires_both_dates_for_qq(self) -> None:
+        code, _, _ = self._raw_request("/api/history/fetch", "POST", {"source": "qq", "groups": ["g1"]})
+        self.assertEqual(code, 400)
 
     def test_lab_rules_setting_round_trip_and_hot_apply(self) -> None:
         """自动整理规则开关：勾选即存 QQ_DIGEST_LAB_RULES，当次生效，回读一致。"""
@@ -7702,7 +7709,7 @@ function scenarioFirewallScriptDownloadFailureHint() {
 }
 
 function extractColdStartModule(env) {
-  const parts = ['scrollTargetIntoView', 'applyNapcatQrState', 'updateColdStartGuide', 'setColdStartTasks', 'setColdStartQq', 'pointToConnect']
+  const parts = ['scrollTargetIntoView', 'applyNapcatQrState', 'updateColdStartGuide', 'setColdStartTasks', 'setColdStartQq']
     .map((name) => extractFunction(page, name)).join('\n');
   const prelude = "var COLD_KEY = 'nh_coldstart_guide_closed';\n"
     + "var coldState = {tasks: null, qqOnline: false};\n"
@@ -7711,7 +7718,7 @@ function extractColdStartModule(env) {
     + "function motionIsPaused() { return motionFrozen; }\n";
   const factory = new Function('document', 'window', 'localStorage',
     prelude + parts
-    + '\nreturn {applyNapcatQrState: applyNapcatQrState, updateColdStartGuide: updateColdStartGuide, setColdStartTasks: setColdStartTasks, setColdStartQq: setColdStartQq, pointToConnect: pointToConnect, freezeMotion: function (v) { motionFrozen = v; }};');
+    + '\nreturn {applyNapcatQrState: applyNapcatQrState, updateColdStartGuide: updateColdStartGuide, setColdStartTasks: setColdStartTasks, setColdStartQq: setColdStartQq, freezeMotion: function (v) { motionFrozen = v; }};');
   return factory(env.document, env.window, env.localStorage);
 }
 
@@ -7746,148 +7753,11 @@ function scenarioColdStartGuide() {
   mod.applyNapcatQrState(true);
   checks.push(['已启动 → 说明保持不动（由 refreshQr 收尾）', note.hidden === false && note.textContent.indexOf('还没启动 NapCat') === 0]);
 
-  mod.setColdStartQq(false);
-  mod.setColdStartTasks(0);
-  mod.pointToConnect();
-  const box = env.elements['qrbox'];
-  const panel = env.elements['connect'];
-  checks.push(['引导点击后滚到二维码块', !!box.scrollOptions && box.scrollOptions.block === 'center']);
-  checks.push(['滚动同时高亮 QQ 接入卡片', panel.classList.contains('is-spotlight')]);
-
-  mod.freezeMotion(true);
-  panel.classList.remove('is-spotlight');
-  box.scrollOptions = null;
-  mod.pointToConnect();
-  checks.push(['减少动效时仍然滚动', !!box.scrollOptions && box.scrollOptions.behavior === 'auto']);
-  checks.push(['减少动效时不脉冲', panel.classList.contains('is-spotlight') === false]);
-
   const failed = checks.filter((row) => !row[1]);
   return {
     pass: failed.length === 0,
     detail: failed.length ? failed.map((row) => row[0]).join('；') : '冷启动引导 12 项检查全部通过',
   };
-}
-
-function extractWizardModule(env, options) {
-  options = options || {};
-  // 只取这个闭包里跟弹窗互斥有关的两个函数；s1/s2/s3/s4、w、公网定时器由外面注入同名变量模拟 page.html 的闭包。
-  const parts = ['openWizard', 'closeWizard'].map((name) => extractFunction(page, name)).join('\n');
-  const prelude = "var WKEY = 'nh_setup_wizard_seen';\n"
-    + "var w = document.getElementById('platform-setup-wizard');\n"
-    + "var s1 = document.getElementById('platform-setup-step-1');\n"
-    + "var s2 = document.getElementById('platform-setup-step-2');\n"
-    + "var s3 = document.getElementById('platform-setup-step-3');\n"
-    + "var s4 = document.getElementById('platform-setup-step-4');\n"
-    + "var wizardTunnel = { timer: null };\n"
-    + "function pubTunnelStop(ui) { if (ui && ui.timer !== null) { window.clearInterval(ui.timer); ui.timer = null; } }\n"
-    + "function pubTunnelSync() { return Promise.resolve({}); }\n"
-    + "var wizardSearch = " + JSON.stringify(options.search || '') + ";\n"
-    + "function show(step) { s1.hidden = step !== 1; s2.hidden = step !== 2; s4.hidden = step !== 4; s3.hidden = step !== 3; }\n"
-    + "function refreshBanner() {}\n"
-    + "var location = { search: wizardSearch };\n";
-  const factory = new Function('document', 'window', 'localStorage',
-    prelude + parts + '\nreturn {openWizard: openWizard, closeWizard: closeWizard};');
-  return factory(env.document, env.window, env.localStorage);
-}
-
-function scenarioOnboardingWizardMutex() {
-  const store = {};
-  const env = makeEnv(
-    ['platform-setup-wizard', 'platform-setup-step-1', 'platform-setup-step-2', 'platform-setup-step-3', 'platform-setup-step-4', 'onboarding', 'announce-modal'],
-    { storage: store },
-  );
-  const mod = extractWizardModule(env);
-  const checks = [];
-  const onboarding = env.elements['onboarding'];
-  // 模拟 initOnboarding：欢迎框按服务端 required 先弹出来（带着 NapCat 封号风险提示）。
-  onboarding.hidden = false;
-
-  mod.openWizard();
-  checks.push(['打开向导不主动藏掉欢迎框（封号风险提示不能丢）', onboarding.hidden === false]);
-  checks.push(['向导本身要显示', env.elements['platform-setup-wizard'].hidden === false]);
-
-  mod.closeWizard();
-  checks.push(['关掉向导后欢迎框仍在（首装就能看到风险提示）', onboarding.hidden === false]);
-  checks.push(['关向导记下「看过」，不再每次都弹', store['nh_setup_wizard_seen'] === '1']);
-
-  // nowiz=1（截图/自查专用）时向导不出现，但也绝不能顺手改欢迎框的显隐。
-  const env2 = makeEnv(['platform-setup-wizard', 'platform-setup-step-1', 'platform-setup-step-2', 'platform-setup-step-3', 'platform-setup-step-4', 'onboarding'], { storage: {}, search: '?nowiz=1' });
-  const mod2 = extractWizardModule(env2, { search: '?nowiz=1' });
-  env2.elements['onboarding'].hidden = false;
-  env2.elements['platform-setup-wizard'].hidden = true;
-  mod2.openWizard();
-  checks.push(['nowiz=1 时不打开向导', env2.elements['platform-setup-wizard'].hidden === true]);
-  checks.push(['nowiz=1 时不动欢迎框', env2.elements['onboarding'].hidden === false]);
-  mod2.openWizard(1, true);
-  checks.push(['nowiz=1 时用户可手动打开向导', env2.elements['platform-setup-wizard'].hidden === false]);
-
-  const failed = checks.filter((row) => !row[1]);
-  return {
-    pass: failed.length === 0,
-    detail: failed.length ? failed.map((row) => row[0]).join('；') : '向导与欢迎框交互检查全部通过',
-  };
-}
-
-function scenarioWizardTunnelStep() {
-  const checks = [];
-  const wizard = page.split('id="platform-setup-wizard"', 2)[1].split('id="announce-modal"', 1)[0];
-  checks.push(['向导里有第 4 步「手机在外也能连」', wizard.includes('id="platform-setup-step-4"')]);
-  checks.push(['第 4 步有开通按钮', wizard.includes('id="platform-setup-tunnel-start"') && wizard.includes('开通公网入口')]);
-  checks.push(['第 4 步有可达性播报区', wizard.includes('id="platform-setup-tunnel-status"') && wizard.includes('role="status"')]);
-  checks.push(['第 4 步有「以后再说」', wizard.includes('id="platform-setup-tunnel-later"')]);
-  checks.push(['第 4 步换上自己的标题（不顶着「选择要接入的平台」）',
-    page.includes('var WIZ_COPY={') && page.includes('title.textContent=copy[0]') && page.includes('手机在外也能连（可选）')]);
-  checks.push(['show() 认第 4 步', page.includes('s4.hidden=step!==4')]);
-  checks.push(['点过「以后再说」的人下次直接跳到收尾页', page.includes('localStorage.getItem(TUNNEL_SKIP_KEY)?3:4')]);
-  checks.push(['「以后再说」记下跳过键', page.includes("localStorage.setItem(TUNNEL_SKIP_KEY,'1')")]);
-  checks.push(['关向导会停掉公网轮询', page.includes('pubTunnelStop(wizardTunnel)')]);
-
-  const start = page.indexOf('function pubTunnelSnapshot(');
-  const end = page.indexOf('\nfunction show(', start);
-  if (start < 0 || end < 0) throw new Error('找不到公网开通实现区段');
-  const src = page.slice(start, end);
-  const timers = [];
-  const statusQueue = [
-    { providers: { cloudflare: { state: 'starting' } } },
-    { providers: { cloudflare: { state: 'starting' } } },
-    { providers: { cloudflare: { state: 'ready', url: 'https://demo.trycloudflare.com' } } },
-  ];
-  const posts = [];
-  const fakeWindow = {
-    setInterval(fn, ms) { timers.push({ fn: fn, ms: ms }); return timers.length; },
-    clearInterval() {},
-  };
-  const get = function () { return Promise.resolve(statusQueue.shift() || { providers: { cloudflare: { state: 'idle' } } }); };
-  const fetchStub = function (url, options) {
-    posts.push({ url: url, body: JSON.parse(options.body) });
-    return Promise.resolve({ json: function () { return Promise.resolve({ ok: true }); } });
-  };
-  const factory = new Function('get', 'fetch', 'window', 'tok',
-    src + '\nreturn {pubTunnelStart: pubTunnelStart, pubTunnelTick: pubTunnelTick};');
-  const mod = factory(get, fetchStub, fakeWindow, function () { return 'test-token'; });
-  const ui = { timer: null, status: { textContent: '' }, box: { hidden: true }, url: { value: '' }, primary: { disabled: false, dataset: {}, textContent: '' } };
-
-  return mod.pubTunnelStart(ui).then(function () {
-    checks.push(['开通请求带 confirm 与 cloudflare',
-      posts.length === 1 && posts[0].url === '/api/tunnel/start' && posts[0].body.confirm === true && posts[0].body.provider === 'cloudflare']);
-    checks.push(['开通中按钮禁用并播报进度', ui.primary.disabled === true && ui.status.textContent.indexOf('正在开通') === 0]);
-    checks.push(['开通中按 2 秒轮询', timers.length === 1 && timers[0].ms === 2000]);
-    return mod.pubTunnelTick(ui);
-  }).then(function () {
-    checks.push(['还在开通时继续轮询', ui.timer !== null]);
-    return mod.pubTunnelTick(ui);
-  }).then(function () {
-    checks.push(['就绪后停止轮询', ui.timer === null]);
-    checks.push(['就绪后显示地址', ui.box.hidden === false && ui.url.value === 'https://demo.trycloudflare.com']);
-    checks.push(['就绪后按钮变「继续」',
-      ui.primary.textContent === '继续' && ui.primary.dataset.mode === 'continue' && ui.primary.disabled === false]);
-    checks.push(['就绪后播报可访问', ui.status.textContent.indexOf('已开通') >= 0]);
-    const failed = checks.filter((row) => !row[1]);
-    return {
-      pass: failed.length === 0,
-      detail: failed.length ? failed.map((row) => row[0]).join('；') : '向导公网步骤 15 项检查全部通过',
-    };
-  });
 }
 
 function scenarioUpdateGuideMutex() {
@@ -8130,7 +8000,7 @@ function scenarioWizardScroll() {
     const win = { requestAnimationFrame: raf, innerHeight: options.vh || 200 };
     const parts = ['var requestAnimationFrame = window.requestAnimationFrame;\n'];
     if (options.wizard) {
-      parts.push('var setupTargets = {qq: "mock-target"};\nfunction closeWizard() {}\n');
+      parts.push('var setupTargets = {qq: "mock-target"};\nvar NHNotify = {closeModal() {}};\n');
       parts.push(extractFunction(page, 'scrollTargetIntoView') + '\n');
       parts.push(extractFunction(page, 'scrollWizardTarget') + '\n');
       parts.push(extractFunction(page, 'settleScrollWizardTarget') + '\n');
@@ -8520,7 +8390,6 @@ function scenarioUpdateBannerPercentFollowsPolling() {
 }
 
 const scenarios = [
-  ['onboarding_wizard_mutex', scenarioOnboardingWizardMutex],
   ['api_timeout', scenarioApiTimeout],
   ['api_cancel', scenarioApiCancel],
   ['api_success_unchanged', scenarioApiSuccess],
@@ -8532,7 +8401,6 @@ const scenarios = [
   ['bell_read_state', scenarioBellReadState],
   ['tunnel_poll_stops_at_ready', scenarioTunnelPollStopsAtReady],
   ['tunnel_error_shows_retry', scenarioTunnelErrorShowsRetry],
-  ['wizard_tunnel_step', scenarioWizardTunnelStep],
   ['update_guide_mutex', scenarioUpdateGuideMutex],
   ['update_poll_timeout', scenarioUpdatePollTimeout],
   ['update_abandon_stops_pending', scenarioUpdateAbandonStopsPolling],
@@ -8635,10 +8503,6 @@ chain.then(function () {
         """铃铛未读（行为级）：按日期倒序、重复标记不重复计、localStorage 只留最近 200 条、脏数据当全未读。"""
         self._assert_scenario("bell_read_state")
 
-    def test_wizard_does_not_hide_onboarding_risk_notice(self) -> None:
-        """首装向导与欢迎框互斥（行为级）：开/关向导都不藏欢迎框，封号风险提示第一次就能看到。"""
-        self._assert_scenario("onboarding_wizard_mutex")
-
     def test_tunnel_poll_stops_at_ready_and_cancel_exits(self) -> None:
         """公网入口（行为级）：start 只发一次 → 轮询到 ready 立刻停、「取消」当场停并收起、危险地址不展示。"""
         self._assert_scenario("tunnel_poll_stops_at_ready")
@@ -8647,12 +8511,6 @@ chain.then(function () {
         """公网入口失败态（行为级）：error 停轮询并露出「重试」、不显示也没法复制地址；点重试重新 start；
         retryable=false 时不出「重试」，但面板必须留着让用户看到原因。"""
         self._assert_scenario("tunnel_error_shows_retry")
-
-    def test_wizard_tunnel_step_offers_one_click_and_remembers_skip(self) -> None:
-        """首装向导公网步骤（行为级）：第 4 步有开通按钮与播报区；开通后按 2 秒轮询、ready 立刻停并显示地址；
-        「以后再说」记下跳过键，下次不再拦这一步。"""
-        self._assert_scenario("wizard_tunnel_step")
-
 
     def test_curl_paste_extracts_cookie_from_three_variants(self) -> None:
         """三种 cURL 变体（单引号 -H / 双引号 -H / --header）抽出同一份 Cookie。"""

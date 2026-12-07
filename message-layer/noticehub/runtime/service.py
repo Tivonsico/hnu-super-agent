@@ -26,7 +26,7 @@ from noticehub.execution.client import ExecutionHost
 from noticehub.queue.watchdog import PackageWatchdog
 from noticehub.storage.attachment_files import cleanup_files
 from noticehub.receivers.qq.bot import BotRunner
-from noticehub.receivers.qq.history_client import NapCatClient, backfill
+from noticehub.receivers.qq.history_client import NapCatClient, poll_group_messages
 from noticehub.receivers.chaoxing_receiver import ChaoxingReader
 from noticehub.platform.config import Settings, ensure_dirs
 from noticehub.receivers.dingtalk_receiver import DingTalkLocalReader
@@ -49,9 +49,7 @@ LOGGER = logging.getLogger(__name__)
 # 截止提醒一次最多列几条：手机上再多就滑不完了。
 DEADLINE_MAX_ITEMS = 5
 # 等引擎时的短轮询；引擎登录后能立刻补采，不必等到下一次成功间隔。
-CATCHUP_WAIT_ENGINE_SECONDS = 20
 # 失败退避阶梯，按失败次数取下标，最后一档封顶。
-CATCHUP_BACKOFF_STEPS = (60, 120, 300, 600)
 # 裁剪与快照的节奏：裁剪每 6 小时一次，快照每天一次。
 PRUNE_INTERVAL_SECONDS = 6 * 3600
 SNAPSHOT_KEEP = 7
@@ -139,19 +137,15 @@ class DigestService:
         self._stop_event = threading.Event()
         self._raw_prefetch: threading.Thread | None = None
         self._supervisor: threading.Thread | None = None
-        self._catchup_thread: threading.Thread | None = None
-        self._catchup_failures = 0
-        self._catchup_lock = threading.Lock()
+        self._framework_thread: threading.Thread | None = None
+        self._last_framework_poll_at: dt.datetime | None = None
+        self._framework_caught_up_at: dt.datetime | None = None
+        self._framework_lock = threading.Lock()
         self._warned: dict[str, tuple[str, dt.datetime]] = {}
 
         # 公开状态：测试与健康检查直接读，必须是能 JSON 序列化的原样值。
         self.started_at: dt.datetime | None = None
         self.last_tick_at: dt.datetime | None = None
-        self.last_catchup_at: dt.datetime | None = None
-        self.last_catchup_attempt_at: dt.datetime | None = None
-        self.catchup_state = "idle"
-        self.last_catchup_ok_at: dt.datetime | None = None
-        self.last_catchup_error = ""
         self.last_llm_error = ""
         self.last_llm_error_at: dt.datetime | None = None
         self.last_defer_reason = ""
@@ -334,6 +328,8 @@ class DigestService:
         if self.started_at is not None:
             return
         self.started_at = self.now()
+        self._last_framework_poll_at = None
+        self._framework_caught_up_at = None
         self._stop_event.clear()
         if start_bot:
             self._start_official_bot()
@@ -350,8 +346,7 @@ class DigestService:
                 args=(self.store, self.settings, self._napcat_call, self._stop_event),
                 name="raw-file-prefetch", daemon=True)
             self._raw_prefetch.start()
-        if self.settings.catchup_enabled:
-            self._maybe_catchup(self.now())
+        self._maybe_framework_poll(self.started_at)
         self._start_supervisor()
         self.logger.info(
             "服务已启动，窗口 %d 分钟，轮询 %d 秒。",
@@ -479,10 +474,9 @@ class DigestService:
     def stop(self) -> None:
         self._stop_event.set()
         self.package_watchdog.stop()
-        thread = self._catchup_thread
+        thread = self._framework_thread
         if thread is not None and thread.is_alive():
             thread.join(timeout=5)
-        self._catchup_thread = None
 
         if self._attachment_worker is not None:
             try:
@@ -1022,148 +1016,44 @@ class DigestService:
         self._count_push(stamp)
         self.logger.info("已生成每周复盘。")
 
-    # ---------------------------------------------------------------- 历史补采
+    # ---------------------------------------------------------------- QQ 在线轮询
 
-    def _catchup_retry_seconds(self) -> int:
-        index = max(1, self._catchup_failures) - 1
-        return CATCHUP_BACKOFF_STEPS[min(index, len(CATCHUP_BACKOFF_STEPS) - 1)]
+    def _needs_framework_poll(self) -> bool:
+        return (self.settings.napcat_mode == "framework" and not self.settings.onebot_enabled
+                and bool(self.settings.napcat_api_url and self.settings.group_whitelist))
 
-    def _engine_ready(self) -> tuple[bool, str]:
-        """引擎可达且 QQ 已登录。问不到一律当没就绪，绝不据此计失败。"""
+    def _maybe_framework_poll(self, stamp: dt.datetime) -> None:
+        if self.started_at is None or not self._needs_framework_poll():
+            return
+        last = self._last_framework_poll_at
+        if last is not None and (stamp - last).total_seconds() < max(5, self.settings.poll_seconds):
+            return
+        since = self.started_at.replace(microsecond=0)
+        if self._framework_caught_up_at is not None:
+            since = max(since, self._framework_caught_up_at - dt.timedelta(minutes=2))
+        if self._schedule_framework_poll(since):
+            self._last_framework_poll_at = stamp
+
+    def _schedule_framework_poll(self, since: dt.datetime) -> bool:
+        with self._framework_lock:
+            if self._stop_event.is_set() or (self._framework_thread is not None and self._framework_thread.is_alive()):
+                return False
+            self._framework_thread = threading.Thread(
+                target=self._framework_poll_worker, args=(since,), name="qq-framework-poll", daemon=True,
+            )
+            self._framework_thread.start()
+            return True
+
+    def _framework_poll_worker(self, since: dt.datetime) -> None:
         try:
-            client = self._napcat_client()
-            response = client.call("get_status", {})
-            data = response.get("data") if isinstance(response, dict) else None
-            if isinstance(data, dict) and bool(data.get("online")):
-                return True, ""
-            login = client.login_info()
-            if isinstance(login, dict) and login.get("user_id"):
-                return True, ""
-            return False, "引擎还没上线"
-        except Exception as error:  # noqa: BLE001 - 探不到就是没就绪
-            return False, "引擎还没上线（%s）" % (str(error)[:120] or error.__class__.__name__)
-
-    def run_catchup(self, *, force: bool = False, now: dt.datetime | None = None) -> int:
-        stamp = now or self.now()
-        self.last_catchup_attempt_at = stamp
-        ready, reason = self._engine_ready()
-        if not ready:
-            self.catchup_state = "waiting_engine"
-            self.last_catchup_error = reason or "引擎还没上线"
-            self.logger.info(
-                "历史补采暂不执行：%s，引擎上线后自动补采。", self.last_catchup_error
-            )
-            return 0
-
-        self.catchup_state = "running"
-        stats: dict[str, int] = {}
-        try:
-            inserted = int(
-                backfill(
-                    self.settings,
-                    self.store,
-                    self.logger,
-                    client=None,
-                    now=stamp,
-                    force=force,
-                    stats=stats,
-                    attachment_sink=self._submit_attachment,
-                )
-                or 0
-            )
-        except Exception:  # noqa: BLE001 - 补采失败只影响补采状态机
-            self.catchup_state = "failed"
-            self.last_catchup_error = "历史补采异常"
-            self.logger.exception("历史补采异常")
-            return 0
-
-        groups = _as_int(stats.get("groups"))
-        ok_groups = _as_int(stats.get("ok_groups"))
-        if groups > ok_groups:
-            failed_groups = groups - ok_groups
-            self._catchup_failures += 1
-            self.catchup_state = "partial" if ok_groups else "failed"
-            self.last_catchup_error = (
-                f"历史补采部分成功（{failed_groups} 个群失败）" if ok_groups
-                else f"历史补采全部失败（{failed_groups} 个群）"
-            )
-            if ok_groups:
-                self.last_catchup_at = stamp
-            self.logger.warning(
-                "%s，%d 分钟后自动重试。",
-                self.last_catchup_error,
-                max(1, self._catchup_retry_seconds() // 60),
-            )
-            return inserted if ok_groups else 0
-
-        self._catchup_failures = 0
-        self.catchup_state = "ok"
-        self.last_catchup_at = stamp
-        self.last_catchup_ok_at = stamp
-        self.last_catchup_error = ""
-        return inserted
-
-    def catchup_in_progress(self) -> bool:
-        thread = self._catchup_thread
-        return self.catchup_state == "running" or bool(thread and thread.is_alive())
-
-    def _maybe_catchup(self, now: dt.datetime | None = None) -> None:
-        stamp = now or self.now()
-        if not self.settings.catchup_enabled:
-            return
-        thread = self._catchup_thread
-        if thread is not None and thread.is_alive():
-            return
-        if self.catchup_state == "running":
-            return
-        attempt = self.last_catchup_attempt_at
-        elapsed = (stamp - attempt).total_seconds() if isinstance(attempt, dt.datetime) else None
-        if self.catchup_state == "waiting_engine":
-            if elapsed is not None and elapsed < CATCHUP_WAIT_ENGINE_SECONDS:
-                return
-            self._schedule_catchup()
-            return
-        if self.catchup_state in {"failed", "partial"}:
-            if elapsed is None or elapsed >= self._catchup_retry_seconds():
-                self._schedule_catchup()
-            return
-        if isinstance(self.last_catchup_at, dt.datetime):
-            interval = max(5, _as_int(self.settings.catchup_interval_minutes, 30)) * 60
-            # Framework 的回调可能已绑定其他实例；只读 HTTP 模式用群历史接收新增消息。
-            if self.settings.napcat_mode == "framework" and not self.settings.onebot_enabled:
-                interval = max(5, self.settings.poll_seconds)
-            if (stamp - self.last_catchup_at).total_seconds() < interval:
-                return
-        elif elapsed is not None and elapsed < self._catchup_retry_seconds():
-            return
-        self._schedule_catchup()
-
-    def _schedule_catchup(self) -> None:
-        thread = self._catchup_thread
-        if thread is not None and thread.is_alive():
-            return
-        with self._catchup_lock:
-            if self._catchup_thread is not None and self._catchup_thread.is_alive():
-                return
-            self._catchup_thread = threading.Thread(
-                target=self._catchup_worker, name="service-catchup", daemon=True
-            )
-            self._catchup_thread.start()
-
-    def _catchup_worker(self) -> None:
-        try:
-            self.run_catchup()
-        except Exception:  # noqa: BLE001 - 线程里更不能漏
-            self.logger.exception("历史补采异常")
-
-    def _catchup_engine_arrived(self) -> None:
-        """实时消息能进来 ⇒ 引擎已经登录，别等退避。"""
-        self._catchup_failures = 0
-        self.catchup_state = "idle"
-        self.last_catchup_error = ""
-        self._schedule_catchup()
-
-    # ---------------------------------------------------------------- 维护
+            stamp = self.now().replace(microsecond=0)
+            stats: dict = {}
+            poll_group_messages(self.settings, self.store, self.logger, now=stamp, stats=stats,
+                     since=since, attachment_sink=self._submit_attachment)
+            if stats.get("ok_groups") and not stats.get("failed_groups"):
+                self._framework_caught_up_at = stamp
+        except Exception:  # noqa: BLE001 - retry on the next polling interval
+            self.logger.exception("QQ Framework 消息轮询失败")
 
     def _maybe_prune(self, now: dt.datetime | None = None) -> None:
         stamp = now or self.now()
@@ -1228,37 +1118,6 @@ class DigestService:
 
     # ---------------------------------------------------------------- 状态载荷
 
-    def _catchup_next_retry_at(self, now: dt.datetime) -> str:
-        base = self.last_catchup_attempt_at or now
-        if self.catchup_state == "waiting_engine":
-            return iso(base + dt.timedelta(seconds=CATCHUP_WAIT_ENGINE_SECONDS))
-        if self.catchup_state in {"failed", "partial"}:
-            return iso(base + dt.timedelta(seconds=self._catchup_retry_seconds()))
-        return ""
-
-    def _catchup_hint(self) -> str:
-        return {
-            "waiting_engine": "引擎还没上线，登录成功后会自动补采",
-            "running": "正在补采历史消息",
-            "failed": "上次补采失败，稍后自动重试",
-            "partial": "上次补采部分成功，失败的群稍后重试",
-            "ok": "历史消息已补采",
-        }.get(self.catchup_state, "尚未补采")
-
-    def _catchup_fields(self, now: dt.datetime) -> dict[str, Any]:
-        return {
-            "catchup_enabled": bool(self.settings.catchup_enabled),
-            "last_catchup_at": iso(self.last_catchup_at) if self.last_catchup_at else "",
-            "last_catchup_attempt_at": iso(self.last_catchup_attempt_at) if self.last_catchup_attempt_at else "",
-            "catchup_state": self.catchup_state,
-            "catchup_waiting_engine": self.catchup_state == "waiting_engine",
-            "last_catchup_ok_at": iso(self.last_catchup_ok_at) if self.last_catchup_ok_at else "",
-            "last_catchup_error": self.last_catchup_error,
-            "catchup_failures": self._catchup_failures,
-            "catchup_next_retry_at": self._catchup_next_retry_at(now),
-            "catchup_hint": self._catchup_hint(),
-        }
-
     def _channel_texts(self) -> list[str]:
         return [str(pusher.describe()) for pusher in self.push_manager().pushers]
 
@@ -1319,11 +1178,9 @@ class DigestService:
             "push": self._push_payload(now),
             "counts": self.store.counts(),
         }
-        payload.update(self._catchup_fields(now))
         return payload
 
     def status(self) -> dict[str, Any]:
-        now = self.now()
         bot = self._bot
         status: dict[str, Any] = {
             "started_at": iso(self.started_at) if self.started_at else "",
@@ -1336,7 +1193,6 @@ class DigestService:
             "counts": self.store.counts(),
             "tasks": self.store.task_stats(),
         }
-        status.update(self._catchup_fields(now))
         return status
 
     def _reminders_summary(self) -> str:

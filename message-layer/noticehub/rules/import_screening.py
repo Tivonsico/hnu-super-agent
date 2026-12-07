@@ -11,8 +11,8 @@ def _heuristic(row, settings):
     if is_quiet_group_item(item, settings) or len(str(row.get("content", "")).strip()) < 5: return "noise", "安静群或短闲聊"
     return "suspect", "疑似通知，需人工确认"
 
-def classify_messages(settings, store, *, since=None, until=None, groups=None, limit=1000, progress=None, cancel=None, source=""):
-    rows = store.unmarked_messages(since=since, until=until, groups=groups, limit=limit, source=source)
+def classify_messages(settings, store, *, since=None, until=None, groups=None, limit=1000, progress=None, cancel=None, source="", history_only=False):
+    rows = store.unmarked_messages(since=since, until=until, groups=groups, limit=limit, source=source, history_only=history_only)
     counts = {"notice": 0, "suspect": 0, "noise": 0}
     cancelled = False
     for start in range(0, len(rows), 20):

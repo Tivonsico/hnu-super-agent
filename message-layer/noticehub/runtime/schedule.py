@@ -38,25 +38,16 @@ def tick(now: dt.datetime | None = None, *, service: Any) -> list[Digest]:
     host = service
     stamp = now if now is not None else host.now()
     host.last_tick_at = stamp
-    host._maybe_catchup(stamp)
-    catching_up = host.catchup_in_progress()
-    if not catching_up:
-        host.store.seal_message_packages(stamp)
-    # 机器人就绪 ⇒ 引擎已经登录，别干等下一次轮询。
-    if host.catchup_state == "waiting_engine" and bool(getattr(host._bot, "is_ready", False)):
-        host._catchup_engine_arrived()
+    host._maybe_framework_poll(stamp)
+    host.store.seal_message_packages(stamp)
     host._maybe_deadline_reminders(stamp)
     host._maybe_weekly_review(stamp)
     host._maybe_candidate_reminders(stamp)
     produced: list[Digest] = []
-    if not catching_up:
-        host._maybe_prune(stamp)
+    host._maybe_prune(stamp)
     host._maybe_snapshot(stamp)
 
     records = host.store.unprocessed_messages(limit=host.settings.max_batch)
-    if records and host.catchup_state in {"waiting_engine", "failed"}:
-        # 能收到实时消息 ⇒ 引擎肯定已登录：立刻补一次。
-        host._catchup_engine_arrived()
     if not records:
         host._retry()
         return produced

@@ -1123,7 +1123,7 @@ def _static_text(name: str) -> str:
 MANIFEST_JSON = _static_text("manifest.webmanifest")
 ICON_SVG = _static_text("icon.svg")
 
-SERVICE_WORKER_JS = """const CACHE = 'noticehub-shell-1';
+SERVICE_WORKER_JS = """const CACHE = 'noticehub-assets-2';
 const PRECACHE = ['/manifest.webmanifest', '/icon.svg'];
 
 async function precache() {
@@ -1133,50 +1133,26 @@ async function precache() {
 }
 
 async function retireOldShells() {
-  const stale = (await caches.keys()).filter((name) => name !== CACHE);
+  const stale = (await caches.keys()).filter((name) =>
+    name.startsWith('noticehub-shell-') || (name.startsWith('noticehub-assets-') && name !== CACHE));
   await Promise.all(stale.map((name) => caches.delete(name)));
   await self.clients.claim();
 }
 
-function shareable(request, url) {
-  if (request.method !== 'GET') return false;
-  if (url.origin !== self.location.origin) return false;
-  return !url.pathname.startsWith('/api/');
-}
-
-async function fromNetworkOrShell(request, url) {
-  try {
-    const response = await fetch(request);
-    const worthKeeping = response.ok
-      && (url.pathname === '/' || PRECACHE.includes(url.pathname));
-    if (worthKeeping) {
-      const cache = await caches.open(CACHE);
-      await cache.put(request, response.clone());
-    }
-    return response;
-  } catch (error) {
-    const cache = await caches.open(CACHE);
-    return (await cache.match(request)) || (await cache.match('/'));
-  }
-}
-
 function onFetch(event) {
-  const url = new URL(event.request.url);
-  if (!shareable(event.request, url)) return;
-  event.respondWith(fromNetworkOrShell(event.request, url));
+  const request = event.request;
+  const url = new URL(request.url);
+  if (request.method !== 'GET' || url.origin !== self.location.origin || !PRECACHE.includes(url.pathname)) return;
+  event.respondWith(fetch(request).catch(async () => {
+    const cache = await caches.open(CACHE);
+    return (await cache.match(url.pathname)) || Response.error();
+  }));
 }
 
 self.addEventListener('install', (event) => event.waitUntil(precache()));
 self.addEventListener('activate', (event) => event.waitUntil(retireOldShells()));
 self.addEventListener('fetch', onFetch);
 """
-CALENDAR_HTML = """<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SuperDot · 月历</title>
-<style>:root{color-scheme:light}*{box-sizing:border-box}body{margin:0;padding:16px;background:#f7f8fa;color:#161a23;font:15px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}main{max-width:680px;margin:auto}header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}h1{font-size:20px;margin:0}.nav{display:flex;gap:6px}button{border:1px solid #cdd5e1;background:#ffffff;color:#161a23;border-radius:6px;padding:7px 11px;font:inherit;cursor:pointer}.grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px}.weekday{text-align:center;color:#535e70;font-size:12px;padding:4px}.day{min-height:76px;padding:6px;background:#ffffff;border:1px solid #d8dfe9;border-radius:6px;overflow:hidden}.day.muted{opacity:.42}.day.today{border-color:#5b8cff}.num{font-size:12px;color:#526075}.event{display:block;margin-top:4px;padding:3px 4px;background:#eaf0ff;color:#2459d3;border-radius:4px;font-size:11px;line-height:1.3;overflow-wrap:anywhere}@media(max-width:420px){body{padding:10px}.day{min-height:62px;padding:4px}.event{font-size:10px}.num{font-size:11px}}</style></head>
-<body><main><header><h1 id="title">月历</h1><div class="nav"><button id="prev" type="button">上一月</button><button id="next" type="button">下一月</button></div></header><div id="calendar" class="grid"></div></main>
-<script>(function(){var KEY='qq_digest_token';var params=new URLSearchParams(location.search);if(params.get('token'))localStorage.setItem(KEY,params.get('token'));var token=localStorage.getItem(KEY)||'';var cursor=new Date();cursor.setDate(1);var tasks=[];var names=['日','一','二','三','四','五','六'];function esc(s){return String(s||'').replace(/[&<>]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;'}[c]});}function render(){var y=cursor.getFullYear(),m=cursor.getMonth(),root=document.getElementById('calendar');document.getElementById('title').textContent=y+'年'+(m+1)+'月';root.innerHTML='';names.forEach(function(n){var h=document.createElement('div');h.className='weekday';h.textContent=n;root.appendChild(h);});var first=new Date(y,m,1).getDay(),count=new Date(y,m+1,0).getDate(),prevCount=new Date(y,m,0).getDate();for(var i=0;i<42;i++){var d=i-first+1, date=new Date(y,m,d), cell=document.createElement('div');cell.className='day'+(date.getMonth()!==m?' muted':'');if(date.toDateString()===new Date().toDateString())cell.className+=' today';cell.innerHTML='<div class="num">'+date.getDate()+'</div>';tasks.forEach(function(t){if(!t.deadline)return;var raw=String(t.deadline), key=raw.slice(0,10);if(key===date.getFullYear()+'-'+String(date.getMonth()+1).padStart(2,'0')+'-'+String(date.getDate()).padStart(2,'0')){var e=document.createElement('div');e.className='event';e.textContent=t.summary||'未命名任务';cell.appendChild(e);}});root.appendChild(cell);}}document.getElementById('prev').onclick=function(){cursor.setMonth(cursor.getMonth()-1);render();};document.getElementById('next').onclick=function(){cursor.setMonth(cursor.getMonth()+1);render();};fetch('/api/tasks',{headers:{'X-Token':token}}).then(function(r){return r.json();}).then(function(data){tasks=[].concat(data.today||[],data.week||[],data.later||[],data.done||[],data.candidates||[]);render();}).catch(function(){render();});})();</script></body></html>"""
-SETUP_HTML = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SuperDot · 接入向导</title><style>body{margin:0;padding:18px;background:#f7f8fa;color:#161a23;font:15px/1.5 system-ui,sans-serif}main{max-width:600px;margin:auto}.card{padding:16px;margin:12px 0;background:#ffffff;border:1px solid #cdd5e1;border-radius:10px}img{display:block;width:240px;height:240px;object-fit:contain;margin:auto;background:#fff}button{padding:8px 12px;margin:4px;border-radius:7px;border:1px solid #cdd5e1;background:#eaf0ff;color:#2459d3}label{display:block;padding:10px;border-bottom:1px solid #cdd5e1}#groups{margin-top:10px}#go{padding:12px 22px;font-size:16px;background:#2459d3;color:white;border:0}#steps div{padding:4px 0;font-size:13px;line-height:1.5}</style></head><body><main><h1>QQ 接入向导</h1><div class="card"><button id="go" type="button">一键接入</button><div id="steps"></div></div><div id="status" class="card">正在检查 QQ 登录状态…</div><div id="qrbox" class="card"><p>用 QQ 扫码</p><img id="qr" alt="登录二维码"></div><div id="groupbox" class="card" hidden><div><button id="all" type="button">全选</button><button id="none" type="button">全不选</button></div><div id="groups"></div><button id="save" type="button">保存订阅</button><p id="result"></p><a href="/calendar">打开月历</a></div></main><script>(function(){var selected={},names={},loaded=false;var token=new URLSearchParams(location.search).get('token')||localStorage.getItem('qq_digest_token')||'';function api(path,opt){opt=opt||{};opt.headers=Object.assign({'X-Token':token},opt.headers||{});return fetch(path,opt).then(function(r){return r.json().then(function(x){if(!r.ok)throw Error(x.error||'请求失败');return x;});});}function qrSrc(){return '/api/napcat/qrcode?token='+encodeURIComponent(token)+'&t='+Date.now();}document.getElementById('qr').src=qrSrc();function run(){var go=document.getElementById('go'),box=document.getElementById('steps');go.disabled=true;go.textContent='正在接入…';box.innerHTML='';api('/api/napcat/autosetup',{method:'POST'}).then(function(d){(d.steps||[]).forEach(function(s){var p=document.createElement('div');p.textContent=(s.ok?'✓ ':'✗ ')+s.name+'：'+s.detail;box.appendChild(p);});if(d.qrcode_path){document.getElementById('qr').src=qrSrc();}if(!d.ok){var e=document.createElement('div');e.textContent='未完成：'+(d.error||'');box.appendChild(e);}check();}).catch(function(e){box.textContent='接入失败：'+e.message;}).then(function(){go.disabled=false;go.textContent='一键接入';});}document.getElementById('go').addEventListener('click',run);var lastQrStamp=null;function check(){api('/api/napcat/status').then(function(s){var ok=s.ok&&s.online;document.getElementById('status').textContent=ok?'已登录：'+(s.nickname||'')+'（'+(s.user_id||'')+'）':'未登录，请扫码';document.getElementById('qrbox').hidden=ok;document.getElementById('groupbox').hidden=!ok;if(!ok){var st=String(s.qr_stamp||'');if(st!==lastQrStamp){lastQrStamp=st;document.getElementById('qr').src=qrSrc();}}if(ok&&!loaded)loadGroups();}).catch(function(e){document.getElementById('status').textContent='连接 NapCat 失败：'+e.message;});}function loadGroups(){api('/api/napcat/groups').then(function(d){var root=document.getElementById('groups');root.innerHTML='';d.groups.forEach(function(g){var id=String(g.group_id);names[id]=g.name||'';selected[id]=!!g.selected;var l=document.createElement('label');var c=document.createElement('input');c.type='checkbox';c.value=id;c.checked=!!selected[id];c.onchange=function(){selected[id]=c.checked;};l.appendChild(c);l.appendChild(document.createTextNode(' '+g.name+'（'+id+'）'));root.appendChild(l);});loaded=true;});}document.getElementById('all').onclick=function(){document.querySelectorAll('#groups input').forEach(function(c){c.checked=true;selected[c.value]=true;});};document.getElementById('none').onclick=function(){document.querySelectorAll('#groups input').forEach(function(c){c.checked=false;selected[c.value]=false;});};/* api('/api/subscriptions', ...).catch(function(e){ result.textContent='保存失败'; }) */
-document.getElementById('save').onclick=function(){var groups=Object.keys(selected).filter(function(id){return selected[id];});api('/api/subscriptions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({groups:groups,aliases:groups.reduce(function(a,id){a[id]=names[id]||'';return a;},{})})}).then(function(){document.getElementById('result').textContent='已保存并立即生效';}).catch(function(e){document.getElementById('result').textContent='保存失败：'+e.message;});};setInterval(function(){check();},5000);check();})();</script></body></html>"""
 PAGE_HTML = (Path(__file__).parent / "web_static" / "page.html").read_text(encoding="utf-8")
 
 
@@ -2071,12 +2047,18 @@ class _Handler(
             try:
                 ChaoxingClient(cookie, timeout=min(float(self.server.settings.http_timeout), 10.0)).validate_login()  # type: ignore[attr-defined]
                 result = "有效"
-            except Exception as error:  # noqa: BLE001 - 原因由 Cookie 自检接口原样返回
+            except ChaoxingAuthError:
                 result = "失效"
-                error_text = str(error) or error.__class__.__name__
-                if cookie in error_text:
-                    error_text = error_text.replace(cookie, "<redacted>")
+                error_text = "学习通登录已过期，请重新授权。"
+            except ChaoxingError:
+                return {"ok": False, **self._chaoxing_cookie_validation_payload(),
+                        "error": "学习通暂未响应，已保留上次检测结果。", "temporary": True}
+        if cookie != str(self.server.settings.chaoxing_cookie or ""):
+            return {"ok": False, **self._chaoxing_cookie_validation_payload(),
+                    "error": "登录状态已更新，请再检测一次。", "temporary": True}
         self._record_chaoxing_cookie_validation(cookie, result, error_text)
+        if result == "有效" and chaoxing_status(self.server.settings, self.store)["expired"]:
+            self._reset_chaoxing_sync_error()
         return {"ok": result == "有效", **self._chaoxing_cookie_validation_payload()}
 
     def _record_chaoxing_cookie_validation(self, cookie: str, result: str, error_text: str = "") -> None:
@@ -2333,6 +2315,20 @@ class _Handler(
             if name in platforms:
                 platforms[name]["headline"] = entry["headline"]
                 platforms[name]["action"] = entry["action"]
+        qq_saved = bool(settings.group_whitelist or settings.qq_private_ids)
+        for key in ("qq", "wechat", "dingtalk", "chaoxing"):
+            item = platforms[key]
+            item["needs_attention"] = False
+            item["connection_label"] = "已接入" if item["configured"] else "未接入"
+        if qq_saved and not qq_online:
+            platforms["qq"].update(connection_label="已配置 · 当前离线", needs_attention=True,
+                                   headline="订阅已保存。请打开桌面客户端，然后重新连接。")
+        if cx.get("has_cookie") and not platforms["chaoxing"]["configured"]:
+            expired = cx.get("result") == "失效"
+            platforms["chaoxing"].update(connection_label="需要重新授权" if expired else "待验证",
+                                          needs_attention=expired)
+        if dingtalk_configured and not dingtalk_ready:
+            platforms["dingtalk"].update(connection_label="已配置 · 待连接", needs_attention=True)
         return {"ok": True, "platforms": platforms}
 
     def _hosting_status_payload(self) -> dict[str, Any]:
@@ -2941,6 +2937,8 @@ class _Handler(
             names.update(settings.group_aliases)
         elif source == "wechat":
             names.update(settings.wechat_group_aliases)
+        elif source == "chaoxing":
+            names.update(self.store.chaoxing_course_names(groups))
         self._json(200, {"ok": True, "groups": [
             {"group_id": group, "name": names.get(group) or group, "selected": True}
             for group in groups
@@ -2953,6 +2951,14 @@ class _Handler(
         self._json(200, poll_job("history", snapshot=_job_snapshot)); return
 
     # GET /api/inbox
+    def _route_get_api_inbox_arrivals(self, path: str) -> None:
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query, keep_blank_values=True)
+        after = query.get("after", [None])[0]
+        if after is not None and not re.fullmatch(r"[0-9]{1,15}", after):
+            self._json(400, {"ok": False, "error": "消息包游标无效"})
+            return
+        self._json(200, {"ok": True, **self.store.inbox_package_arrivals(int(after) if after is not None else None)})
+
     def _route_get_api_inbox(self, path: str) -> None:  # noqa: N802 - 路由处理
         query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query, max_num_fields=12)
         verdict = (query.get("verdict") or [""])[0].strip()
@@ -3379,6 +3385,9 @@ class _Handler(
         path = urllib.parse.urlparse(self.path).path.rstrip("/") or "/"
         if self._respond_if_throttled():
             return
+        if path == "/studio/studio.css":
+            self._reply(200, (_WEB_STATIC / "studio" / "studio.css").read_bytes(), "text/css; charset=utf-8", "no-cache")
+            return
         entry = routes.GET_ROUTES.get(path)
         if entry is not None and entry[1]:  # 免鉴权路由：静态资源、配对、向导
             getattr(self, entry[0])(path)
@@ -3788,7 +3797,7 @@ class _Handler(
                 raise ValueError("开始日期不能晚于结束日期")
             if not set(selected).issubset(allowed):
                 raise ValueError("请选择已订阅的会话或课程")
-            if source != "qq" and (since is None or until is None):
+            if since is None or until is None:
                 raise ValueError("请选择开始和结束日期")
         except ValueError as error:
             self._json(400, {"ok": False, "error": str(error)}); return
@@ -3804,7 +3813,8 @@ class _Handler(
                     kwargs["progress"]("classifying", 0, 0, "正在筛选导入的消息")
                     import_screening.classify_messages(
                         settings, self.store, groups=kwargs["groups"], since=kwargs["since"],
-                        until=kwargs["until"], limit=20000, cancel=kwargs["cancel"], source=local_history.SOURCES[source],
+                        until=kwargs["until"], limit=20000, cancel=kwargs["cancel"],
+                        source=local_history.SOURCES[source], history_only=True,
                     )
                 return result
 
@@ -4574,16 +4584,11 @@ class TaskWebServer:
             "execution_data_root": self.execution_data_root,
             "meta_provider": self.meta_provider,
             "qq_group_refresh_owner": self,
-            "catchup_preferences": {
-                "catchup_enabled": bool(self.settings.catchup_enabled),
-                "catchup_hours": int(self.settings.catchup_hours),
-            },
             # 切通道时把旧通道关掉：只显示当前通道，旧的不能继续在公网上开着。
             "stop_tunnel_provider": lambda provider: _shutdown_tunnel_provider(self.settings, provider),
         }.items():
             setattr(server, attr, value)
-        for lock_attr in ("catchup_preferences_lock", "state_lock"):
-            setattr(server, lock_attr, threading.Lock())
+        server.state_lock = threading.Lock()
         for forward_attr in (
             "reload_chaoxing",
             "reload_dingtalk",

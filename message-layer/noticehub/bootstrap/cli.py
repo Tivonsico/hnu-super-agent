@@ -15,11 +15,16 @@ from noticehub.storage.attachment_files import IMAGE_EXTS, Attachment
 from noticehub.platform.config import Settings, ensure_dirs
 from noticehub.platform.logging_setup import setup_logging
 from noticehub.runtime.service import DigestService
+from noticehub.storage.sqlite.store import Store
 from noticehub.notifications.digest import Digest, finalize_digest
 from noticehub.platform.timeutil import iso, now_local
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_ENV = PROJECT_ROOT / ".env"
+
+
+def _mac_profile() -> Path:
+    return Path.home() / "Library/Application Support/SuperDot"
 
 
 def configure_console() -> None:
@@ -32,7 +37,11 @@ def configure_console() -> None:
 
 
 def load_settings(args: argparse.Namespace) -> Settings:
-    profile = Path.home() / "Library/Application Support/SuperDot/.env"
+    profile = _mac_profile() / ".env"
+    if sys.platform == "darwin" and not getattr(args, "env", "") and not profile.is_file() and (
+        profile.parent / "storage-profile.json"
+    ).is_file():
+        raise RuntimeError(f"找不到 SuperDot 的配置文件。请恢复原配置后重试：{profile}")
     default_env = profile if sys.platform == "darwin" and profile.is_file() else DEFAULT_ENV
     env_file = Path(args.env).expanduser() if getattr(args, "env", "") else default_env
     return Settings.from_env(env_file=env_file)
@@ -41,7 +50,28 @@ def load_settings(args: argparse.Namespace) -> Settings:
 def build_service(settings: Settings, *, console: bool = True) -> DigestService:
     ensure_dirs(settings)
     setup_logging(settings.log_dir, level=logging.INFO, console=console)
-    return DigestService(settings)
+    store = Store(settings.data_dir / "digest.sqlite3", strict=True,
+                  retention_days=settings.message_retention_days,
+                  confirmed_user_senders=settings.confirmed_user_senders)
+    return DigestService(settings, store=store)
+
+
+def _storage_binding(settings: Settings, profile: Path) -> tuple[Path, dict[str, str]]:
+    path = profile / "storage-profile.json"
+    database = (settings.data_dir / "digest.sqlite3").resolve()
+    root = Path(settings.execution_data_root).expanduser().resolve() if settings.execution_data_root else None
+    binding = {"messages": str(database), "execution": str(root) if root else "",
+               "execution_url": settings.execution_url}
+    if path.exists():
+        previous = json.loads(path.read_text(encoding="utf-8"))
+        if previous != binding:
+            raise RuntimeError(
+                "检测到 SuperDot 数据位置发生变化。已停止启动，请确认是否迁移原有消息和工单。"
+                f" 当前存储记录：{path}"
+            )
+        if not database.is_file() or not database.stat().st_size or (root is not None and not root.is_dir()):
+            raise RuntimeError(f"找不到上次使用的存储。请恢复原目录后重试：{path}")
+    return path, binding
 
 
 def command_run(args: argparse.Namespace) -> int:
@@ -49,7 +79,10 @@ def command_run(args: argparse.Namespace) -> int:
     ensure_dirs(settings)
     from main import acquire_lock
 
-    lock = acquire_lock(settings.data_dir / "service.lock")
+    profile = _mac_profile()
+    standard_profile = (sys.platform == "darwin" and settings.env_file is not None
+                        and settings.env_file.resolve() == (profile / ".env").resolve())
+    lock = acquire_lock((profile if standard_profile else settings.data_dir) / "service.lock")
     if lock is None:
         print("已有实例在运行（service.lock 被占用），本次退出。")
         return 3
@@ -61,6 +94,8 @@ def command_run(args: argparse.Namespace) -> int:
             settings.execution_token = settings.execution_token or runtime_execution_token()
             settings.execution_data_root = str(runtime_directory() / "superdot")
             settings.execution_url = f"http://127.0.0.1:{DEFAULT_PORT}"
+        if standard_profile:
+            path, binding = _storage_binding(settings, profile)
         service = build_service(settings)
         if shared_execution:
             from noticehub.execution.runtime import ensure_execution_runtime
@@ -72,6 +107,10 @@ def command_run(args: argparse.Namespace) -> int:
                 execution_token=settings.execution_token,
                 web_token=TaskWebServer.resolve_token(settings, service.store),
             )
+        if standard_profile and not path.exists():
+            pending = path.with_suffix(".tmp")
+            pending.write_text(json.dumps(binding, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            pending.replace(path)
         for problem in settings.problems():
             logging.getLogger("main").warning("配置提示：%s", problem)
         logging.getLogger("main").info("配置：%s", json.dumps(settings.describe(), ensure_ascii=False))
@@ -105,14 +144,6 @@ def command_stats(args: argparse.Namespace) -> int:
     settings = load_settings(args)
     service = build_service(settings, console=False)
     print(json.dumps(service.status(), ensure_ascii=False, indent=2))
-    return 0
-
-
-def command_catchup(args: argparse.Namespace) -> int:
-    settings = load_settings(args)
-    service = build_service(settings, console=True)
-    inserted = service.run_catchup(force=True)
-    print(f"历史补采完成，新增 {inserted} 条消息。")
     return 0
 
 

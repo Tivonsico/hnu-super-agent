@@ -11,12 +11,14 @@ import json
 import logging
 import urllib.error
 import urllib.request
+from datetime import datetime
 from typing import Any
 
-from noticehub.receivers.qq.history import backfill, backfill_range, history_to_record
+from noticehub.receivers.qq.history import poll_group_messages, backfill_range, history_to_record
 from noticehub.receivers.qq import framework
+from noticehub.platform.timeutil import parse_iso
 
-__all__ = ["NapCatError", "NapCatClient", "history_to_record", "backfill", "backfill_range"]
+__all__ = ["NapCatError", "NapCatClient", "history_to_record", "poll_group_messages", "backfill_range"]
 
 LOGGER = logging.getLogger(__name__)
 
@@ -111,6 +113,32 @@ class NapCatClient:
         if not isinstance(messages, list):
             return []
         return [item for item in messages if isinstance(item, dict)]
+
+    def history_since(self, group_id: str, count: int, cutoff: datetime) -> list[dict]:
+        found: dict[str, dict] = {}
+        cursor = None
+        while True:
+            page = self.group_history(group_id, count, cursor)
+            if not page:
+                return list(found.values())
+            dated = [(parse_iso(row.get("time")), row) for row in page]
+            dated = [(stamp, row) for stamp, row in dated if stamp is not None]
+            found.update((str(row.get("message_id") or row.get("real_id")), row)
+                         for stamp, row in dated if stamp >= cutoff)
+            if not dated:
+                raise NapCatError("群历史缺少消息时间，无法确认补采完整")
+            oldest = min(stamp for stamp, _ in dated)
+            if oldest < cutoff:
+                return list(found.values())
+            try:
+                next_cursor = min(int(row["message_seq"]) for stamp, row in dated if stamp == oldest)
+            except (KeyError, TypeError, ValueError):
+                if len(page) < count:
+                    return list(found.values())
+                raise NapCatError("群历史缺少分页游标，无法确认补采完整") from None
+            if cursor is not None and next_cursor >= cursor:
+                raise NapCatError("群历史分页未推进，无法确认补采完整")
+            cursor = next_cursor
 
     def member_role(self, group_id: str, sender_id: str, fallback: str) -> str:
         if not group_id or not sender_id or not self.base_url:

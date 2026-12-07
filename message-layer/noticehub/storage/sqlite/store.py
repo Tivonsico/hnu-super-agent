@@ -10,7 +10,8 @@ import datetime as dt
 import json
 import logging
 import sqlite3
-from contextlib import contextmanager, nullcontext
+import tempfile
+from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 from typing import Any, Iterator, Mapping, Sequence
 
@@ -24,7 +25,7 @@ from noticehub.platform.timeutil import iso, now_local, parse_iso
 
 LOGGER = logging.getLogger("noticehub.storage.sqlite.store")
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 TASK_STATUSES = frozenset({"candidate", "open", "done", "dismissed", "expired"})
 
@@ -38,6 +39,7 @@ MESSAGE_COLUMN_MIGRATIONS: tuple[str, ...] = (
     "sender_role TEXT NOT NULL DEFAULT ''",
     "message_kind TEXT NOT NULL DEFAULT 'text'",
     "package_managed INTEGER NOT NULL DEFAULT 0",
+    "history_only INTEGER NOT NULL DEFAULT 0",
 )
 
 TASK_COLUMN_MIGRATIONS: tuple[str, ...] = (
@@ -408,6 +410,7 @@ def _digest_payload_items(payload: Any) -> list[Any]:
 class Store(WorkOrderRepository):
     def __init__(
         self, path: Any, *, retention_days: int = 30, confirmed_user_senders: Sequence[str] = (),
+        strict: bool = False,
     ) -> None:
         self.path = Path(path)
         self.retention_days = _as_int(retention_days, 30)
@@ -415,7 +418,7 @@ class Store(WorkOrderRepository):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.messages_audit = self.path.parent / "messages.jsonl"
         self.digests_audit = self.path.parent / "digests.jsonl"
-        self.init()
+        self.init(strict=strict)
 
     # -------------------------------------------------------- 连接与初始化
 
@@ -434,14 +437,19 @@ class Store(WorkOrderRepository):
         finally:
             connection.close()
 
-    def init(self) -> None:
-        recovered = self._quarantine_broken_database()
+    def init(self, *, strict: bool = False) -> None:
+        problem = self._integrity_problem()
+        if strict and problem:
+            raise RuntimeError(f"消息数据库损坏。已停止启动，请从备份恢复：{self.path.resolve()}（{problem}）")
+        recovered = self._quarantine_broken_database(problem) if problem else ""
         version = self._stored_version()
         if version > SCHEMA_VERSION:
             raise RuntimeError(
                 "数据库结构版本 %d 高于本程序支持的 %d，请升级 notice-hub 后再启动：%s"
                 % (version, SCHEMA_VERSION, self.path.resolve())
             )
+        if version < SCHEMA_VERSION and self.path.is_file() and self.path.stat().st_size:
+            self._backup_before_schema_upgrade(version)
         with self._connect() as connection:
             connection.executescript(
                 SCHEMA + message_packages.SCHEMA + package_delivery.SCHEMA
@@ -515,6 +523,22 @@ class Store(WorkOrderRepository):
             if column not in present:
                 connection.execute("ALTER TABLE %s ADD COLUMN %s" % (table, definition))
 
+    def _backup_before_schema_upgrade(self, version: int) -> None:
+        folder = self.path.parent / "snapshots" / "schema"
+        folder.mkdir(parents=True, exist_ok=True)
+        prefix = f"{self.path.stem}-before-v{version}-to-v{SCHEMA_VERSION}-"
+        with tempfile.NamedTemporaryFile(dir=folder, prefix=prefix, suffix=".sqlite3", delete=False) as handle:
+            backup = Path(handle.name)
+        try:
+            with closing(sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True)) as source, \
+                 closing(sqlite3.connect(backup)) as destination:
+                source.backup(destination)
+                if destination.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                    raise RuntimeError("升级前的数据库备份未通过完整性检查")
+        except BaseException:
+            backup.unlink(missing_ok=True)
+            raise
+
     def _stored_version(self) -> int:
         row, _ = _first_row(self.path, "PRAGMA user_version")
         return _as_int(row[0]) if row is not None else 0
@@ -537,10 +561,7 @@ class Store(WorkOrderRepository):
         # locked / busy / io 这类临时故障绝不能触发隔离。
         return ""
 
-    def _quarantine_broken_database(self) -> str:
-        problem = self._integrity_problem()
-        if not problem:
-            return ""
+    def _quarantine_broken_database(self, problem: str) -> str:
         stamp = now_local().strftime("%Y%m%d-%H%M%S")
         stem = "%s.corrupt-%s" % (self.path.name, stamp)
         target = self.path.with_name(stem)
@@ -611,6 +632,7 @@ class Store(WorkOrderRepository):
         message_kind: str = "text",
         raw_metadata: dict[str, Any] | None = None,
         subscribed_qq: bool = False,
+        history_only: bool = False,
         _catchup_transaction: tuple[sqlite3.Connection, list[dict]] | None = None,
     ) -> bool:
         key = str(msg_id or "").strip()
@@ -643,9 +665,9 @@ class Store(WorkOrderRepository):
             cursor = connection.execute(
                 "INSERT OR IGNORE INTO messages"
                 " (msg_id, source, event, group_id, group_name, sender_id, sender_name,"
-                " ts, received_at, content, source_text, account_id, sender_role, message_kind, router_eligible)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (*record.values(), int(route_to_router)),
+                " ts, received_at, content, source_text, account_id, sender_role, message_kind, router_eligible, history_only)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (*record.values(), int(route_to_router), int(history_only)),
             )
             inserted = cursor.rowcount > 0
             if inserted:
@@ -655,22 +677,29 @@ class Store(WorkOrderRepository):
                 and event == "GROUP_MESSAGE_CREATE" and bool(account_id)
             )
             qq_private = source == "onebot" and route_to_router and event == "PRIVATE_MESSAGE_CREATE"
-            qq_input = qq_group or qq_private
+            qq_input = not history_only and (qq_group or qq_private)
             other_input = route_to_router and bool(group_id) and source in {"wechat", "dingtalk", "chaoxing"}
             position = cursor.lastrowid if inserted else None
-            if (not inserted and subscribed_qq and qq_group and _catchup_transaction is not None):
+            if not inserted and not history_only and (qq_input or other_input):
                 # Manual history import archives the raw row without running package screening.
                 archived = connection.execute(
                     "SELECT m.rowid, m.received_at FROM messages m"
-                    " WHERE m.msg_id=? AND m.source='onebot-catchup' AND m.event=?"
-                    " AND m.account_id=? AND m.group_id=? AND m.sender_id=? AND m.package_managed=0"
+                    " WHERE m.msg_id=? AND m.group_id=? AND m.package_managed=0"
+                    " AND (m.history_only=1 OR (m.source='onebot-catchup' AND m.event=?"
+                    " AND m.account_id=? AND m.sender_id=?))"
                     " AND NOT EXISTS (SELECT 1 FROM message_package_coverage c WHERE c.msg_id=m.msg_id)",
-                    (key, event, account_id, group_id, sender_id),
+                    (key, group_id, event, account_id, sender_id),
                 ).fetchone()
                 if archived is not None:
                     position = archived["rowid"]
                     record["received_at"] = archived["received_at"]
                     connection.execute("UPDATE messages SET sender_role=? WHERE msg_id=?", (sender_role, key))
+                    connection.execute(
+                        "UPDATE messages SET source=?, account_id=?, sender_role=?, message_kind=?, history_only=0"
+                        " WHERE msg_id=? AND history_only=1",
+                        (source, account_id, sender_role, message_kind, key),
+                    )
+                    raw_records.save_message(connection, record, raw_metadata)
             if position is not None and (qq_input or other_input):
                 entry = connection.execute("SELECT value FROM meta WHERE key=?", (SCREENING_KEY,)).fetchone()
                 screening = parse_screening(json.loads(entry["value"])) if entry is not None else default_screening()
@@ -730,7 +759,9 @@ class Store(WorkOrderRepository):
             connection.execute("BEGIN IMMEDIATE")
             group_id = records[0]["group_id"]
             account_id = records[0].get("account_id", "")
-            scope = ("onebot", account_id, group_id)
+            source = records[0].get("source") or "onebot"
+            source = "onebot" if source == "onebot-catchup" else source
+            scope = (source, account_id, group_id)
             live = connection.execute(
                 "SELECT package_id, started_at FROM message_packages"
                 " WHERE source=? AND account_id=? AND group_id=? AND sealed_at IS NULL",
@@ -756,14 +787,14 @@ class Store(WorkOrderRepository):
                     )
                     message_packages.seal_due(
                         connection, max(iso(now), live["started_at"]), group_id=group_id,
-                        source="onebot", account_id=account_id,
+                        source=source, account_id=account_id,
                     )
                     connection.execute("UPDATE message_packages SET sealed_at=NULL WHERE package_id=?",
                                        (live["package_id"],))
                     records = remaining
             for record in records:
                 self.insert_message(**record, _catchup_transaction=transaction)
-            message_packages.seal_due(connection, iso(now), group_id=group_id, source="onebot")
+            message_packages.seal_due(connection, iso(now), group_id=group_id, source=source, account_id=account_id)
         for record in inserted:
             self._append_audit(self.messages_audit, record)
         return {record["msg_id"] for record in inserted}
@@ -817,6 +848,17 @@ class Store(WorkOrderRepository):
     def package_delivery_status(self) -> dict:
         with self._connect() as connection:
             return package_delivery.status(connection)
+
+    def inbox_package_arrivals(self, after: int | None) -> dict[str, int]:
+        with self._connect() as connection:
+            latest = connection.execute("SELECT COALESCE(MAX(sequence), 0) FROM package_delivery").fetchone()[0]
+            count = 0
+            if after is not None and after < latest:
+                count = connection.execute(
+                    "SELECT COUNT(*) FROM package_delivery WHERE sequence > ? AND sequence <= ?",
+                    (after, latest),
+                ).fetchone()[0]
+            return {"cursor": latest, "count": count}
 
     def submit_frontend_package(self, request: dict, now: Any) -> dict:
         with self._connect() as connection:
@@ -1008,7 +1050,7 @@ class Store(WorkOrderRepository):
             rows = connection.execute(
                 "SELECT m.* FROM messages AS m"
                 " LEFT JOIN processed AS p ON p.msg_id = m.msg_id"
-                " WHERE p.msg_id IS NULL AND m.source <> 'manual' AND m.package_managed=0"
+                " WHERE p.msg_id IS NULL AND m.source <> 'manual' AND m.package_managed=0 AND m.history_only=0"
                 " ORDER BY m.received_at ASC, m.msg_id ASC LIMIT ?",
                 (int(limit),),
             ).fetchall()
@@ -1032,7 +1074,7 @@ class Store(WorkOrderRepository):
             row = connection.execute(
                 "SELECT MIN(m.received_at) AS oldest FROM messages AS m"
                 " LEFT JOIN processed AS p ON p.msg_id = m.msg_id"
-                " WHERE p.msg_id IS NULL AND m.source <> 'manual' AND m.package_managed=0"
+                " WHERE p.msg_id IS NULL AND m.source <> 'manual' AND m.package_managed=0 AND m.history_only=0"
             ).fetchone()
         return str(row["oldest"] or "") if row is not None else ""
 
@@ -1358,8 +1400,11 @@ class Store(WorkOrderRepository):
         groups: Any = None,
         limit: int = 1000,
         source: str = "",
+        history_only: bool = False,
     ) -> list[dict[str, Any]]:
         clauses = ["k.msg_id IS NULL", "m.package_managed=0"]
+        if history_only:
+            clauses.append("m.history_only=1")
         params: list[Any] = []
         if source:
             clauses.append("m.source = ?")
@@ -2163,6 +2208,20 @@ class Store(WorkOrderRepository):
                     names[key] = name
         return names
 
+    def chaoxing_course_names(self, course_ids: Sequence[str]) -> dict[str, str]:
+        prefix = "chaoxing:"
+        return {key[len(prefix):]: name for key, name in
+                self.group_names([prefix + course_id for course_id in course_ids]).items()}
+
+    def remember_chaoxing_courses(self, courses: Sequence[Mapping[str, Any]]) -> int:
+        names = {}
+        for row in courses:
+            course_id = str(row.get("course_id") or "").strip()
+            name = str(row.get("course_name") or "").strip()
+            if course_id and name and course_id != name:
+                names["chaoxing:" + course_id] = name
+        return self.remember_group_names(names)
+
     def remember_group_names(self, names: Mapping[str, Any] | None) -> int:
         cleaned: dict[str, str] = {}
         for key, value in dict(names or {}).items():
@@ -2235,7 +2294,7 @@ class Store(WorkOrderRepository):
         cutoff = iso(now_local() - dt.timedelta(days=days))
         with self._connect() as connection:
             expired = (
-                "received_at < ? AND NOT EXISTS (SELECT 1 FROM router_inbox AS r"
+                "received_at < ? AND history_only=0 AND NOT EXISTS (SELECT 1 FROM router_inbox AS r"
                 " WHERE r.msg_id=messages.msg_id AND (r.decision='pending'"
                 " OR EXISTS (SELECT 1 FROM tasks AS t WHERE t.id=r.task_id AND t.status='open')))"
             )
@@ -2258,7 +2317,7 @@ class Store(WorkOrderRepository):
             pending = connection.execute(
                 "SELECT COUNT(*) AS amount FROM messages AS m"
                 " LEFT JOIN processed AS p ON p.msg_id = m.msg_id"
-                " WHERE p.msg_id IS NULL AND m.source <> 'manual'"
+                " WHERE p.msg_id IS NULL AND m.source <> 'manual' AND m.history_only=0"
             ).fetchone()
             digests = connection.execute("SELECT COUNT(*) AS amount FROM digests").fetchone()
             sent = connection.execute(

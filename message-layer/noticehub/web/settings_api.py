@@ -234,7 +234,8 @@ class SettingsPostMixin:
                 raise ValueError("settings must be a JSON object")
         except (ValueError, TypeError, UnicodeDecodeError):
             self._json(400, {"ok": False, "error": "bad json"}); return
-        catchup_keys = {key for key in ("catchup_enabled", "catchup_hours") if key in payload}
+        if {"catchup_enabled", "catchup_hours"}.intersection(payload):
+            self._json(400, {"ok": False, "error": "请在收件箱选择渠道和日期后手动补采"}); return
         host_keys = {"quit_qq", "restore_qq", "quit_restore_qq", "auto_on_start", "autostart", "floatball_enabled"}.intersection(payload)
         push_keys = set(_PUSH_SETTING_ENV_KEYS).intersection(payload)
         llm_keys = {"llm_provider", "llm_api_key", "llm_model", "llm_endpoint"}.intersection(payload)
@@ -244,23 +245,21 @@ class SettingsPostMixin:
         napcat_keys = {"napcat_dir"}.intersection(payload)
         lab_keys = {"lab_rules"}.intersection(payload)
         tunnel_keys = {"tunnel_provider"}.intersection(payload)
-        if tunnel_keys and any((catchup_keys, host_keys, push_keys, llm_keys, chaoxing_keys, dingtalk_keys, wechat_keys, napcat_keys, lab_keys)):
+        if tunnel_keys and any((host_keys, push_keys, llm_keys, chaoxing_keys, dingtalk_keys, wechat_keys, napcat_keys, lab_keys)):
             self._json(400, {"ok": False, "error": "公网通道设置请单独保存"}); return
-        if lab_keys and any((catchup_keys, host_keys, push_keys, llm_keys, chaoxing_keys, dingtalk_keys, wechat_keys, napcat_keys)):
+        if lab_keys and any((host_keys, push_keys, llm_keys, chaoxing_keys, dingtalk_keys, wechat_keys, napcat_keys)):
             self._json(400, {"ok": False, "error": "自动整理规则设置请单独保存"}); return
-        if catchup_keys and host_keys:
-            self._json(400, {"ok": False, "error": "托管设置与回溯设置请分开保存"}); return
-        if push_keys and (catchup_keys or host_keys):
+        if push_keys and host_keys:
             self._json(400, {"ok": False, "error": "推送通道设置请单独保存"}); return
-        if llm_keys and (push_keys or catchup_keys or host_keys or chaoxing_keys or wechat_keys):
+        if llm_keys and (push_keys or host_keys or chaoxing_keys or wechat_keys):
             self._json(400, {"ok": False, "error": "AI 接入设置请单独保存"}); return
-        if dingtalk_keys and (push_keys or catchup_keys or host_keys or llm_keys or chaoxing_keys or wechat_keys):
+        if dingtalk_keys and (push_keys or host_keys or llm_keys or chaoxing_keys or wechat_keys):
             self._json(400, {"ok": False, "error": "钉钉设置请单独保存"}); return
-        if chaoxing_keys and (push_keys or catchup_keys or host_keys or dingtalk_keys or wechat_keys):
+        if chaoxing_keys and (push_keys or host_keys or dingtalk_keys or wechat_keys):
             self._json(400, {"ok": False, "error": "学习通设置请单独保存"}); return
-        if wechat_keys and (push_keys or catchup_keys or host_keys or llm_keys or dingtalk_keys or chaoxing_keys):
+        if wechat_keys and (push_keys or host_keys or llm_keys or dingtalk_keys or chaoxing_keys):
             self._json(400, {"ok": False, "error": "微信设置请单独保存"}); return
-        if napcat_keys and (push_keys or catchup_keys or host_keys or llm_keys or dingtalk_keys or chaoxing_keys or wechat_keys):
+        if napcat_keys and (push_keys or host_keys or llm_keys or dingtalk_keys or chaoxing_keys or wechat_keys):
             self._json(400, {"ok": False, "error": "NapCat 目录设置请单独保存"}); return
         try:
             if tunnel_keys:
@@ -279,8 +278,6 @@ class SettingsPostMixin:
                 self._save_llm_settings(payload); return
             if push_keys:
                 self._save_push_settings(payload); return
-            if catchup_keys:
-                self._save_catchup_settings(payload); return
             self._save_hosting_settings(payload)
         except (ValueError, TypeError) as error:
             self._json(400, {"ok": False, "error": str(error)})
@@ -566,6 +563,7 @@ class SettingsPostMixin:
         if callable(reload_reader): reload_reader()
         reply = {"ok": True, "chaoxing_enabled": bool(settings.chaoxing_enabled), "chaoxing_cookie": {"has_cookie": bool(cookie)}, "chaoxing_status": self._chaoxing_status_payload(), "chaoxing_group_whitelist": list(settings.chaoxing_group_whitelist)}
         if courses is not None:
+            self.store.remember_chaoxing_courses(courses)
             reply["course_items"] = courses
         self._json(200, reply)
         return
@@ -600,36 +598,6 @@ class SettingsPostMixin:
             "channels": settings.push_channels(),
             "push": _push_setting_state(settings),
         })
-        return
-
-    def _save_catchup_settings(self, payload: dict[str, Any]) -> None:
-        settings = self.server.settings  # type: ignore[attr-defined]
-        if "catchup_enabled" in payload and not isinstance(payload["catchup_enabled"], bool):
-            raise ValueError("catchup_enabled 必须是布尔值")
-        with self.server.catchup_preferences_lock:  # type: ignore[attr-defined]
-            current_prefs = dict(self.server.catchup_preferences)  # type: ignore[attr-defined]
-        hours = payload.get("catchup_hours", current_prefs["catchup_hours"])
-        if isinstance(hours, bool) or not isinstance(hours, int) or not 1 <= hours <= 8760:
-            raise ValueError("回溯小时数必须在 1 到 8760 之间")
-        env_path = Path(settings.env_file or "")
-        if not str(settings.env_file or ""):
-            raise ValueError("找不到 .env 路径")
-        updates = {}
-        if "catchup_enabled" in payload:
-            updates["NOTICEHUB_CATCHUP_ENABLED"] = "1" if payload["catchup_enabled"] else "0"
-        if "catchup_hours" in payload:
-            updates["NOTICEHUB_CATCHUP_HOURS"] = str(hours)
-        result = update_env_file(env_path, updates)
-        if not result.get("ok"):
-            self._json(400, {"ok": False, "error": result.get("error") or ".env 写入失败"}); return
-        with self.server.catchup_preferences_lock:  # type: ignore[attr-defined]
-            saved_prefs = dict(self.server.catchup_preferences)  # type: ignore[attr-defined]
-            if "catchup_enabled" in payload:
-                saved_prefs["catchup_enabled"] = payload["catchup_enabled"]
-            if "catchup_hours" in payload:
-                saved_prefs["catchup_hours"] = hours
-            self.server.catchup_preferences = saved_prefs  # type: ignore[attr-defined]
-        self._json(200, {"ok": True, "updated": result.get("updated"), "added": result.get("added"), **saved_prefs})
         return
 
     def _save_hosting_settings(self, payload: dict[str, Any]) -> None:
