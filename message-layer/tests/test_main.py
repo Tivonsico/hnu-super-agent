@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import socket
 import shutil
 import tempfile
 import unittest
@@ -10,6 +12,40 @@ from pathlib import Path
 from unittest import mock
 
 import main as cli
+from noticehub.execution import runtime
+
+
+class ExecutionRuntimeTest(unittest.TestCase):
+    def test_startup_rejects_a_host_running_with_the_legacy_config_identity(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, socket.socket() as listener:
+            root = Path(directory).resolve()
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            port = listener.getsockname()[1]
+            message_url = "http://127.0.0.1:8766"
+            legacy = {
+                "id": hashlib.sha256(str(root).encode()).hexdigest(),
+                "messageServiceUrl": message_url,
+            }
+            with mock.patch.object(runtime, "_identity", side_effect=lambda _, expected: expected == legacy):
+                with self.assertRaisesRegex(RuntimeError, "旧配置.*重启"):
+                    runtime.ensure_execution_runtime(root, message_url=message_url, port=port,
+                                                     model_env_file=root / ".env")
+
+    def test_startup_reuses_a_host_with_the_same_model_file(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            model_file = root / ".env"
+            message_url = "http://127.0.0.1:8766"
+            with mock.patch.object(runtime, "_identity", return_value=True) as identity, \
+                 mock.patch.object(runtime, "_prepare") as prepare:
+                runtime.ensure_execution_runtime(root, message_url=message_url, model_env_file=model_file)
+                first = identity.call_args.args[1]
+                runtime.ensure_execution_runtime(root, message_url=message_url, model_env_file=model_file)
+                self.assertEqual(identity.call_args.args[1], first)
+                runtime.ensure_execution_runtime(root, message_url=message_url, model_env_file=root / "another.env")
+                self.assertNotEqual(identity.call_args.args[1], first)
+                prepare.assert_not_called()
 
 
 class ProductCommandsTest(unittest.TestCase):

@@ -2251,25 +2251,21 @@ html[data-theme=cream] #pref-accent{display:none}
               <fieldset disabled>
                 <legend>整理规则</legend>
                 <div class="memory-setting-grid">
-                  <label class="field">确认成果后多久提炼 Note（分钟）
-                    <input name="note_delay_minutes" type="number" min="0" max="1440" step="1" required>
-                    <small>设为 0 即立即提炼。此设置适用于之后确认的成果。</small>
-                  </label>
-                  <label class="field">Dreamer 整理策略
+                  <label class="field">自动整理条件
                     <select name="review_strategy">
-                      <option value="either">达到天数或条数时提醒</option>
-                      <option value="time">仅按等待天数提醒</option>
-                      <option value="count">仅按累计条数提醒</option>
+                      <option value="either">条数或天数先达到就整理</option>
+                      <option value="time">按等待天数整理</option>
+                      <option value="count">按累计条数整理</option>
                     </select>
                   </label>
-                  <label class="field" data-memory-threshold="time">最早待整理 Note 的等待天数
+                  <label class="field" data-memory-threshold="time">最长等待天数
                     <input name="review_days" type="number" min="1" max="90" step="1" required>
                   </label>
-                  <label class="field" data-memory-threshold="count">待整理 Note 的累计条数
+                  <label class="field" data-memory-threshold="count">累计条数
                     <input name="review_count" type="number" min="1" max="100" step="1" required>
                   </label>
                 </div>
-                <p class="connect-hint">达到条件后，Dreamer 会发出整理邀请。你同意后，它会整理本批尚未处理的 Note。</p>
+                <p class="connect-hint">已读成果达到条件后，Worker 自动提炼工单笔记。待整理笔记单独累计，达到同样的条件后自动整理为长期记忆。</p>
                 <label class="field" for="memory-habits">我的工作习惯</label>
                 <textarea class="input" id="memory-habits" name="habits" rows="5" maxlength="4000" aria-describedby="memory-habits-example"></textarea>
                 <p id="memory-habits-example" class="connect-hint">例如，撰写实验报告时，先列实验结论，再说明数据依据。交付文档时，同时提供 Word 原件和 PDF。</p>

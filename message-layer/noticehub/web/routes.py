@@ -160,7 +160,7 @@ GET_PATTERN_ROUTES: tuple[tuple[str, str, bool, str], ...] = (
 
 POST_PATTERN_ROUTES: tuple[tuple[str, str, bool, str], ...] = (
     ("/api/tasks/", "_route_post_tasks", False, "/api/tasks/<id>"),
-    ("/api/notifications/", "_route_execution_proxy", False, "/api/notifications/<id>/handle"),
+    ("/api/notifications/", "_route_execution_proxy", False, "/api/notifications/<id>/{handle,retry}"),
     ("/api/memory/abilities/", "_route_execution_proxy", False, "/api/memory/abilities/<id>/entries/<id>"),
 )
 

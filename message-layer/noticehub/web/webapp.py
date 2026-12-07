@@ -951,7 +951,7 @@ def _pair_qr_errors(settings: Any, token: str, base: str, public_url: str = "") 
         listener = None
     listener_is_loopback = bind_host == "localhost" or bool(listener is not None and listener.is_loopback)
     if listener_is_loopback and address is not None:
-        return ["当前只允许这台电脑访问。要用同一 Wi-Fi 连接，请将电脑端配置中的 NOTICEHUB_WEB_HOST 设为 0.0.0.0，重启 SuperDot 后再来配对。"]
+        errors.append("当前只允许这台电脑访问。要用同一 Wi-Fi 连接，请将电脑端配置中的 NOTICEHUB_WEB_HOST 设为 0.0.0.0，重启 SuperDot 后再来配对。")
     elif listener is not None and not listener.is_unspecified and address is not None and listener != address:
         errors.append("此地址无法连接 SuperDot。请选择其他连接地址。")
     return errors
@@ -1334,7 +1334,7 @@ def _redact_secrets(text: str) -> str:
 def _suggest_external_groups(settings: Settings, store: Store, source: str, groups: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], str, str]:
     if group_suggest is None:
         result = {"groups": [], "source": "heuristic"}
-        error = "推荐模块不可用，已按关键词分类"
+        error = "推荐模块不可用，请手动选择会话"
     else:
         result = group_suggest.heuristic_for_source(source, groups)
         error = ""
@@ -1558,9 +1558,9 @@ def _setup_advice(
 
     # ---------------- 模型
     if llm_active:
-        advice["llm"] = {"headline": "已保存 SuperDot 模型配置", "action": None}
+        advice["llm"] = {"headline": "已保存服务配置", "action": None}
     else:
-        advice["llm"] = {"headline": "尚未设置 SuperDot API Key", "action": panel("llm", "去配置")}
+        advice["llm"] = {"headline": "尚未填写服务密钥", "action": panel("llm", "去配置")}
 
     return advice
 

@@ -52,12 +52,12 @@ def forward(execution, method: str, path: str, request_url: str, read_body) -> t
             path = ABILITY_PREFIX + ability_id + "/entries/" + entry_id
         elif path not in ("/api/tickets/actions", "/api/memory", "/api/memory/settings"):
             parts = path.split("/")
-            if len(parts) != 5 or parts[-1] != "handle":
+            if len(parts) != 5 or parts[1:3] != ["api", "notifications"] or parts[-1] not in {"handle", "retry"}:
                 return 404, {"code": "REF_NOT_FOUND"}
             notice_id = unquote(parts[3])
             if not notice_id.strip() or notice_id in {".", ".."} or "/" in notice_id or "\\" in notice_id:
                 return 400, {"code": "INVALID_INPUT"}
-            path = "/api/notifications/" + quote(notice_id, safe="") + "/handle"
+            path = "/api/notifications/" + quote(notice_id, safe="") + "/" + parts[-1]
         try:
             if path == "/api/memory" or ability_correction:
                 payload = read_body(max_bytes=MAX_MEMORY_BODY_BYTES)

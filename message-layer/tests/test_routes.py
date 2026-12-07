@@ -127,7 +127,7 @@ EXPECTED_POST = {
     "/api/napcat/install",
     "/api/napcat/launch",
     "/api/napcat/restart",
-    "/api/notifications/<id>/handle",
+    "/api/notifications/<id>/{handle,retry}",
     "/api/onboarding/accept",
     "/api/packages",
     "/api/pair/approve",
@@ -241,7 +241,7 @@ class RoutesTableTests(unittest.TestCase):
             [(prefix, public, label) for prefix, _, public, label in routes.POST_PATTERN_ROUTES],
             [
                 ("/api/tasks/", False, "/api/tasks/<id>"),
-                ("/api/notifications/", False, "/api/notifications/<id>/handle"),
+                ("/api/notifications/", False, "/api/notifications/<id>/{handle,retry}"),
                 ("/api/memory/abilities/", False, "/api/memory/abilities/<id>/entries/<id>"),
             ],
         )
@@ -292,6 +292,19 @@ class AbilityCorrectionProxyTests(unittest.TestCase):
 
 
 class WorkerActionProxyTests(unittest.TestCase):
+    def test_notification_retry_keeps_its_own_endpoint(self):
+        execution = Mock()
+        path = "/api/notifications/example/retry"
+        execution.request.return_value = (200, {"code": "REPLAYED", "id": "example"})
+        self.assertEqual(forward(execution, "POST", path, path, lambda: {}), execution.request.return_value)
+        execution.request.assert_called_once_with(path, {})
+
+    def test_unknown_notification_action_is_not_forwarded(self):
+        execution = Mock()
+        path = "/api/notifications/example/resubmit"
+        self.assertEqual(forward(execution, "POST", path, path, lambda: {}), (404, {"code": "REF_NOT_FOUND"}))
+        execution.request.assert_not_called()
+
     def test_worker_writes_have_a_separate_timeout(self):
         execution = ExecutionHost("http://127.0.0.1:1")
         with patch.object(execution.opener, "open", side_effect=TimeoutError) as send:

@@ -1164,6 +1164,12 @@ window.superdotWorkbench = (function () {
     var linkedResult = notice.code === 'RESULT_READY' && order && order.ticket;
     if (order && !inTicket) view.append(node('h3', '', order.summary));
     var message = notice.content;
+    if (notice.retryable && typeof message === 'string') {
+      // 旧版队列错误提示会让用户把标记已读理解为重试。
+      message = message.replace(/处理本通知|处理通知后/g, function (label) {
+        return label === '处理本通知' ? '点“重新处理”' : '点“重新处理”后';
+      });
+    }
     if (linkedResult) {
       var result = order.ticket.nodes.find(function (entry) { return entry.node_id === notice.node_id; });
       message = result && result.summary || '阶段成果已提交';
@@ -1186,6 +1192,28 @@ window.superdotWorkbench = (function () {
     }));
     if (notice.package_ref && (!order || !order.ticket || order.availablePackages.includes(notice.package_ref.id))) {
       view.append(packageEvidence(notice.package_ref.id));
+    }
+    if (notice.retryable === true) {
+      var retryStatus = node('p', 'wb-status', '');
+      retryStatus.setAttribute('role', 'status');
+      var retry = button('重新处理', 'btn', async function () {
+        retry.disabled = true;
+        try {
+          var receipt = await post('/api/notifications/' + encodeURIComponent(notice.id) + '/retry', {});
+          requireCode(receipt, ['OK', 'REPLAYED']);
+          if (receipt.id !== notice.id) throw new Error('无法核对重试回执，请刷新通知。');
+          noticeWrites++;
+          notice.retryable = false;
+          retry.remove();
+          retryStatus.textContent = receipt.code === 'REPLAYED' ? '此任务已经提交过重试。' : '已提交重试。';
+          status.textContent = retryStatus.textContent;
+          await refreshNotices();
+        } catch (error) {
+          retryStatus.textContent = error.message;
+          retry.disabled = false;
+        }
+      });
+      view.append(retry, retryStatus);
     }
     if (notice.state === 'handled') {
       if (notice.answer) {
@@ -1231,7 +1259,7 @@ window.superdotWorkbench = (function () {
       if (draft !== undefined) input.value = draft;
       reply.append(input);
     }
-    var submit = node('button', 'btn primary', input ? '提交答复' : notice.code === 'ERROR' && notice.origin === 'router' ? '已修复，重新处理' : '标为已读');
+    var submit = node('button', 'btn primary', input ? '提交答复' : '标为已读');
     submit.type = 'submit';
     var errorLine = node('p', 'wb-status', '');
     errorLine.setAttribute('role', 'alert');

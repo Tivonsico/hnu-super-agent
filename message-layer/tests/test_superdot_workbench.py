@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from noticehub.platform.config import Settings
 from noticehub.receivers.ingest import accept_message
 from noticehub.domain.message import MessageEvent
 from noticehub.work_orders.preview import WorkOrderConflict, change_work_order, list_work_orders
@@ -101,7 +102,7 @@ class WorkbenchTest(unittest.TestCase):
             self.assertCountEqual([result.result() for result in futures], ["running", "conflict"])
 
     def test_incoming_subscription_routes_hits_once_and_keeps_unmatched_messages_out(self):
-        settings = SimpleNamespace(accepts_group=lambda group: group == "course", group_name=lambda group: group)
+        settings = Settings(group_whitelist=("course",))
         service = SimpleNamespace(store=self.store, settings=settings, logger=logging.getLogger("test"))
 
         def receive(msg_id, group, hit):

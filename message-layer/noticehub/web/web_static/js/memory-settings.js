@@ -53,7 +53,6 @@
     event.preventDefault();
     if (fields.disabled) return;
     const policy = {
-      note_delay_minutes: inputs.note_delay_minutes.valueAsNumber,
       review_strategy: inputs.review_strategy.value,
       review_days: inputs.review_days.valueAsNumber,
       review_count: inputs.review_count.valueAsNumber,
