@@ -1,3 +1,4 @@
+import { DEFAULT_MEMORY_POLICY, parseMemoryPolicy, reviewDelay, type MemoryPolicy } from "./memory-policy.ts"
 import { randomUUID } from "node:crypto"
 import { isDeepStrictEqual } from "node:util"
 import { Conflict, ID, type Files } from "../../execution-layer/core/src/files.ts"
@@ -59,14 +60,39 @@ export class MemoryReviews {
     })
   }
 
+  async policy(): Promise<MemoryPolicy> {
+    const saved = await this.files.getRecord("memory-settings", "preferences")
+    if (saved === undefined) return { ...DEFAULT_MEMORY_POLICY }
+    const policy = parseMemoryPolicy(saved)
+    if (!policy) throw new Error("记忆整理设置格式无效")
+    return policy
+  }
+
+  async savePolicy(policy: MemoryPolicy): Promise<void> {
+    const checked = parseMemoryPolicy(policy)
+    if (!checked) throw new Error("INVALID_INPUT")
+    await this.serialize(() => this.files.putRecord("memory-settings", "preferences", checked))
+    await this.check()
+  }
+
   async start(dreamer?: RunReview): Promise<void> {
     this.lifecycle = "idle"
     this.dreamer = dreamer
     await this.serialize(async () => {
       await this.entries.prepareDocument()
+      await this.retireUnansweredInvitations()
       if (this.lifecycle === "idle") this.lifecycle = "running"
     })
     await this.check()
+  }
+
+  private async retireUnansweredInvitations(): Promise<void> {
+    for (const review of await this.files.listRecords<SavedReview>("memory-review")) {
+      if (review.state !== "pending" || await this.files.getRecord("memory-answer", review.notification_id)) continue
+      const notice = await this.files.getRecord<NoticeItem>("notice", review.notification_id)
+      if (notice?.origin === "Dreamer" && notice.code === "MEMORY_REVIEW" && notice.state === "pending")
+        await this.files.putRecord("notice", notice.id, { ...notice, state: "handled" })
+    }
   }
 
   async stop(): Promise<void> {
@@ -90,7 +116,7 @@ export class MemoryReviews {
   private retryAfter(delay: number) {
     clearTimeout(this.timer)
     if (this.lifecycle !== "running") return
-    this.timer = setTimeout(() => { void this.check() }, delay)
+    this.timer = setTimeout(() => { void this.check() }, Math.min(delay, 2_147_483_647))
     this.timer.unref()
   }
 
@@ -253,6 +279,7 @@ export class MemoryReviews {
       if (!saved) {
         const invitation = await this.files.getRecord<NoticeItem>("notice", notification_id)
         if (invitation?.origin !== "Dreamer" || invitation.code !== "MEMORY_REVIEW") throw new Error("REF_NOT_FOUND")
+        if (review.state === "pending") throw new Conflict("旧邀请已由自动整理接管")
       }
       const previous = saved?.answer ?? answerFor(review)
       if (previous && previous !== answer) throw new Conflict("CONFLICT")
@@ -324,6 +351,12 @@ export class MemoryReviews {
     if (id && !active && reviews.some(review => review.notification_id === id)) return { code: "REPLAYED", notification_id: id }
     const notes = await this.pendingNotes(reviews)
     if (!notes.length || this.lifecycle === "stopped") return { code: "OK", notification_id: null }
+    const delay = reviewDelay(await this.policy(), notes.length, Date.parse(notes[0].committed_at), Date.parse(this.clock()))
+    if (delay !== 0) {
+      clearTimeout(this.timer)
+      if (delay !== undefined) this.retryAfter(delay)
+      return { code: "OK", notification_id: null }
+    }
     const review: SavedReview = {
       notification_id: active?.notification_id ?? id ?? "review-" + randomUUID(),
       occurred_at: active?.occurred_at ?? this.clock(),

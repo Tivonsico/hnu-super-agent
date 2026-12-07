@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { randomUUID } from "node:crypto"
 import { existsSync } from "node:fs"
 import { createRequire } from "node:module"
 import { join } from "node:path"
@@ -9,10 +10,9 @@ import { createFakeWebServer } from "../../execution-layer/core/test/trace.ts"
 
 const core = createRequire(new URL("../../execution-layer/core/package.json", import.meta.url))
 const load = name => import(pathToFileURL(core.resolve("@deepseek-ai/" + name)).href)
-const api = process.env.DEEPSEEK_API_KEY || existsSync(new URL("../../execution-layer/API_KEY.txt", import.meta.url))
-  ? loadApiKey() : undefined
-
 async function mountModel(ctx) {
+  const api = process.env.DEEPSEEK_API_KEY || existsSync(new URL("../../execution-layer/API_KEY.txt", import.meta.url))
+    ? loadApiKey() : undefined
   if (api) {
     const { key, url, model } = api
     assert.ok(key, "执行层未配置 DeepSeek API key")
@@ -67,13 +67,16 @@ export async function startHost(superdot, store, observe) {
     }, { global: true })
     ctx.on("llm/stream", observe, { global: true })
     mountWorkbench(ctx, web)
-    await ctx.plugin(hostPlugin, { superdot, store })
+    const executionToken = randomUUID()
+    await ctx.plugin(hostPlugin, { superdot, store, executionToken })
     return {
       dreamers, selection, stop: () => ctx.fiber.dispose(),
       async post(path, body) {
-        const reply = await web.dispatch("POST", "/api/" + path, JSON.stringify(body))
+        const reply = await web.dispatch("POST", "/api/" + path, JSON.stringify(body), { authorization: "Bearer " + executionToken })
         assert.equal(reply.status, 200, reply.body)
-        assert.equal(JSON.parse(reply.body).code, "OK", reply.body)
+        const result = JSON.parse(reply.body)
+        assert.equal(result.code, "OK", reply.body)
+        return result
       },
     }
   } catch (error) {

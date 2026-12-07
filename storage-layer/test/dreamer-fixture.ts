@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
+import { DEFAULT_MEMORY_POLICY } from "../src/memory-policy.ts"
 import type { TestContext } from "node:test"
 import { fileURLToPath } from "node:url"
 import { Files } from "../../execution-layer/core/src/files.ts"
@@ -17,6 +18,7 @@ export async function dreamerFixture(t: TestContext) {
   await mkdir(local, { recursive: true })
   const root = await mkdtemp(join(local, "dreamer-"))
   t.after(() => rm(root, { recursive: true, force: true }))
+  await new Files(root).putRecord("memory-settings", "preferences", { ...DEFAULT_MEMORY_POLICY, review_count: 1 })
   const messages: RawRecord[] = []
   const store = new MessageTools({
     readRawInBatch: async ids => ({ code: "OK", records: messages.filter(m => ids.includes(m.ref.id)), missing_refs: [] }),

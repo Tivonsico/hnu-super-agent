@@ -8,6 +8,7 @@ import { Files } from "../../execution-layer/core/src/files.ts"
 import { key, newTicketId, workerSessionId } from "../../execution-layer/core/src/ids.ts"
 import { Tickets } from "../../execution-layer/core/src/tickets.ts"
 import { toolReply } from "../../execution-layer/core/test/trace.ts"
+import { DEFAULT_MEMORY_POLICY } from "../src/memory-policy.ts"
 import { MemoryReviews } from "../src/memory-review.ts"
 import { startHost } from "./host-runtime.mjs"
 
@@ -21,7 +22,7 @@ const quotes = {
 }
 const summaries = { A: "学习递归时，用户想先看具体例子。", B: "学习熵时，用户再次要求从实例开始。", C: "这次清点已经完成。" }
 const previous = "# 我的记忆\r\n\r\n请称呼我为小林。  \r\n\r\n模板里的 {{主题}} 保持原样。\r\n"
-const noteC = "n-confirm-" + key("C", "C/operation-confirm-C")
+const noteC = "n-confirm-" + key("C", "C/result")
 
 function message(id) {
   const message_id = "msg-" + id
@@ -42,6 +43,7 @@ const store = {
 }
 
 async function seed(files, root) {
+  await files.putRecord("memory-settings", "preferences", { ...DEFAULT_MEMORY_POLICY, review_strategy: "count", review_count: 1 })
   const tickets = new Tickets(files, () => now)
   for (const id of ["A", "B", "C"]) {
     const created = await tickets.create({ ticket_id: id, package_id: id, title: summaries[id],
@@ -64,18 +66,15 @@ async function seed(files, root) {
 
 function workerMemory(request) {
   const heading = "## 用户记忆（MEMORY.md）\n"
-  const blocks = request.messages.filter(m => m.role === "user" && m.source.kind === "runtime-context")
-    .flatMap(m => m.content).filter(b => b.type === "text" && b.text.includes(heading))
-  assert.equal(blocks.length, 1, "新 Worker 首次请求应含一份用户记忆")
-  const text = blocks[0].text
-  const boundary = text.indexOf("\n\n", text.indexOf(heading) + heading.length)
+  const messages = request.messages.filter(m => m.role === "user" && m.source?.kind === "hnu-exec" && m.source.form === "context")
+  const memories = messages.flatMap(m => m.content).filter(b => b.type === "text")
+    .flatMap(b => [...b.text.matchAll(/<hnu-context slot="memory">\n([\s\S]*?)\n<\/hnu-context>/g)])
+  assert.equal(memories.length, 1, "新 Worker 首次请求应含一份用户记忆")
+  const body = memories[0][1]
+  assert.ok(body.startsWith(heading))
+  const boundary = body.indexOf("\n\n", heading.length)
   assert.notEqual(boundary, -1)
-  if (text.startsWith("<system-reminder>\n")) {
-    const closing = "\n</system-reminder>"
-    assert.ok(text.endsWith(closing))
-    return text.slice(boundary + 2, -closing.length)
-  }
-  return text.slice(boundary + 2)
+  return body.slice(boundary + 2)
 }
 
 async function verifyHost(t, stopAfterFirst) {
@@ -161,11 +160,15 @@ async function verifyHost(t, stopAfterFirst) {
     const saved = () => files.getRecord("memory-review", first.id)
     assert.deepEqual((await saved()).note_ids, first.noteIds)
     const checks = wake.mock.callCount()
-    await host.post("tickets/actions", { ticket_id: "C", operation: "confirm", operation_id: "confirm-C", node_id: "C/result" })
+    const noticeId = "review-" + key("C", "C/result")
+    const read = await host.post("notifications/" + noticeId + "/handle", {})
+    assert.equal(read.read, true)
+    assert.equal(read.state, "pending")
     await waitFor("C 提交成功", () => files.getRecord("confirmed-note-done", noteC))
     const committedC = await files.readCommittedNote({ note_id: noteC })
     assert.equal(committedC.code, "OK")
     assert.equal(committedC.note.content, summaries.C)
+    assert.ok(!(await files.ticket("C")).nodes.some(node => node.kind === "confirm"))
     assert.equal(wake.mock.callCount(), checks + 1, "成功提交 C 唤醒整理")
     const during = await newTicket(host, "during")
     assert.equal(during, previous)

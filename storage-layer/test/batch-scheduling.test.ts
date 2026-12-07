@@ -6,23 +6,25 @@ import { fileURLToPath } from "node:url"
 import { Files } from "../../execution-layer/core/src/files.ts"
 import { Notifications } from "../../execution-layer/core/src/notifications.ts"
 import { Tickets } from "../../execution-layer/core/src/tickets.ts"
+import { DEFAULT_MEMORY_POLICY } from "../src/memory-policy.ts"
 import { MemoryReviews } from "../src/memory-review.ts"
 
 const now = "2026-12-05T09:00:00.000Z"
 type Batch = { notification_id: string; note_ids: readonly string[] }
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, clock = () => now) {
   const local = fileURLToPath(new URL("../.local/", import.meta.url))
   await mkdir(local, { recursive: true })
   const root = await mkdtemp(join(local, "batch-scheduling-"))
   t.after(() => rm(root, { recursive: true, force: true }))
   const files = new Files(root)
   const notices = new Notifications(files)
-  const tickets = new Tickets(files, () => now)
-  const reviews = new MemoryReviews(files, notices, () => now, async note_id => {
+  const tickets = new Tickets(files, clock)
+  const reviews = new MemoryReviews(files, notices, clock, async note_id => {
     const read = await files.readCommittedNote({ note_id })
     return read.code === "OK" ? { ...read, records: [], operations: [], missing_refs: [] } : read
   })
+  await reviews.savePolicy({ ...DEFAULT_MEMORY_POLICY, review_count: 1 })
   const workspace = join(root, "work")
   await mkdir(join(workspace, "notes"), { recursive: true })
   async function commit(note_id: string) {
@@ -163,4 +165,86 @@ test("旧邀请已选稍后，启动时仍立即整理待处理笔记", async t 
   const previous = await reviews.readMemoryReview({ notification_id: "invitation" })
   assert.equal(previous.code, "OK")
   assert.equal(previous.state, "deferred")
+})
+
+test("只按条数时跨重启保留未满批笔记，达到两条自动开始且不发邀请", async t => {
+  const { notices, reviews, commit } = await fixture(t)
+  const policy = { review_strategy: "count" as const, review_count: 2, review_days: 1, habits: "" }
+  await reviews.savePolicy(policy)
+  const batches: Batch[] = []
+  const run = async (notification_id: string, note_ids: readonly string[]) => {
+    batches.push({ notification_id, note_ids })
+    await reviews.finishMemoryReview({ notification_id, edits: [] })
+  }
+  await commit("A")
+  await reviews.start(run)
+  await reviews.stop()
+  assert.deepEqual(batches, [])
+  await reviews.start(run)
+  await commit("B")
+  await Promise.all([reviews.check(), reviews.check()])
+  await reviews.stop()
+  assert.deepEqual(batches.map(batch => batch.note_ids), [["A", "B"]])
+  assert.deepEqual(await notices.list(), [])
+})
+
+test("天数从最早待整理笔记起算，到期自行开批，数量达标也不会提前", { timeout: 5000 }, async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.parse(now) })
+  const { reviews, notices, commit } = await fixture(t, () => new Date().toISOString())
+  await reviews.savePolicy({ ...DEFAULT_MEMORY_POLICY, review_strategy: "time", review_days: 1, review_count: 1 })
+  await commit("A")
+  const batch = Promise.withResolvers<readonly string[]>()
+  let calls = 0
+  await reviews.start(async (notification_id, note_ids) => {
+    calls++
+    await reviews.finishMemoryReview({ notification_id, edits: [] })
+    batch.resolve(note_ids)
+  })
+  try {
+    t.mock.timers.tick(86_400_000 - 1)
+    assert.equal(calls, 0)
+    t.mock.timers.tick(1)
+    assert.deepEqual(await batch.promise, ["A"])
+    assert.deepEqual(await notices.list(), [])
+  } finally { await reviews.stop() }
+})
+
+test("保存新策略立即重查积压笔记，旧分钟设置不影响自动开批", async t => {
+  const { files, reviews, commit } = await fixture(t)
+  const old = { ...DEFAULT_MEMORY_POLICY, note_delay_minutes: 30 }
+  await files.putRecord("memory-settings", "preferences", old)
+  assert.deepEqual(await reviews.policy(), DEFAULT_MEMORY_POLICY)
+  const batches: Batch[] = []
+  await commit("A")
+  await reviews.start(async (notification_id, note_ids) => {
+    batches.push({ notification_id, note_ids })
+    await reviews.finishMemoryReview({ notification_id, edits: [] })
+  })
+  assert.deepEqual(batches, [])
+  await reviews.savePolicy({ ...DEFAULT_MEMORY_POLICY, review_count: 1 })
+  await reviews.stop()
+  assert.deepEqual(batches.map(b => b.note_ids), [["A"]])
+})
+
+test("升级时撤下未答复的旧邀请，达到新阈值自动接续，同意按钮无法绕过阈值", async t => {
+  const { files, notices, reviews, commit } = await fixture(t)
+  await reviews.savePolicy({ ...DEFAULT_MEMORY_POLICY, review_strategy: "count", review_count: 2 })
+  await commit("A")
+  await files.putRecord("memory-review", "old-invite", { notification_id: "old-invite", occurred_at: now,
+    state: "pending", note_ids: [], result: null, remind_after: null })
+  await notices.record({ notification_id: "old-invite", origin: "Dreamer", code: "MEMORY_REVIEW",
+    occurred_at: now, content: "要整理这批工单笔记吗？", options: [{ value: "allow", label: "同意" }] })
+  const batches: Batch[] = []
+  await reviews.start(async (notification_id, note_ids) => {
+    batches.push({ notification_id, note_ids })
+    await reviews.finishMemoryReview({ notification_id, edits: [] })
+  })
+  try {
+    assert.deepEqual(await notices.list("pending"), [])
+    assert.equal((await notices.handle("old-invite", "allow")).code, "CONFLICT")
+    assert.deepEqual(batches, [])
+    await commit("B")
+    await reviews.check()
+  } finally { await reviews.stop() }
+  assert.deepEqual(batches, [{ notification_id: "old-invite", note_ids: ["A", "B"] }])
 })
