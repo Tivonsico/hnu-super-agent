@@ -2,14 +2,66 @@ from __future__ import annotations
 
 import json
 import os
+import sys
+import stat
+import subprocess
 from pathlib import Path
 from urllib.error import HTTPError
+from urllib.parse import urlsplit
 
 
 CONNECTION_HELP = "无法连接 Framework。请确认桌面 QQ 已打开，并在「设置 → QQ 接入」中检查端口和连接令牌。"
 
 
+class PortUnavailable(ConnectionError):
+    pass
+
+
+class DesktopRepairRequired(PortUnavailable):
+    pass
+
+
+def desktop_restart_launcher() -> Path | None:
+    """Resolve the recovery command provisioned by the local macOS installation."""
+    if sys.platform != "darwin":
+        return None
+    profile = Path(os.environ.get("SUPERDOT_LAUNCHER_HOME") or Path.home() / "Library/Application Support/SuperDot")
+    launcher = profile / "tools" / "Restart-NapCat.command"
+    try:
+        info = launcher.lstat()
+    except OSError:
+        return None
+    if (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+            and not info.st_mode & 0o022 and os.access(launcher, os.X_OK)):
+        return launcher
+    return None
+
+
+def open_desktop_restart(launcher: Path) -> None:
+    subprocess.run(["/usr/bin/open", "-a", "Terminal", str(launcher)],
+                   check=True, timeout=5, capture_output=True)
+
+
+def desktop_repair_required(url: str) -> bool:
+    if sys.platform != "darwin" or urlsplit(url).hostname not in {"127.0.0.1", "localhost", "::1"}:
+        return False
+    resources = Path("/Applications/QQ.app/Contents/Resources/app")
+    try:
+        package = json.loads((resources / "package.json").read_text(encoding="utf-8"))
+        main = package.get("main")
+        if main not in {"./application.asar/app_launcher/index.js",
+                        "./application/app_launcher/index.js", "./app_launcher/index.js", "./loadNapCat.js"}:
+            return False
+        missing_entry = main != "./loadNapCat.js" or not (resources / "loadNapCat.js").is_file()
+        port = urlsplit(url).port
+        return missing_entry and any(urlsplit(local).port == port for local, _ in local_connections())
+    except (OSError, ValueError, AttributeError, TypeError):
+        return False
+
+
 def request_error(error: Exception) -> str:
+    if isinstance(error, PortUnavailable):
+        return str(error)
     if isinstance(error, HTTPError):
         if error.code in {401, 403}:
             return "Framework 拒绝了连接。请在「设置 → QQ 接入」中检查连接令牌。"

@@ -1216,6 +1216,7 @@ window.superdotWorkbench = (function () {
       if (data.id !== id) throw new Error('未能保存已读状态，请重试。');
       noticeWrites++;
       pendingNotices = pendingNotices.filter(item => item.id !== id);
+      workReminders = workReminders.filter(item => item.noticeId !== id);
       notices = notices.filter(item => item.id !== id);
       updateBellWork();
       list.querySelectorAll('[data-approval-ticket]').forEach(updateApprovalBadge);
@@ -1327,6 +1328,7 @@ window.superdotWorkbench = (function () {
         noticeWrites++;
         notices = notices.filter(function (item) { return item.id !== notice.id; });
         pendingNotices = pendingNotices.filter(function (item) { return item.id !== notice.id; });
+        workReminders = workReminders.filter(item => item.noticeId !== notice.id);
         updateBellWork();
         list.querySelectorAll('[data-approval-ticket]').forEach(updateApprovalBadge);
         renderNotices();
@@ -1398,22 +1400,37 @@ window.superdotWorkbench = (function () {
     refreshNotices();
   }
 
+  var workReminders = [];
   function updateBellWork() {
     var host = document.getElementById('announce-work-items');
     if (!host) return;
-    var items = pendingNotices.filter(item => item.state === 'pending' && !(item.code === 'RESULT_READY' && item.read));
-    var signature = JSON.stringify(items.map(item => [item.id,item.content,item.code]));
+    var signature = JSON.stringify(workReminders);
     if (host.dataset.snapshot === signature) return;
     host.dataset.snapshot = signature;
-    host.hidden = !items.length;
+    host.hidden = !workReminders.length;
     host.replaceChildren();
-    if (items.length) host.append(node('h3', '', '待处理 · ' + items.length));
-    items.forEach(function (item) {
-      var label = board?.orders.find(order => order.id === item.ticket_id)?.summary || nodeSummary({text:item.content});
-      host.append(button(label, 'bell-work-row', function () {
+    if (workReminders.length) host.append(node('h3', '', '待处理 · ' + workReminders.length));
+    workReminders.forEach(function (item) {
+      var row = node('section', 'bell-work-row');
+      var link = node('a', '', '前往查看');
+      link.href = item.href;
+      link.addEventListener('click', function (event) {
+        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
         closeAnnouncePanel(false);
-        openNotice(item.id);
-      }));
+        openNotice(item.noticeId);
+      });
+      var ignore = button('忽略', 'btn', function () {
+        ignore.disabled = true;
+        post('/api/workbench/notice-read', {id: item.ignoreReminderId}).then(function (data) {
+          requireCode(data, ['OK']);
+          noticeWrites++;
+          workReminders = workReminders.filter(reminder => reminder.id !== item.id);
+          updateBellWork();
+        }).catch(showExecutionError).finally(function () { ignore.disabled = false; });
+      });
+      row.append(node('p', '', item.text), link, ignore);
+      host.append(row);
     });
     if (typeof syncNoticePane === 'function') syncNoticePane();
   }
@@ -1425,6 +1442,7 @@ window.superdotWorkbench = (function () {
       requireCode(data, ['OK']);
       if (writes !== noticeWrites) return pendingNotices;
       pendingNotices = data.items;
+      workReminders = data.reminders || [];
       failureNotices = data.errors || [];
       renderRecoveryRecords();
       updateBellWork();
@@ -1530,6 +1548,7 @@ window.superdotWorkbench = (function () {
     });
   }
 
+  var hasLoadedOrderSnapshot = false;
   function refresh(paint) {
     var version = ++loadVersion;
     return api('/api/execution/status').then(function (configuration) {
@@ -1559,13 +1578,14 @@ window.superdotWorkbench = (function () {
       var data = response.data;
       if (version !== loadVersion && board) return board;
       var downloadChanged = artifactsAvailable !== Boolean(response.artifactsAvailable);
-      var changed = execution !== response.execution || downloadChanged || !board || board.today !== data.today || board.orders.length !== data.orders.length ||
+      var changed = !hasLoadedOrderSnapshot || execution !== response.execution || downloadChanged || !board || board.today !== data.today || board.orders.length !== data.orders.length ||
         data.orders.some(function (order, index) {
           var old = board.orders[index];
           return old.id !== order.id || old.revision !== order.revision || old.updated_at !== order.updated_at || source(old) !== source(order);
         });
       execution = response.execution;
       artifactsAvailable = Boolean(response.artifactsAvailable);
+      hasLoadedOrderSnapshot = true;
       board = data;
       if (changed && paint !== false) render();
       if (changed && execution) renderNotices();
@@ -1657,6 +1677,7 @@ window.superdotWorkbench = (function () {
   }
 
   return {updateRecoveryRecords, selectedOrder: () => selection, deskOrders, activityOrders, mountDeskReply, refresh: refresh, open: open, openDesktopNotice: openDesktopNotice, showPending: showPending, ticketIdsForPackage: ticketIdsForPackage,
+    hasLoadedOrders: () => Boolean(hasLoadedOrderSnapshot && execution),
     conversationLabel: conversationLabel, isExecutionConfigured: function () { return execution; },
     evidenceDisclosure: evidenceDisclosure, noteEvidence: noteEvidence, submitOperation: submitOperation};
 })();

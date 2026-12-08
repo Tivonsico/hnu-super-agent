@@ -45,16 +45,19 @@ def runtime_execution_token(runtime_dir=None):
                 pass
         finally:
             os.unlink(name)
-    return target.read_text().strip()
+    return target.read_text(encoding="utf-8").strip()
 
 
 def _command():
+    managed_js = os.environ.get("SUPERDOT_DSH_JS")
+    if managed_js and not os.environ.get("SUPERDOT_DSH_BIN"):
+        return ["node", managed_js]
     cli = os.environ.get("SUPERDOT_DSH_BIN") or shutil.which("dsh")
     if cli:
-        return cli
+        return [cli]
     bundled = Path("/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh")
     if bundled.is_file():
-        return str(bundled)
+        return [str(bundled)]
     raise RuntimeError("找不到 DSH Web 启动器。安装 DeepSeek Harness 或设置 SUPERDOT_DSH_BIN。")
 
 
@@ -70,10 +73,12 @@ def _prepare(root, message_url):
     lock = (BUILD / "package-lock.json").read_bytes()
     marker = tools / "installed.sha256"
     digest = hashlib.sha256(lock).hexdigest()
-    if not marker.is_file() or marker.read_text() != digest or not (tools / "node_modules/.bin/esbuild").exists():
+    if not marker.is_file() or marker.read_text(encoding="utf-8") != digest or not (tools / "node_modules/.bin/esbuild").exists():
         for file in ("package.json", "package-lock.json"):
             shutil.copyfile(BUILD / file, tools / file)
-        subprocess.run(["npm", "ci", "--no-fund", "--no-audit"], cwd=tools, check=True)
+        npm_js = os.environ.get("SUPERDOT_NPM_CLI")
+        npm = ["node", npm_js] if npm_js else [shutil.which("npm") or "npm"]
+        subprocess.run([*npm, "ci", "--no-fund", "--no-audit"], cwd=tools, check=True)
         marker.write_text(digest)
     # Keep installed package paths stable for existing DSH profiles across source moves.
     destinations = {package: tools / "hnu-execution", dssa: tools / dssa.name}
@@ -89,20 +94,20 @@ def _prepare(root, message_url):
         shutil.copyfile(source / "package.json", output.parent.parent / "package.json")
 
     hnu_manifest_path = destinations[package] / "package.json"
-    manifest = json.loads(hnu_manifest_path.read_text())
+    manifest = json.loads(hnu_manifest_path.read_text(encoding="utf-8"))
     manifest["exports"] = {".": "./lib/plugin.mjs", "./client": "./lib/client.js", "./package.json": "./package.json"}
     manifest["dsh"] = {"manifestVersion": 1, "client": {"platform": "web", "inject": [
         "@deepseek-ai/dsh-client-ui-renderer", "@deepseek-ai/dsh-client-ui-layout", "@deepseek-ai/dsh-client-ui-sidebar",
         "@deepseek-ai/dsh-client-ui-workspace",
     ]}}
-    hnu_manifest_path.write_text(json.dumps(manifest))
+    hnu_manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     shutil.copyfile(package / "src/dsh/workbench-client.js", destinations[package] / "lib/client.js")
     subprocess.run(["node", str(BUILD / "build-client.mjs"), str(tools), str(dssa),
                     str(tools / dssa.name / "lib/client.js")], check=True)
 
     # Keep DSSA's own Router/Worker role definitions. The project consumes local message
     # packages, so does not start DSSA's GitHub or Feishu source watchers.
-    template = (dssa / "cordis.patch.yml").read_text()
+    template = (dssa / "cordis.patch.yml").read_text(encoding="utf-8")
     presets = template[template.index("    - id: dsh-superagent-worker-preset"):]
     p = lambda path: json.dumps(str(path), ensure_ascii=False)
     directory = root / "superdot"
@@ -114,9 +119,9 @@ def _prepare(root, message_url):
     profile = root / "dsh/profiles/web"
     manifest_path = profile / "package.json"
     if not manifest_path.is_file():
-        subprocess.run([_command(), "web", "--dump-config"], env={**os.environ, "DSH_HOME": str(root / "dsh")},
+        subprocess.run([*_command(), "web", "--dump-config"], env={**os.environ, "DSH_HOME": str(root / "dsh")},
                        stdout=subprocess.DEVNULL, check=True)
-    profile_manifest = json.loads(manifest_path.read_text())
+    profile_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     modules = profile / "node_modules"
     modules.mkdir(exist_ok=True)
     for source, block in [
@@ -125,15 +130,21 @@ def _prepare(root, message_url):
     ]:
         destination = destinations[source]
         manifest_file = destination / "package.json"
-        pkg = json.loads(manifest_file.read_text())
+        pkg = json.loads(manifest_file.read_text(encoding="utf-8"))
         name = pkg["name"]
         pkg["exports"]["."] = "./lib/plugin.mjs"
         pkg["dsh"]["bundle"] = {"patch": "./project.patch.yml"}
-        (destination / "project.patch.yml").write_text("- insert:\n" + block)
-        manifest_file.write_text(json.dumps(pkg, ensure_ascii=False, indent=2) + "\n")
+        (destination / "project.patch.yml").write_text("- insert:\n" + block, encoding="utf-8")
+        manifest_file.write_text(json.dumps(pkg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         link = modules / name
         if not link.exists():
-            link.symlink_to(destination, target_is_directory=True)
+            if os.name == "nt":
+                # Node creates directory junctions without Developer Mode or elevation.
+                subprocess.run(["node", "-e",
+                                "require('node:fs').symlinkSync(process.argv[1], process.argv[2], 'junction')",
+                                str(destination), str(link)], check=True)
+            else:
+                link.symlink_to(destination, target_is_directory=True)
         if link.resolve() != destination:
             raise RuntimeError(f"DSH profile 已存在其他来源的 {name}")
         dependencies = profile_manifest.setdefault("dependencies", {})
@@ -142,10 +153,10 @@ def _prepare(root, message_url):
             bundles.append(name)
         dependencies[name] = "link:" + str(destination)
     profile_manifest_tmp = manifest_path.with_suffix(".json.tmp")
-    profile_manifest_tmp.write_text(json.dumps(profile_manifest, ensure_ascii=False, indent=2) + "\n")
+    profile_manifest_tmp.write_text(json.dumps(profile_manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     profile_manifest_tmp.replace(manifest_path)
     patch = root / "execution.patch.yml"
-    patch.write_text(f"- id: session-persistence-jsonl\n  config:\n    root: {p(session_dir)}\n    compression: none\n")
+    patch.write_text(f"- id: session-persistence-jsonl\n  config:\n    root: {p(session_dir)}\n    compression: none\n", encoding="utf-8")
     return patch
 
 
@@ -169,6 +180,16 @@ def _identity(url, expected):
         return False
 
 
+def runtime_identity(root, message_url, model_file):
+    model_path = str(Path(model_file).resolve()) if model_file else None
+    identity = hashlib.sha256(json.dumps([str(root), model_path]).encode()).hexdigest()
+    return {"id": identity, "messageServiceUrl": message_url}
+
+
+def runtime_ready(root, message_url, model_file, port):
+    return _identity(f"http://127.0.0.1:{port}", runtime_identity(root, message_url, model_file))
+
+
 def ensure_execution_runtime(runtime_dir=None, *, message_url, port=DEFAULT_PORT, execution_token=None, web_token=None, model_env_file=None):
     """Return a ready loopback execution host. Never attach to an unrelated listener."""
     parsed = urlsplit(message_url)
@@ -182,12 +203,7 @@ def ensure_execution_runtime(runtime_dir=None, *, message_url, port=DEFAULT_PORT
     url = f"http://127.0.0.1:{port}"
     legacy = {"id": hashlib.sha256(str(root).encode()).hexdigest(), "messageServiceUrl": message_url}
     model_path = Path(model_env_file).resolve() if model_env_file else None
-    # Include the path, so editing the same file takes effect without replacing
-    # the shared host, while changing profiles cannot silently reuse the old one.
-    expected = {
-        **legacy,
-        "id": hashlib.sha256(json.dumps([str(root), str(model_path) if model_path else None]).encode()).hexdigest(),
-    }
+    expected = runtime_identity(root, message_url, model_path)
     if web_token is not None or not (root / "callback.token").exists():
         _save_callback_token(root, web_token or os.environ.get("NOTICEHUB_WEB_TOKEN", ""))
     from main import acquire_lock
@@ -215,7 +231,7 @@ def ensure_execution_runtime(runtime_dir=None, *, message_url, port=DEFAULT_PORT
         env_names = {"HOME", "PATH", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP", "SystemRoot", "USERPROFILE"}
         if os.name == "nt":
             # Python normalizes Windows environment keys to uppercase.
-            env_names = {name.upper() for name in env_names} | {"COMSPEC", "PATHEXT"}
+            env_names = {name.upper() for name in env_names} | {"COMSPEC", "PATHEXT", "LOCALAPPDATA", "APPDATA"}
         env = {k: v for k, v in os.environ.items() if k in env_names}
         env.update(DSH_HOME=str(root / "dsh"), SUPERDOT_RUNTIME_ID=expected["id"],
                    SUPERDOT_CALLBACK_TOKEN_FILE=str(root / "callback.token"))
@@ -223,7 +239,7 @@ def ensure_execution_runtime(runtime_dir=None, *, message_url, port=DEFAULT_PORT
             env["SUPERDOT_MODEL_ENV_FILE"] = str(model_path)
         endpoint_file = root / "model-endpoint.txt"
         if endpoint_file.is_file():
-            endpoint = endpoint_file.read_text().strip()
+            endpoint = endpoint_file.read_text(encoding="utf-8").strip()
             if urlsplit(endpoint).scheme not in {"https", "http"}:
                 raise ValueError("模型服务地址必须使用 HTTP(S)")
             env["DEEPSEEK_BASE_URL"] = endpoint
@@ -237,9 +253,9 @@ def ensure_execution_runtime(runtime_dir=None, *, message_url, port=DEFAULT_PORT
                 env[key] = value
         log = root / "host.log"
         with open(os.open(log, os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o600), "ab") as output:
-            process = subprocess.Popen([cli, "web", "--patch", str(patch), "--host", "127.0.0.1",
+            process = subprocess.Popen([*cli, "web", "--patch", str(patch), "--host", "127.0.0.1",
                                         "--port", str(port), "--no-open"], cwd=root, env=env,
-                                       stdin=subprocess.DEVNULL, stdout=output, stderr=output, start_new_session=True)
+                                       stdin=subprocess.DEVNULL, stdout=output, stderr=output, start_new_session=os.name != "nt")
         for _ in range(180):
             if _identity(url, expected):
                 (root / "host.pid").write_text(str(process.pid))

@@ -34,9 +34,11 @@ class FrameworkModeTests(unittest.TestCase):
         with urlopen(request, timeout=5) as response:
             return json.load(response)
 
-    def write(self, path: str, body: dict | None = None) -> tuple[int, dict]:
-        request = Request(self.base + path, data=json.dumps(body or {}).encode(),
-                          headers={"X-Token": "framework-test", "Content-Type": "application/json"})
+    def write(self, path: str, body: dict | None = None, *, origin: str = "") -> tuple[int, dict]:
+        headers = {"X-Token": "framework-test", "Content-Type": "application/json"}
+        if origin:
+            headers["Origin"] = origin
+        request = Request(self.base + path, data=json.dumps(body or {}).encode(), headers=headers)
         try:
             with urlopen(request, timeout=5) as response:
                 return response.status, json.load(response)
@@ -113,6 +115,62 @@ class FrameworkModeTests(unittest.TestCase):
             self.assertEqual(code, 200)
             self.assertEqual(result, {"ok": True, "online": True, "user_id": "42", "nickname": "演示"})
             self.assertTrue(self.read("/api/napcat/status")["online"])
+
+    def test_connect_reports_onebot_listener_missing(self):
+        with patch.object(webapp.framework, "local_connections", return_value=[("http://127.0.0.1:33795", "test-secret")]), \
+             patch.object(webapp, "_napcat_port_accepts", return_value=False):
+            code, result = self.write("/api/napcat/connect")
+        self.assertEqual(code, 409)
+        self.assertIn("OneBot 端口 33795", result["error"])
+        self.assertNotIn("test-secret", result["error"])
+
+    def test_status_distinguishes_missing_desktop_entry(self):
+        with patch.object(webapp, "_napcat_port_accepts", return_value=False), \
+             patch.object(webapp.framework, "desktop_repair_required", return_value=True):
+            result = self.read("/api/napcat/status")
+        self.assertFalse(result["online"])
+        self.assertTrue(result["repair_required"])
+        self.assertIn("接入入口已丢失", result["error"])
+
+    def test_desktop_entry_check_uses_local_configured_port(self):
+        framework = webapp.framework
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            spec = root / "package.json"
+            spec.write_text(json.dumps({"main": "./application.asar/app_launcher/index.js"}))
+            url = "http://127.0.0.1:33795"
+            with patch.object(framework, "Path", return_value=root), \
+                 patch.object(framework.sys, "platform", "darwin"), \
+                 patch.object(framework, "local_connections", return_value=[(url, "test-secret")]):
+                self.assertTrue(framework.desktop_repair_required(url))
+                self.assertFalse(framework.desktop_repair_required("http://127.0.0.1:12345"))
+                spec.write_text(json.dumps({"main": "./loadNapCat.js"}))
+                (root / "loadNapCat.js").touch()
+                self.assertFalse(framework.desktop_repair_required(url))
+
+    def test_connect_offers_restart_only_when_local_launcher_is_available(self):
+        launcher = Path("/configured/Restart-NapCat.command")
+        with patch.object(webapp.framework, "local_connections", return_value=[]), \
+             patch.object(webapp.framework, "desktop_restart_launcher", return_value=launcher):
+            code, result = self.write("/api/napcat/connect")
+        self.assertEqual(code, 404)
+        self.assertTrue(result["restart_available"])
+
+    def test_restart_opens_terminal_without_reporting_connection_success(self):
+        launcher = Path("/configured/Restart-NapCat.command")
+        with patch.object(webapp.framework, "desktop_restart_launcher", return_value=launcher), \
+             patch.object(webapp.framework, "open_desktop_restart") as launch:
+            code, result = self.write("/api/napcat/framework/restart")
+        self.assertEqual(code, 202)
+        self.assertNotIn("online", result)
+        launch.assert_called_once_with(launcher)
+
+    def test_restart_requires_local_request_and_registered_launcher(self):
+        with patch.object(webapp.framework, "desktop_restart_launcher", return_value=None), \
+             patch.object(webapp.framework, "open_desktop_restart") as launch:
+            self.assertEqual(self.write("/api/napcat/framework/restart")[0], 409)
+            self.assertEqual(self.write("/api/napcat/framework/restart", origin="https://example.com")[0], 403)
+        launch.assert_not_called()
 
     def test_shell_lifecycle_requests_never_reach_the_engine(self) -> None:
         blocked = ("napcat/install", "napcat/launch", "napcat/restart", "napcat/autosetup",

@@ -155,6 +155,21 @@ class ExecutionRoutes:
                 except sqlite3.Error:
                     self._json(503, {"code": "STORE_UNAVAILABLE"})
                     return
+            if urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("state") == ["pending"]:
+                from noticehub.web.desktop_pet import reminder_tickets, work_order_reminders
+
+                result["reminders"] = []
+                if result.get("items"):
+                    tickets_status, tickets = self.server.execution.request("/api/tickets")
+                    if tickets_status == 200 and isinstance(tickets.get("items"), list):
+                        try:
+                            result["reminders"] = work_order_reminders(
+                                self.store, reminder_tickets(tickets["items"]), result["items"],
+                                self.server.desktop_pet.preferences(),
+                            )
+                        except sqlite3.Error:
+                            self._json(503, {"code": "STORE_UNAVAILABLE"})
+                            return
             desktop_notice_id = self.server.desktop_pet.active_notice_id()
             if desktop_notice_id:
                 result["desktop_notice_id"] = desktop_notice_id

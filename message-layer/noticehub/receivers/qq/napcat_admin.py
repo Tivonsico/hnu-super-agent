@@ -41,6 +41,7 @@ _LEGACY_QQ_ENV_KEY = "QQ_DIGEST_QQ_EXE"
 _QQ_SCAN_DEPTH = 3
 _QQ_SCAN_SKIP = frozenset({"node_modules", "windowsapps", "$recycle.bin"})
 _LAST_INSTALL_ROOT: Path | None = None
+_MANAGED_LAUNCH_LOCK = threading.RLock()
 NAPCAT_VERSION = "v4.18.42"
 # NapCat 安装包已知 SHA-256：{版本号或文件名: 64 位 hex}。
 # 下载回来的包会被直接解压执行，只查 4 字节魔数挡不住被替换过的包。
@@ -1180,7 +1181,8 @@ def _detect_boot_uncached(data_dir: Path | None = None) -> dict[str, str] | None
         if not hook.is_file():
             continue
         shell_dir = boot.parent
-        qq = find_qq_exe((shell_dir, *boot.parents))
+        private_qq = Path(data_dir) / "napcat-qq" / "QQ.exe" if data_dir is not None else None
+        qq = private_qq if private_qq and private_qq.is_file() else find_qq_exe((shell_dir, *boot.parents))
         if qq is None:
             continue
         patch = shell_dir / "qqnt.json"
@@ -1241,7 +1243,34 @@ def _onebot_config_failure(detail: Any, *, stopped: bool = False) -> str:
     return f"引擎配置没写成功：{detail or '未知原因'}。{state}看下 NapCat 目录权限和 .env 里的 NOTICEHUB_NAPCAT_DIR 对不对，再点「启动并登录」或「重启引擎」。"
 
 
+def _private_qq_runtime(source: Path, data_dir: Path) -> Path:
+    root = data_dir / "napcat-qq"
+    executable = root / "QQ.exe"
+    if executable.is_file():
+        return executable
+    if root.exists():
+        raise OSError("SuperDot 的独立 QQ 目录不完整，请检查安装。")
+    if (data_dir / "napcat-qq").resolve().is_relative_to(source.parent.resolve()):
+        raise OSError("请从 SuperDot 数据目录之外的腾讯 QQ 安装复制运行时。")
+    if not ((source.parent / "versions").is_dir() or (source.parent / "resources" / "app").is_dir()):
+        raise OSError("未找到完整的腾讯 QQ 安装目录。")
+    with tempfile.TemporaryDirectory(prefix="napcat-qq-", dir=data_dir) as staging:
+        prepared = Path(staging) / "qq"
+        shutil.copytree(source.parent, prepared)
+        if not (prepared / "QQ.exe").is_file():
+            raise OSError("复制后的独立 QQ 缺少 QQ.exe。")
+        prepared.rename(root)
+    return executable
+
+
 def launch(settings: Any, *, uin: str | None = None, profile_dir: str | None = None) -> dict[str, Any]:
+    if not getattr(settings, "windows_napcat_managed", False):
+        return _launch(settings, uin=uin, profile_dir=profile_dir)
+    with _MANAGED_LAUNCH_LOCK:
+        return _launch(settings, uin=uin, profile_dir=profile_dir)
+
+
+def _launch(settings: Any, *, uin: str | None = None, profile_dir: str | None = None) -> dict[str, Any]:
     # 动作之后状态必须立刻变真实：先把进程/端口缓存清掉，别让用户看到 8 秒前的旧按钮。
     clear_probe_cache()
     boot = detect_boot(Path(settings.data_dir))
@@ -1287,6 +1316,17 @@ def launch(settings: Any, *, uin: str | None = None, profile_dir: str | None = N
     if boot is None:
         result["error"] = _QQ_REQUIRED_ERROR if find_qq_exe() is None else "没找到 NapCat。点本页面的「自动下载并安装 NapCat」；下载不通就把已有的 NapCat 整个放进 <数据目录>\\napcat\\ 再重试。"
         return result
+    if getattr(settings, "windows_napcat_managed", False):
+        data_dir = Path(settings.data_dir).resolve()
+        if not _within(Path(boot["boot_exe"]), data_dir / "napcat"):
+            result["error"] = "请先在 QQ 接入安装 SuperDot 管理的 NapCat。"
+            return result
+        try:
+            private_qq = _private_qq_runtime(Path(boot["qq_exe"]), data_dir)
+        except OSError as error:
+            result["error"] = f"无法准备独立 QQ 运行时：{error}"
+            return result
+        boot = {**boot, "qq_exe": str(private_qq)}
     loader_error = _ensure_qq_loader(Path(boot["boot_exe"]).parent, Path(boot["qq_exe"]))
     if loader_error:
         result["error"] = loader_error
@@ -1522,13 +1562,14 @@ def stop(settings: Any, *, fast: bool = False) -> dict[str, Any]:
         result.update(ok=True, already_stopped=True)
         return result
     boot = detect_boot(Path(settings.data_dir))
-    if boot is None:
+    managed = getattr(settings, "windows_napcat_managed", False)
+    if boot is None and not managed:
         result.update(ok=True, already_stopped=True)
         return result
     try:
-        pattern = str(Path(boot["boot_exe"]).parent)
+        pattern = str(_profile_dir(settings)) if managed else str(Path(boot["boot_exe"]).parent)
         pids = _kill_matching(pattern)
-        if not pids:
+        if not pids and not managed:
             # 换过安装目录时启动文件路径对不上，这里只允许回退到「本安装自己的 profile 目录」：
             # launch() 把它写进 --user-data-dir=，是这套安装独有的标记。
             # 绝不能退回按进程名停 —— NapCatWinBootMain.exe 的命令行里必然含它自己的文件名，
@@ -1558,6 +1599,13 @@ def stop(settings: Any, *, fast: bool = False) -> dict[str, Any]:
 
 def restart(settings: Any, *, uin: str | None = None, wait_seconds: float = 30) -> dict[str, Any]:
     """停掉正在运行的 NapCat 再启动一次：onebot11_*.json 只在 NapCat 启动时读取。"""
+    if not getattr(settings, "windows_napcat_managed", False):
+        return _restart(settings, uin=uin, wait_seconds=wait_seconds)
+    with _MANAGED_LAUNCH_LOCK:
+        return _restart(settings, uin=uin, wait_seconds=wait_seconds)
+
+
+def _restart(settings: Any, *, uin: str | None = None, wait_seconds: float = 30) -> dict[str, Any]:
     result: dict[str, Any] = {"ok": False, "stopped": [], "already_stopped": False, "pid": None, "api_up": False, "waiting_for_login": False, "error": None}
     stopped = stop(settings)
     result["stopped"] = list(stopped.get("stopped") or [])
@@ -1897,6 +1945,16 @@ def _autosetup_install(settings: Any, add: Callable[..., None], on_progress: Cal
 def auto_setup(settings: Any, *, on_step: Callable[[dict[str, Any]], None] | None = None,
                on_progress: Callable[[dict[str, Any]], None] | None = None,
                accept_sha256: str = "") -> dict[str, Any]:
+    arguments = {"on_step": on_step, "on_progress": on_progress, "accept_sha256": accept_sha256}
+    if not getattr(settings, "windows_napcat_managed", False):
+        return _auto_setup(settings, **arguments)
+    with _MANAGED_LAUNCH_LOCK:
+        return _auto_setup(settings, **arguments)
+
+
+def _auto_setup(settings: Any, *, on_step: Callable[[dict[str, Any]], None] | None = None,
+               on_progress: Callable[[dict[str, Any]], None] | None = None,
+               accept_sha256: str = "") -> dict[str, Any]:
     # 一键接入里包含安装/启动/重启，动作后状态必须立刻刷新。
     clear_probe_cache()
     steps: list[dict[str, Any]] = []
@@ -1913,7 +1971,14 @@ def auto_setup(settings: Any, *, on_step: Callable[[dict[str, Any]], None] | Non
         payload.update(fields)
         return payload
 
-    roots = find_roots()
+    def setup_roots():
+        roots = find_roots()
+        if getattr(settings, "windows_napcat_managed", False):
+            target = (Path(settings.data_dir) / "napcat").resolve()
+            return [root for root in roots if _within(root.root, target)]
+        return roots
+
+    roots = setup_roots()
     if not roots:
         # 「一键接入」真正一键：没装就先装，装完继续走配置/启动/出码。
         # 注意别在安装前塞一条 ok:false 的 find_roots：前端展示「第一条 ok:false」，
@@ -1927,7 +1992,7 @@ def auto_setup(settings: Any, *, on_step: Callable[[dict[str, Any]], None] | Non
                 if extra in installed:
                     fields[extra] = installed[extra]
             return detail(**fields)
-        roots = find_roots()
+        roots = setup_roots()
         if not roots:
             message = "NapCat 装好了但没找到可用的配置目录：点「重启引擎」重试；还是不行就把日志附给我们。"
             add("find_roots", False, message)

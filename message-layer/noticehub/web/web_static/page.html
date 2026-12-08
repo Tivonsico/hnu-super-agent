@@ -2236,6 +2236,9 @@ html[data-theme=cream] #pref-accent{display:none}
             <div id="framework-controls" hidden>
               <div class="connect-actions-primary"><button id="framework-refresh" class="btn primary" type="button">查找本机 QQ</button></div>
               <div id="framework-accounts" hidden></div>
+              <p id="framework-repair-help" class="setting-note" hidden>
+                <a href="https://napcat.napneko.icu/guide/boot/Framework.html" target="_blank" rel="noopener noreferrer">查看 NapCat Framework 接入说明</a>
+              </p>
               <details id="framework-manual">
                 <summary>手动连接</summary>
                 <form id="framework-form">
@@ -2919,7 +2922,7 @@ function setupApi(path, options) {
     if (timer !== null) window.clearTimeout(timer);
     if (externalSignal) externalSignal.removeEventListener('abort', relayAbort);
   };
-  return fetch(path, Object.assign({}, options, {signal: controller.signal})).then(function(r){ return r.json().then(function(x){ if(x && typeof x.error === 'string' && x.error) x.error = friendlyError(x.error); if(!r.ok) throw Error(x.error || '请求失败'); return x; }); }).then(function (x) { finish(); return x; }, function (error) {
+  return fetch(path, Object.assign({}, options, {signal: controller.signal})).then(function(r){ return r.json().then(function(x){ if(x && typeof x.error === 'string' && x.error) x.error = friendlyError(x.error); if(!r.ok) { var failure = new Error(x.error || '请求失败'); failure.restartAvailable = x.restart_available === true; throw failure; } return x; }); }).then(function (x) { finish(); return x; }, function (error) {
     finish();
     if (timedOut) { var timeoutError = new Error('请求超时，请重试'); timeoutError.requestTimeout = true; throw timeoutError; }
     if (externalSignal && externalSignal.aborted) { var cancelError = new Error('已取消'); cancelError.requestCancelled = true; throw cancelError; }
@@ -3846,6 +3849,18 @@ function openInboxEntryFromHash() {
 }
 window.addEventListener('hashchange', openInboxEntryFromHash);
 function openDesktopPetTicket() {
+  if (location.hash === '#settings?qq') {
+    document.getElementById('tab-settings-button').click();
+    requestAnimationFrame(() => {
+      if (location.hash !== '#settings?qq') return;
+      const panel = document.getElementById('connect');
+      for (let parent = panel.parentElement; parent && parent.id !== 'tab-settings'; parent = parent.parentElement) {
+        if (parent.tagName === 'DETAILS') parent.open = true;
+      }
+      scrollTargetIntoView(panel, 'auto');
+    });
+    return;
+  }
   if (['#settings?subscriptions', '#settings?rules'].includes(location.hash)) {
     document.getElementById('tab-settings-button').click();
     const reveal = () => {

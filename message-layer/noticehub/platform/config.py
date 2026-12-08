@@ -366,6 +366,7 @@ class Settings:
     napcat_api_url: str = "http://127.0.0.1:3001"
     napcat_api_token: str = ""
     napcat_mode: str = "framework"
+    windows_napcat_managed: bool = False
     qq_group_refresh_interval_seconds: int = 300
     napcat_qr_path: Path = field(default_factory=lambda: RUNTIME_ROOT / "data" / "qrcode.png")
 

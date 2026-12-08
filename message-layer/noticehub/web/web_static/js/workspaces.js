@@ -3,7 +3,32 @@
   const api = window.superdotWorkbench;
   const surface = document.createElement('section');
   surface.className = 'concept-workspace';
-  wb.prepend(surface);
+  const health = document.createElement('aside');
+  health.setAttribute('role', 'status');
+  health.hidden = true;
+  wb.prepend(health, surface);
+  let lastHealth = '';
+  async function refreshHealth() {
+    try {
+      const {alerts} = await window.api('/api/channel-health');
+      const signature = JSON.stringify(alerts);
+      if (signature !== lastHealth) {
+        health.replaceChildren();
+        for (const [channel, incident] of Object.entries(alerts)) {
+          const row = element('p', '', incident.message + ' ');
+          const link = element('a', '', channel === 'qq' ? '打开 QQ 接入' : '查看设置');
+          link.href = channel === 'qq' ? '#settings?qq' : '#settings';
+          row.append(link);
+          health.append(row);
+        }
+        health.hidden = !health.childElementCount;
+        lastHealth = signature;
+      }
+    } catch (error) { console.debug('渠道状态暂不可用', error); }
+    window.setTimeout(refreshHealth, 15000);
+  }
+  refreshHealth();
+
   wb.dataset.conceptView="home";
   const captions = {blocked:'等补充',review:'待确认',interrupted:'待接续',completed:'已完成'};
   const dateFmt = new Intl.DateTimeFormat('zh-CN',{month:'long',day:'numeric',weekday:'long'});
@@ -195,6 +220,30 @@
   }
 
   let visibleCount=5;
+  const demoOrders = [
+    {id:'recruitment-copy', title:'社团招新文案', text:'朋友圈文案初稿已写好，结尾可以再加上报名二维码。', state:'review'},
+    {id:'debate-poster', title:'辩论赛复赛海报', text:'海报已有初稿，定稿前还要核对比赛时间和地点。', state:'blocked'},
+    {id:'signup-count', title:'统计报名人数', text:'报名表已核对，共有 3 人报名。', state:'completed'}
+  ];
+  function renderDemoOrders(grid) {
+    for (const order of demoOrders) {
+      const key = 'demo-archive-' + order.id;
+      const archived = read(key) === '1';
+      if (archived ? filter !== 'archive' : filter !== 'all') continue;
+      const card = element('article', 'mag-note');
+      card.dataset.type = order.state;
+      const title = element('h2', '', '（演示数据，可归档）' + order.title);
+      const footer = element('footer', 'mag-foot');
+      footer.append(button('mag-enter', archived ? '移出归档' : '归档', () => {
+        save(key, archived ? '0' : '1');
+        refresh(true);
+      }));
+      card.append(element('span', 'mag-state', archived ? '已归档' : captions[order.state]),
+        title, element('p', 'mag-copy', order.text), footer);
+      grid.append(card);
+    }
+  }
+
   function renderMagnets(orders,records){
     const all=orders.filter(r=>filter==='archive'||filter==='all'||(filter==='wait'?['blocked','review','interrupted'].includes(r.state):filter==='done'?r.state==='completed':!captions[r.state]));
     const ranked=[...all].sort((a,b)=>Number(b.id===pin)-Number(a.id===pin));
@@ -232,7 +281,8 @@
       if(expanded===r.id)grid.prepend(card);
       else grid.append(card);
     });
-    if(!ranked.length)grid.append(element('p','concept-empty',api.isExecutionConfigured()?'这里还没有事务。':'正在读取工单…'));
+    if (api.hasLoadedOrders() && !records.length) renderDemoOrders(grid);
+    if (!grid.childElementCount) grid.append(element('p','concept-empty',api.isExecutionConfigured()?'这里还没有事务。':'正在读取工单…'));
     const activity=element('div','mag-ledger');
     activity.append(monthPanel(records),projectPanel(records));
     surface.replaceChildren(header,controls,grid,activity);
@@ -241,7 +291,7 @@
   function refresh(force=false){
     if(expanded!==null && expanded!==api.selectedOrder()){expanded=null;nativeGrid.append(nativeDetail);}
     const orders=api.deskOrders(filter==='archive'), records=api.activityOrders();
-    const snapshot=JSON.stringify([expanded,orders,records,api.isExecutionConfigured()]);
+    const snapshot=JSON.stringify([expanded,orders,records,api.isExecutionConfigured(),api.hasLoadedOrders()]);
     if(force!==true && snapshot===signature)return;signature=snapshot;
     renderMagnets(orders,records);
   }

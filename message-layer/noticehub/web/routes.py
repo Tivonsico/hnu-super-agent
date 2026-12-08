@@ -49,6 +49,7 @@ GET_ROUTES: dict[str, tuple[str, bool]] = {
     '/api/napcat/status': ('_route_get_api_napcat_status', False),  # GET
     '/api/notices': ('_route_get_api_notices', False),  # GET
     '/api/onboarding': ('_route_get_api_onboarding', True),  # GET
+    '/api/channel-health': ('_route_get_channel_health', False),
     '/api/overview': ('_route_get_api_overview', False),  # GET
     '/api/pair/info': ('_route_get_api_pair_info', False),  # GET
     '/api/pair/pending': ('_route_get_api_pair_pending', False),  # GET
@@ -124,6 +125,7 @@ POST_ROUTES: dict[str, tuple[str, bool]] = {
     '/api/settings/screening': ('_route_post_screening', False),
     '/api/napcat/autosetup': ('_route_post_api_napcat_autosetup', False),  # POST
     '/api/napcat/connect': ('_route_post_api_napcat_connect', False),  # POST
+    '/api/napcat/framework/restart': ('_route_post_api_framework_restart', False),
     '/api/napcat/install': ('_route_post_api_napcat_install', False),  # POST
     '/api/napcat/launch': ('_route_post_api_napcat_launch', False),  # POST
     '/api/napcat/restart': ('_route_post_api_napcat_restart', False),  # POST

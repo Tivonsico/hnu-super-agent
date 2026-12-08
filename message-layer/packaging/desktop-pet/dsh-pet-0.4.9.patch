@@ -664,10 +664,10 @@ index 0000000..1a53bab
 +    });
 +    const ignore = makeButton('暂时忽略', async () => {
 +      const item = this.superdotItem;
-+      if (item.readNoticeId) {
++      if (item.ignoreReminderId || item.readNoticeId) {
 +        ignore.disabled = true;
 +        try {
-+          const reply = await requestSuperdot('action', { kind: 'read-notice', noticeId: item.readNoticeId });
++          const reply = await requestSuperdot('action', { kind: 'read-notice', noticeId: item.ignoreReminderId || item.readNoticeId });
 +          if (!reply.ok) { this.showSuperdotError(reply.message); return; }
 +        } finally { ignore.disabled = false; }
 +      }
@@ -818,7 +818,7 @@ index 0000000..1a53bab
 +    this.el.classList.toggle('superdot-pet-linked', Boolean(snapshot?.active));
 +    if (item) {
 +      const { card, text, status, pager, previous, next, page } = this.superdotCard;
-+      this.superdotCard.ignore.textContent = item.readNoticeId ? '标为已读' : '暂时忽略';
++      this.superdotCard.ignore.textContent = item.ignoreReminderId ? '忽略' : item.readNoticeId ? '标为已读' : '暂时忽略';
 +      card.dataset.kind = item.kind;
 +      if (text.textContent !== item.text) text.textContent = item.text;
 +      status.textContent = this.superdotError || '';

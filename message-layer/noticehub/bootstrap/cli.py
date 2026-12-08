@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import sys
 import urllib.error
 import urllib.request
@@ -79,8 +80,9 @@ def command_run(args: argparse.Namespace) -> int:
     ensure_dirs(settings)
     from main import acquire_lock
 
-    profile = _mac_profile()
-    standard_profile = (sys.platform == "darwin" and settings.env_file is not None
+    source_launch = os.environ.get("SUPERDOT_SOURCE_LAUNCHER") == "1"
+    profile = Path(os.environ["SUPERDOT_LAUNCHER_HOME"]) if source_launch else _mac_profile()
+    standard_profile = ((source_launch or sys.platform == "darwin") and settings.env_file is not None
                         and settings.env_file.resolve() == (profile / ".env").resolve())
     lock = acquire_lock((profile if standard_profile else settings.data_dir) / "service.lock")
     if lock is None:
@@ -93,7 +95,8 @@ def command_run(args: argparse.Namespace) -> int:
 
             settings.execution_token = settings.execution_token or runtime_execution_token()
             settings.execution_data_root = str(runtime_directory() / "superdot")
-            settings.execution_url = f"http://127.0.0.1:{DEFAULT_PORT}"
+            port = int(os.environ.get("SUPERDOT_DSH_PORT", DEFAULT_PORT)) if source_launch else DEFAULT_PORT
+            settings.execution_url = f"http://127.0.0.1:{port}"
         if standard_profile:
             path, binding = _storage_binding(settings, profile)
         service = build_service(settings)
@@ -101,12 +104,34 @@ def command_run(args: argparse.Namespace) -> int:
             from noticehub.execution.runtime import ensure_execution_runtime
             from noticehub.web.webapp import TaskWebServer
 
-            ensure_execution_runtime(
-                message_url=f"http://127.0.0.1:{settings.web_port}",
-                model_env_file=settings.env_file,
-                execution_token=settings.execution_token,
-                web_token=TaskWebServer.resolve_token(settings, service.store),
-            )
+            message_url = f"http://127.0.0.1:{settings.web_port}"
+            token = TaskWebServer.resolve_token(settings, service.store)
+
+            def start_host():
+                ensure_execution_runtime(message_url=message_url, port=port, model_env_file=settings.env_file,
+                                         execution_token=settings.execution_token, web_token=token)
+
+            if source_launch:
+                from node_runtime import prepare_node
+                from noticehub.execution.managed import ManagedExecutionHost
+                from noticehub.execution.runtime import runtime_ready
+
+                runtime = runtime_directory()
+
+                def ready():
+                    return runtime_ready(runtime, message_url, settings.env_file, port)
+
+                def prepare():
+                    if not ready():
+                        prepare_node(profile)
+                    start_host()
+
+                Path(settings.execution_data_root).mkdir(parents=True, exist_ok=True)
+                managed = ManagedExecutionHost(settings.execution_url, settings.execution_token, prepare, ready)
+                service.execution = service.package_watchdog.execution = managed
+                managed.connect()
+            else:
+                start_host()
         if standard_profile and not path.exists():
             pending = path.with_suffix(".tmp")
             pending.write_text(json.dumps(binding, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

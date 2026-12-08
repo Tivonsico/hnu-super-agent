@@ -103,6 +103,8 @@ def build_settings(
     if tunnel_provider not in {"cloudflare", "tailscale"}:
         tunnel_provider = "cloudflare"
 
+    windows_napcat = (sys.platform == "win32" and get("SUPERDOT_SOURCE_LAUNCHER") == "1"
+                      and env_value(source, "WINDOWS_QQ_BACKEND", "shell").strip().lower() == "shell")
     return cls(
         appid=get("QQ_BOT_APPID").strip(),
         secret=get("QQ_BOT_SECRET").strip(),
@@ -221,12 +223,14 @@ def build_settings(
         delivery_max_attempts=max(1, parse_int(env_value(source, "MAX_ATTEMPTS", "4"), 4)),
         delivery_retry_seconds=max(10, parse_int(env_value(source, "RETRY_SECONDS", "90"), 90)),
         message_retention_days=max(1, parse_int(env_value(source, "RETENTION_DAYS", "30"), 30)),
-        onebot_enabled=parse_bool(env_value(source, "ONEBOT_ENABLED", "0"), False),
+        onebot_enabled=not windows_napcat and parse_bool(env_value(source, "ONEBOT_ENABLED", "0"), False),
         onebot_host=env_value(source, "ONEBOT_HOST", "127.0.0.1").strip() or "127.0.0.1",
         onebot_port=parse_int(env_value(source, "ONEBOT_PORT", "8765"), 8765),
         onebot_token=onebot_token,
+        napcat_mode="shell" if windows_napcat else "framework",
+        windows_napcat_managed=windows_napcat,
         catchup_count=max(1, parse_int(env_value(source, "CATCHUP_COUNT", "50"), 50)),
-        napcat_api_url=env_value(source, "NAPCAT_API_URL", "http://127.0.0.1:3001").strip()
+        napcat_api_url="http://127.0.0.1:3001" if windows_napcat else env_value(source, "NAPCAT_API_URL", "http://127.0.0.1:3001").strip()
         or "http://127.0.0.1:3001",
         napcat_api_token=napcat_api_token,
         qq_group_refresh_interval_seconds=max(
@@ -236,7 +240,7 @@ def build_settings(
         hosting_quit_qq=parse_bool(env_value(source, "HOSTING_QUIT_QQ", "1"), True),
         hosting_restore_qq=parse_bool(env_value(source, "HOSTING_RESTORE_QQ", "1"), True),
         quit_restore_qq=parse_bool(env_value(source, "QUIT_RESTORE_QQ", "0"), False),
-        hosting_auto_on_start=parse_bool(env_value(source, "HOSTING_AUTO_ON_START", "0"), False),
+        hosting_auto_on_start=not windows_napcat and parse_bool(env_value(source, "HOSTING_AUTO_ON_START", "0"), False),
         autostart=parse_bool(env_value(source, "AUTOSTART", "0"), False),
         floatball_enabled=parse_bool(env_value(source, "FLOATBALL_ENABLED", "0"), False),
         lab_rules=parse_bool(env_value(source, "LAB_RULES", "1"), True),
