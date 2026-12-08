@@ -3624,6 +3624,10 @@ function renderInboxItem(item) {
   var recorded = (item.started_at || '').replace('T', ' ');
   var recordedClock = (recorded.match(/(\d{2}:\d{2})/) || [])[1] || recorded;
   inboxField(fields, '来源', source);
+  if (item.source !== 'manual' && item.package_id) {
+    var capture = {live:'正常捕获', backfill:'手动补采'};
+    inboxField(fields, '采集方式', capture[item.capture_origin] || '采集方式未记录');
+  }
   inboxField(fields, '会话', conversation);
   inboxField(fields, '发件人', inboxHitSender(item), 'inbox-field-sender');
   inboxField(fields, '收录时间', recordedClock);

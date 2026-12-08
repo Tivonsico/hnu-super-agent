@@ -37,6 +37,7 @@ MESSAGE_COLUMN_MIGRATIONS: tuple[str, ...] = (
     "account_id TEXT NOT NULL DEFAULT ''",
     "sender_role TEXT NOT NULL DEFAULT ''",
     "message_kind TEXT NOT NULL DEFAULT 'text'",
+    "capture_origin TEXT",
     "package_managed INTEGER NOT NULL DEFAULT 0",
 )
 
@@ -611,6 +612,7 @@ class Store(WorkOrderRepository):
         message_kind: str = "text",
         raw_metadata: dict[str, Any] | None = None,
         subscribed_qq: bool = False,
+        capture_origin: str = "live",
         _catchup_transaction: tuple[sqlite3.Connection, list[dict]] | None = None,
     ) -> bool:
         key = str(msg_id or "").strip()
@@ -643,9 +645,9 @@ class Store(WorkOrderRepository):
             cursor = connection.execute(
                 "INSERT OR IGNORE INTO messages"
                 " (msg_id, source, event, group_id, group_name, sender_id, sender_name,"
-                " ts, received_at, content, source_text, account_id, sender_role, message_kind, router_eligible)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (*record.values(), int(route_to_router)),
+                " ts, received_at, content, source_text, account_id, sender_role, message_kind, capture_origin, router_eligible)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (*record.values(), capture_origin, int(route_to_router)),
             )
             inserted = cursor.rowcount > 0
             if inserted:
@@ -911,6 +913,7 @@ class Store(WorkOrderRepository):
 
                 )
                 SELECT e.entry_id,e.stamp,e.is_package,a.entry_id AS archived_id,p.payload,p.sealed_at,p.trigger_msg_id,
+                    COALESCE(trigger.capture_origin,m.capture_origin) AS capture_origin,
                     COALESCE(p.group_id,m.group_id) AS group_id,
                     COALESCE(p.group_name, NULLIF(NULLIF(m.group_name, ''), m.group_id),
                              CASE WHEN substr(m.group_id, 1, 8) = 'private:' THEN m.sender_name END, '') AS group_name,
@@ -926,6 +929,7 @@ class Store(WorkOrderRepository):
                 LEFT JOIN package_delivery AS d ON e.is_package IN (1,2) AND d.package_id=e.entry_id
                 LEFT JOIN package_delivery_retry AS dr ON dr.package_id=d.package_id
                 LEFT JOIN messages AS m ON e.is_package=0 AND m.msg_id=e.entry_id
+                LEFT JOIN messages AS trigger ON trigger.msg_id=p.trigger_msg_id
                 LEFT JOIN inbox_marks AS k ON k.msg_id=m.msg_id
                 LEFT JOIN router_inbox AS r ON r.msg_id=m.msg_id
                 WHERE (? OR (a.entry_id IS NOT NULL)=?)
@@ -983,6 +987,7 @@ class Store(WorkOrderRepository):
             items.append({
                 "package_id": row["entry_id"] if sealed else None,
                 "trigger_msg_id": row["trigger_msg_id"],
+                "capture_origin": row["capture_origin"],
                 "msg_id": row["msg_id"],
                 "title": content.strip().split("\n", 1)[0].strip()[:180],
                 "source": platform,

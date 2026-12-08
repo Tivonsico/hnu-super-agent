@@ -224,7 +224,7 @@ def _history_fields(record: dict[str, Any], settings: Any, logger: logging.Logge
 
 
 def _insert_history_record(store: Any, record: dict[str, Any], settings: Any) -> bool:
-    return bool(store.insert_message(**_history_fields(record, settings, LOGGER)))
+    return bool(store.insert_message(**_history_fields(record, settings, LOGGER), capture_origin="backfill"))
 
 
 

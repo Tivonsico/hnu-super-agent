@@ -239,7 +239,8 @@ class ChaoxingClient:
     @staticmethod
     def parse_work_window(text: str) -> tuple[str, str] | None:
         plain = re.sub(r"<[^>]+>", " ", html.unescape(text))
-        match = re.search(r"作答时间[:：]\s*(\d{1,2}-\d{1,2}\s+\d{1,2}:\d{2})\s*至\s*(\d{1,2}-\d{1,2}\s+\d{1,2}:\d{2})", plain)
+        date = r"(?:\d{4}[-/.年])?\d{1,2}[-/.月]\d{1,2}日?\s+\d{1,2}:\d{2}"
+        match = re.search(rf"作答时间[:：]\s*({date})\s*至\s*({date})", plain)
         return match.groups() if match else None
 
     def work_list(self, course_id: str | None = None, *, clazz_id: str | None = None, cpi: str | None = None, signatures: dict[str, str] | None = None) -> Any:
@@ -301,6 +302,20 @@ def to_record(course_id: str, course_name: str, notice_id: str, title: str, cont
     return {"msg_id": msg_id, "source": "chaoxing", "event": event, "group_id": str(course_id), "group_name": str(course_name), "sender_id": str(sender_id), "sender_name": str(sender_name), "ts": ts or now, "received_at": now, "content": "\n".join(part for part in (title.strip(), content.strip()) if part)}
 
 
+def notice_deadline_passed(content, now=None):
+    """Only an explicitly labelled deadline can expire an ordinary notice."""
+    match = re.search(r"(?:截止时间|结束时间|截止至|截至|deadline)\s*[:：]?\s*" + DEADLINE_PATTERN.pattern,
+                      content, re.I)
+    if not match:
+        return False
+    now = now or dt.datetime.now()
+    try:
+        until = parse_deadline(match.group(), year=now.year, now=now)
+        return dt.datetime.strptime(until, "%Y-%m-%d %H:%M") <= now
+    except (ValueError, TypeError):
+        return False
+
+
 def notice_records(notices, courses):
     """Normalize dated course notices with the same IDs for sync and history."""
     items = notices.get("data") if isinstance(notices, dict) else notices
@@ -318,6 +333,8 @@ def notice_records(notices, courses):
         if not notice_id:
             continue
         content = str(item.get("content") or "")
+        if notice_deadline_passed(content):
+            continue
         attachments = _notice_json(item.get("attachment"))
         if isinstance(attachments, dict):
             attachments = [attachments]
@@ -474,6 +491,7 @@ class ChaoxingReader:
             if detail_delay > 0: time.sleep(detail_delay)
             window = client.parse_work_window(client.work_detail(item["url"]))
             if not window: continue
+            if not re.match(r"\d{4}\s*[年./-]", window[1]): continue
             deadline = parse_deadline(window[1], now=dt.datetime.now())
             if not deadline or dt.datetime.strptime(deadline, "%Y-%m-%d %H:%M") <= dt.datetime.now(): continue
             work_id = (re.search(r"[?&]workId=([^&]+)", item["url"]) or ["", item["url"]])[1]

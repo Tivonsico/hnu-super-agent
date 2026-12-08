@@ -138,6 +138,12 @@ class ChaoxingTests(unittest.TestCase):
         opener.return_value = Response()
         self.assertEqual(ChaoxingClient("fid=2847").my_courses(), [{"course_id": "1", "course_name": "Math", "clazz_id": "2", "cpi": "3"}])
 
+    def test_expired_unsubmitted_notice_filtered_for_live_and_history(self):
+        from noticehub.receivers.chaoxing_receiver import notice_records
+        notices = [{"uuid": "closed", "content": "未交，截止时间：2020-11-10 11:15"},
+                   {"uuid": "open", "content": "布置时间：2020-11-10 11:15，截止时间：2099-12-10 11:15"}]
+        self.assertEqual([key for key, _, _ in notice_records(notices, [])], ["open"])
+
     def test_record_and_stable_id(self):
         a = to_record("c1", "数学", "n9", "标题", "正文", received_at="2026-01-01T00:00:00+08:00")
         b = to_record("c1", "数学", "n9", "标题", "正文", received_at="2026-01-02T00:00:00+08:00")
