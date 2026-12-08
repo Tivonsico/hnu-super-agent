@@ -711,6 +711,29 @@ html[data-studio=magnets] #onboarding #guide-wechat-panel { border-inline-start-
 html[data-studio=magnets] #onboarding #guide-dingtalk-panel { border-inline-start-color: #9caacf; }
 html[data-studio=magnets] #onboarding #guide-chaoxing-panel { border-inline-start-color: #c69b80; }
 html[data-studio=magnets] #onboarding .guide-channel-tag[aria-expanded=true]::after { content: '−'; }
+html[data-studio=magnets] #onboarding #guide-chaoxing-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 12px;
+}
+html[data-studio=magnets] #onboarding #guide-chaoxing-list > label {
+  display: flex;
+  flex-flow: row-reverse nowrap;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 43px;
+  padding: 6px 9px;
+  gap: 10px;
+  background: var(--paper-raise);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  line-height: 1.35;
+}
+html[data-studio=magnets] #onboarding #guide-chaoxing-list > label:has(:checked) { background: var(--selection-bg); }
+html[data-studio=magnets] #onboarding #guide-chaoxing-list > :is(p, button) { grid-column: 1 / -1; }
+@media (max-width: 640px) {
+  html[data-studio=magnets] #onboarding #guide-chaoxing-list { grid-template-columns: 1fr; }
+}
 @media (max-width: 670px) {
   html[data-studio=magnets] #onboarding .start-guide-story { margin: 12px 12px 0; padding: 14px; }
   html[data-studio=magnets] #onboarding .start-guide-story button { grid-column: 2; }

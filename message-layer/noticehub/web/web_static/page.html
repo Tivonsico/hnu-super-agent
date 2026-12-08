@@ -1932,19 +1932,16 @@ html[data-theme=cream] #pref-accent{display:none}
         <section id="guide-chaoxing-panel" class="start-guide-panel start-guide-channel" aria-labelledby="guide-chaoxing-title" hidden>
           <header class="start-guide-channel-header">
             <h4 id="guide-chaoxing-title">学习通接入</h4>
-            <p>使用可查看课程的学习通账号，首次连接需要授权。</p>
+            <p>检测到有效登录后会直接读取课程。</p>
           </header>
           <div class="start-guide-actions">
             <button id="guide-chaoxing-detect" class="btn" type="button">检测并连接学习通</button>
-            <a class="btn" href="https://i.chaoxing.com/" target="_blank" rel="noopener noreferrer">打开学习通</a>
-            <button id="guide-chaoxing-auto" class="btn" type="button" hidden>授权 SuperDot</button>
-            <button id="guide-chaoxing-load" class="btn" type="button" hidden>刷新课程</button>
             <label id="guide-chaoxing-switch" hidden><input id="guide-chaoxing-enabled" type="checkbox" data-guide-setting="chaoxing_enabled" disabled> 自动接收所选课程的通知</label>
           </div>
           <p id="guide-chaoxing-note" role="status" hidden></p>
 
           <details id="guide-chaoxing-import" class="cx-alt">
-            <summary>手动连接</summary>
+            <summary>高级接入</summary>
             <div class="cx-alt-body">
               <label class="field"><span>登录凭证（Cookie 或 cURL）</span><textarea data-guide-setting="chaoxing_cookie" rows="3" autocomplete="off" spellcheck="false" disabled></textarea></label>
               <button id="guide-chaoxing-import-apply" class="btn" type="button">验证并读取课程</button>

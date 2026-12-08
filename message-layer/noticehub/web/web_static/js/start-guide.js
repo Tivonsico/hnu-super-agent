@@ -206,9 +206,6 @@ function initOnboarding() {
       note('guide-wechat-note', rows.length ? (result.notice || '') : '');
     } else if (channel === 'chaoxing') {
       node('guide-chaoxing-switch').hidden = !rows.length && !data.chaoxing_enabled;
-      node('guide-chaoxing-load').textContent = '刷新课程';
-      node('guide-chaoxing-load').hidden = false;
-      cookieButton.textContent = '重新授权 SuperDot';
       node('guide-chaoxing-select-all').hidden = !rows.length;
       note('guide-chaoxing-status', '已连接');
       note('guide-chaoxing-note', '');
@@ -221,7 +218,7 @@ function initOnboarding() {
 
   channels.forEach((channel) => {
     const list = node('guide-' + channel + '-list');
-    const button = node('guide-' + channel + '-load');
+    const button = node(channel === 'chaoxing' ? 'guide-chaoxing-detect' : 'guide-' + channel + '-load');
     if (channel === 'dingtalk') button.onclick = () => runAction(button, 'guide-dingtalk-note', '正在读取群聊…', () => loadPicker(channel));
     list.addEventListener('change', () => {
       const ids = selected(list);
@@ -266,47 +263,35 @@ function initOnboarding() {
     }
   });
 
-  const cookieButton = node('guide-chaoxing-auto');
-  const chaoxingLoad = node('guide-chaoxing-load');
   const chaoxingImport = node('guide-chaoxing-import');
   const chaoxingApply = node('guide-chaoxing-import-apply');
 
   function showChaoxingConnection(data) {
     const status = data.chaoxing_status || {};
     const hasCookie = !!(status.has_cookie || data.chaoxing_cookie?.has_cookie);
-    cookieButton.hidden = status.official_login_supported !== true;
-    chaoxingLoad.hidden = !hasCookie;
     const ready = hasCookie && status.validation === '有效' && !status.expired;
-    cookieButton.textContent = hasCookie ? '重新授权 SuperDot' : '授权 SuperDot';
     note('guide-chaoxing-status', status.expired ? '登录已过期' : ready ? '已连接' : hasCookie ? '待验证' : '未连接');
-    note('guide-chaoxing-note', status.expired ? '登录已过期，请重新授权 SuperDot。'
-      : hasCookie ? '' : chaoxingDetectionHint(status));
+    note('guide-chaoxing-note', status.expired ? '登录已过期，请点击「检测并连接学习通」。' : '');
   }
 
   const detectChaoxing = node('guide-chaoxing-detect');
   detectChaoxing.onclick = () => runAction(detectChaoxing, 'guide-chaoxing-note', '正在检测连接…', async () => {
-    const data = await setupApi('/api/chaoxing/cookie/validate', {
-      method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}',
-    });
-    if (data.temporary) throw Error(data.error);
     const current = await loadSettings();
-    current.chaoxing_status = {...current.chaoxing_status, has_cookie: data.has_cookie,
-      validation: data.result, expired: data.result === '失效'};
-    showChaoxingConnection(current);
-    if (data.ok) { await loadPicker('chaoxing'); return; }
-    note('guide-chaoxing-note', data.has_cookie ? '登录已过期，请重新授权 SuperDot。' : '请先授权 SuperDot，再检测连接。');
-  });
-  cookieButton.onclick = () => runAction(cookieButton, 'guide-chaoxing-note', '请在学习通官方窗口中完成登录…', async () => {
-    const settingsData = await loadSettings();
-    const result = await request('/api/chaoxing/auto_cookie', {}, 240000);
-    settingsData.chaoxing_cookie = {has_cookie: true};
-    settingsData.chaoxing_status = result.chaoxing_status;
-    settingsData.chaoxing_enabled = true;
-    if (!Object.hasOwn(changes.chaoxing, 'chaoxing_enabled')) node('guide-chaoxing-enabled').checked = true;
-    await loadPicker('chaoxing', {courses: result.course_items || []});
+    const data = await connectChaoxing((path, payload, timeoutMs) => setupApi(path, payload === undefined
+      ? {timeoutMs, cache: 'no-store'} : {timeoutMs, method: 'POST',
+        headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)}),
+      current.chaoxing_status?.official_login_supported, () => {
+        note('guide-chaoxing-note', '请在 SuperDot 打开的学习通登录窗口中完成登录。');
+      });
+    if (data.authorized) {
+      current.chaoxing_cookie = {has_cookie: true};
+      current.chaoxing_status = data.status;
+      current.chaoxing_enabled = true;
+      if (!Object.hasOwn(changes.chaoxing, 'chaoxing_enabled')) node('guide-chaoxing-enabled').checked = true;
+    }
+    await loadPicker('chaoxing', {courses: data.courses});
     chaoxingImport.open = false;
   });
-  chaoxingLoad.onclick = () => runAction(chaoxingLoad, 'guide-chaoxing-note', '正在读取课程…', () => loadPicker('chaoxing'));
   chaoxingApply.onclick = () => runAction(chaoxingApply, 'guide-chaoxing-note', '正在验证…', async () => {
     if (!changes.chaoxing.chaoxing_cookie) throw Error('请填入已有的学习通登录凭证。');
     const existing = await loadSettings();

@@ -1284,6 +1284,9 @@ class QrViewportBrowserTest(unittest.TestCase):
                             else:
                                 route.fulfill(json={"ok": True, "course_items": rows})
 
+                        page.route("**/api/chaoxing/cookie/validate", lambda route: route.fulfill(json={
+                            "ok": False, "has_cookie": False, "result": "未配置",
+                        }))
                         page.route("**/api/chaoxing/auto_cookie", detect_login)
                         self._open_settings(context, page)
                         channels = page.locator('.settings-group[data-group="channels"]')
@@ -1292,16 +1295,16 @@ class QrViewportBrowserTest(unittest.TestCase):
                         card = page.locator("#chaoxing-settings-card")
                         card.locator("details.settings-card > summary").click()
                         expect(card.get_by_role("button", name="保存课程订阅")).to_be_hidden()
-                        detect = card.get_by_role("button", name="连接学习通")
+                        detect = card.get_by_role("button", name="检测并连接学习通")
                         if automatic:
                             detect.click()
                             expect(card.get_by_text("已关闭登录窗口，可重新连接。", exact=False)).to_be_visible()
                             expect(detect).to_be_enabled()
                             detect.click()
                         else:
-                            expect(detect).to_be_hidden()
+                            expect(detect).to_be_visible()
                             expect(card.get_by_text("当前安装缺少官方登录窗口", exact=False)).to_be_visible()
-                            card.locator("summary", has_text="高级接入").click()
+                            card.locator("summary", has_text="手动填写凭证").click()
                             credential = card.get_by_label("粘贴登录凭证（Cookie 或 cURL）")
                             import_button = card.get_by_role("button", name="验证并读取课程")
                             credential.fill("sid=invalid-fixture")
