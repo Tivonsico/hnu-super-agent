@@ -3255,8 +3255,6 @@ class _Handler(
             self._json(200, {"ok": False, "error": "托管模块不可用"}); return
         try:
             prefs = hosting.prefs(self.server.settings)  # type: ignore[attr-defined]
-            with self.server.catchup_preferences_lock:  # type: ignore[attr-defined]
-                prefs.update(self.server.catchup_preferences)  # type: ignore[attr-defined]
             settings = self.server.settings  # type: ignore[attr-defined]
             cookie = str(settings.chaoxing_cookie or "")
             cx_status = self._chaoxing_status_payload()

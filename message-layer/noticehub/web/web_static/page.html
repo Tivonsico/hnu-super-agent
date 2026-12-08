@@ -1863,19 +1863,28 @@ html[data-theme=cream] #pref-accent{display:none}
   <div class="start-guide-layout">
     <aside class="start-guide-story" aria-labelledby="start-guide-story-title">
       <img src="/whale/hello.png" width="192" height="192" alt="">
-      <h3 id="start-guide-story-title">开始使用前</h3>
-      <p>右侧三项都会影响工单。渠道提供消息，筛选决定收录范围，模型 API Key 用于阅读消息并写出结果。</p>
+      <h3 id="start-guide-story-title">把消息变成工单</h3>
+      <p>接入常用渠道，让 SuperDot 把要处理的事放到工作台。</p>
+      <button id="onboarding-preview" class="btn" type="button">先看看首页</button>
     </aside>
     <div class="start-guide-scroll">
     <ol class="start-guide-steps">
       <li>
-        <div class="start-guide-source-heading"><h3>接入消息渠道</h3><img class="whale-context-art" src="/whale/guide-wave.png" width="70" height="80" alt=""></div>
-        <p>选择渠道，连接账号，再勾选订阅范围。</p>
-        <div class="start-guide-sources">
-          <div><strong>QQ</strong><small id="guide-qq-status" aria-live="polite">检查中</small><button class="btn guide-config" type="button" data-guide-panel="qq" aria-label="配置 QQ" aria-expanded="false" aria-controls="guide-qq-panel">展开</button></div>
-          <div><strong>微信</strong><small id="guide-wechat-status" aria-live="polite">检查中</small><button class="btn guide-config" type="button" data-guide-panel="wechat" aria-label="配置微信" aria-expanded="false" aria-controls="guide-wechat-panel">展开</button></div>
-          <div><strong>钉钉</strong><small id="guide-dingtalk-status" aria-live="polite">检查中</small><button class="btn guide-config" type="button" data-guide-panel="dingtalk" aria-label="配置钉钉" aria-expanded="false" aria-controls="guide-dingtalk-panel">展开</button></div>
-          <div><strong>学习通</strong><small id="guide-chaoxing-status" aria-live="polite">检查中</small><button class="btn guide-config" type="button" data-guide-panel="chaoxing" aria-label="配置学习通" aria-expanded="false" aria-controls="guide-chaoxing-panel">展开</button></div>
+        <h3>接入消息渠道</h3>
+        <p>连接账号后，勾选要接收消息的会话或课程。</p>
+        <div class="start-guide-sources" role="group" aria-label="消息渠道">
+          <button class="btn guide-config guide-channel-tag" type="button" data-guide-panel="qq" aria-label="配置 QQ" aria-expanded="false" aria-controls="guide-qq-panel">
+            <strong>QQ</strong><small id="guide-qq-status" aria-live="polite">检查中</small>
+          </button>
+          <button class="btn guide-config guide-channel-tag" type="button" data-guide-panel="wechat" aria-label="配置 微信" aria-expanded="false" aria-controls="guide-wechat-panel">
+            <strong>微信</strong><small id="guide-wechat-status" aria-live="polite">检查中</small>
+          </button>
+          <button class="btn guide-config guide-channel-tag" type="button" data-guide-panel="dingtalk" aria-label="配置 钉钉" aria-expanded="false" aria-controls="guide-dingtalk-panel">
+            <strong>钉钉</strong><small id="guide-dingtalk-status" aria-live="polite">检查中</small>
+          </button>
+          <button class="btn guide-config guide-channel-tag" type="button" data-guide-panel="chaoxing" aria-label="配置 学习通" aria-expanded="false" aria-controls="guide-chaoxing-panel">
+            <strong>学习通</strong><small id="guide-chaoxing-status" aria-live="polite">检查中</small>
+          </button>
         </div>
         <section id="guide-qq-panel" class="start-guide-panel start-guide-channel" aria-labelledby="guide-qq-title" hidden>
           <header class="start-guide-channel-header">

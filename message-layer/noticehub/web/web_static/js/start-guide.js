@@ -443,7 +443,6 @@ function initOnboarding() {
       const open = toggle === button ? expands : section === 'rule' || toggle.dataset.guidePanel === 'rule'
         ? toggle.getAttribute('aria-expanded') === 'true' : false;
       toggle.setAttribute('aria-expanded', String(open));
-      if (toggle.dataset.guidePanel !== 'rule') toggle.textContent = open ? '收起' : '展开';
       node(toggle.getAttribute('aria-controls')).hidden = !open;
     });
     if (!expands) return;
@@ -563,6 +562,7 @@ function initOnboarding() {
   node('onboarding-open').onclick = openGuide;
   window.openSuperDotStartGuide = openGuide;
   close.onclick = dismissGuide;
+  node('onboarding-preview').onclick = dismissGuide;
   modal.addEventListener('cancel', (event) => {
     event.preventDefault();
     dismissGuide();

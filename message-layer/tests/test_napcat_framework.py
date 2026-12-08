@@ -46,6 +46,14 @@ class FrameworkModeTests(unittest.TestCase):
             with error:
                 return error.code, json.load(error)
 
+    def test_fresh_server_reads_all_welcome_channel_preferences(self):
+        prefs = self.read("/api/settings")
+        self.assertNotIn("error", prefs, prefs)
+        self.assertFalse(prefs["wechat_enabled"])
+        self.assertFalse(prefs["dingtalk_enabled"])
+        self.assertFalse(prefs["chaoxing_enabled"])
+        self.assertIn("chaoxing_status", prefs)
+
     def test_connected_framework_keeps_existing_group_read(self) -> None:
         actions = {
             "get_status": {"online": True, "good": True},
