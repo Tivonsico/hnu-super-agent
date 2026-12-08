@@ -5308,6 +5308,11 @@ class TaskApiTest(unittest.TestCase):
             urllib.request.urlopen(request, timeout=5)
         self.assertEqual(context.exception.code, 401)
 
+    def test_default_settings_returns_channel_and_hosting_preferences(self) -> None:
+        data = self._get("/api/settings", "secret")
+        self.assertTrue(data["ok"])
+        self.assertTrue({"wechat_enabled", "dingtalk_enabled", "chaoxing_status", "quit_qq", "lab_rules"} <= data.keys())
+
     def test_hosting_settings_round_trip(self) -> None:
         env_path = Path(self.tmp.name) / ".env"
         env_path.write_text("QQ_DIGEST_HOSTING_QUIT_QQ=1\nQQ_DIGEST_HOSTING_RESTORE_QQ=1\nQQ_DIGEST_HOSTING_AUTO_ON_START=0\nQQ_DIGEST_AUTOSTART=0\nKEEP=yes\n", encoding="utf-8")

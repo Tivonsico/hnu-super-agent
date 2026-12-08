@@ -20,7 +20,7 @@ MAX_MEMORY_BODY_BYTES = 2 * RESPONSE_LIMIT
 MAX_MEMORY_TEXT_BYTES = RESPONSE_LIMIT - 1024
 
 
-def forward(execution, method: str, path: str, request_url: str, read_body) -> tuple[int, dict]:
+def forward(execution, method: str, path: str, request_url: str, read_body, *, model_enabled: bool = True) -> tuple[int, dict]:
     payload = None
     if method == "GET" and path == "/api/notifications":
         try:
@@ -75,6 +75,35 @@ def forward(execution, method: str, path: str, request_url: str, read_body) -> t
             if (not isinstance(operation, str) or operation not in OPERATIONS
                     or not isinstance(operation_id, str) or not operation_id.strip()):
                 return 400, {"code": "INVALID_INPUT"}
+        if not model_enabled and (
+            path.startswith("/api/notifications/")
+            or path == "/api/tickets/actions" and operation != "stop"
+        ):
+            return 409, {"code": "MODEL_DISABLED", "error": "AI 模型已停用，请在设置中启用后重试。"}
+        if path == "/api/tickets/actions" and operation == "confirm":
+            ticket_id, node_id = payload.get("ticket_id"), payload.get("node_id")
+            if not isinstance(ticket_id, str) or not RECORD_ID.fullmatch(ticket_id) or not isinstance(node_id, str):
+                return 400, {"code": "INVALID_INPUT"}
+            status, view = execution.request("/api/tickets/" + ticket_id)
+            if status != 200:
+                return status, view
+            ticket = view.get("ticket")
+            if not isinstance(ticket, dict) or not isinstance(ticket.get("nodes"), list):
+                return 502, {"code": "INVALID_EXECUTION_RESPONSE"}
+            latest = None
+            replay = False
+            for row in ticket["nodes"]:
+                if not isinstance(row, dict) or not isinstance(row.get("refs", []), list):
+                    return 502, {"code": "INVALID_EXECUTION_RESPONSE"}
+                if row.get("kind") == "result":
+                    latest = row.get("node_id")
+                elif row.get("kind") in {"input", "supplement", "feedback"}:
+                    latest = None
+                elif row.get("kind") == "confirm":
+                    refs = row.get("refs", [])
+                    replay |= {"kind": "operation", "id": operation_id} in refs and {"kind": "node", "id": node_id} in refs
+            if latest != node_id and not replay:
+                return 409, {"code": "CONFLICT"}
     return execution.request(path, payload)
 
 

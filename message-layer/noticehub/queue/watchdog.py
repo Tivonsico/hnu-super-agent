@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import sqlite3
 import threading
 
 from noticehub.execution.client import ExecutionHost, REQUEST_TIMEOUT
@@ -33,9 +32,10 @@ def deliver_next_package(store, execution: ExecutionHost) -> str:
 
 
 class PackageWatchdog:
-    def __init__(self, store, execution: ExecutionHost) -> None:
+    def __init__(self, store, execution: ExecutionHost, *, dispatch_enabled=lambda: True) -> None:
         self.store = store
         self.execution = execution
+        self.dispatch_enabled = dispatch_enabled
         self.stopped = threading.Event()
         self.worker: threading.Thread | None = None
         self.delivery_lock = threading.Lock()
@@ -64,14 +64,14 @@ class PackageWatchdog:
                     if stopped.is_set():
                         return
                     result = (deliver_next_package(self.store, self.execution)
-                              if self.execution.configured else "NO_WORK")
+                              if self.execution.configured and self.dispatch_enabled() else "NO_WORK")
                 if result == "ACK_UNKNOWN" and not unavailable:
                     LOGGER.warning("消息包接管回执未确认，将使用原包 ID 重试")
                 if result == "ACCEPTED" and unavailable:
                     LOGGER.info("消息包接管已恢复")
                 unavailable = result == "ACK_UNKNOWN"
-                if result != "NO_WORK":
+                if result == "ACCEPTED":
                     continue
-            except sqlite3.Error:
+            except Exception:
                 LOGGER.exception("读取或更新消息包队列失败")
             stopped.wait(POLL_SECONDS)

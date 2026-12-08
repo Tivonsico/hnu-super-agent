@@ -132,7 +132,7 @@ class DigestService:
         self.execution = ExecutionHost(settings.execution_url, settings.execution_token)
         self._napcat_restart_after = 0.0
         self.channel_health = ChannelHealth(self.store)
-        self.package_watchdog = PackageWatchdog(self.store, self.execution)
+        self.package_watchdog = PackageWatchdog(self.store, self.execution, dispatch_enabled=lambda: self.settings.llm_enabled)
 
         self._dingtalk_reader: DingTalkLocalReader | None = None
         self._wechat_reader: WeChatLocalReader | None = None

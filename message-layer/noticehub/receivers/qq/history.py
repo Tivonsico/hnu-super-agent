@@ -311,6 +311,8 @@ def backfill_range(
             detail["error"] = str(exc)
         records = sorted(recovered.values(), key=lambda record: record["received_at"])
         _resolve_roles(api, store, group_id, records, subscribed_qq_group(group_id, settings.group_whitelist))
+        for record in records:
+            record["capture_origin"] = "backfill"
         inserted = store.insert_catchup_messages(records, _now())
         detail["inserted"] = len(inserted)
         total_inserted += len(inserted)

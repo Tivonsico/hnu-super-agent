@@ -7,7 +7,7 @@ import logging
 from collections import defaultdict
 
 from noticehub.platform.timeutil import now_local, parse_iso
-from noticehub.receivers import chaoxing_receiver, dingtalk_receiver, wechat_receiver
+from noticehub.receivers import chaoxing_history, chaoxing_receiver, dingtalk_receiver, wechat_receiver
 from noticehub.receivers.ingest import rule_mark
 
 LOGGER = logging.getLogger(__name__)
@@ -24,7 +24,7 @@ class ImportCancelled(Exception):
     pass
 
 
-def _read_records(settings, source, groups, since, report):
+def _read_records(settings, source, groups, since, report, *, until=None, store=None):
     if source == "wechat":
         storage = wechat_receiver.locate_storage(settings.wechat_dir or None)
         if storage is None:
@@ -59,9 +59,10 @@ def _read_records(settings, source, groups, since, report):
         courses = client.my_courses()
         report("读取学习通当前可见的课程通知")
         records = [record for _, record, _ in chaoxing_receiver.notice_records(client.notices(), courses)]
+        warning = chaoxing_history.verify_history(client, records, courses, groups, since, until, report, store)
     except chaoxing_receiver.ChaoxingAuthError as error:
         raise RuntimeError("学习通登录已失效，请在设置中重新连接后导入") from error
-    return records, ""
+    return records, warning
 
 
 def import_range(settings, store, *, source, groups, since, until, progress, cancel):
@@ -75,8 +76,9 @@ def import_range(settings, store, *, source, groups, since, until, progress, can
 
     try:
         report("正在读取历史消息")
-        records, read_error = _read_records(settings, source, groups, since, report)
+        records, read_error = _read_records(settings, source, groups, since, report, until=until, store=store)
         batches = defaultdict(list)
+        original_ids = set()
         for index, record in enumerate(records):
             if index % 20 == 0:
                 report("正在保存历史消息", index, len(records))
@@ -89,21 +91,26 @@ def import_range(settings, store, *, source, groups, since, until, progress, can
             detail = details[group_id]
             detail["scanned"] += 1
             result["scanned"] += 1
-            account = record.get("account_id") or ""
-            batches[(group_id, account)].append(dict(
-                msg_id=record["msg_id"], group_id=group_id,
-                group_name=record.get("group_name") or "",
-                sender_id=record.get("sender_id") or "", sender_name=record.get("sender_name") or "",
-                source=source, event=record["event"], content=record["content"],
-                ts=stamp, received_at=stamp,
-                account_id=account, route_to_router=True,
-                inbox_mark=rule_mark(record, group_id, settings=settings, logger=LOGGER),
-            ))
+            original_ids.add(record["msg_id"])
+            rows = [record]
+            if record.get("verified_work"):
+                rows.append(record["verified_work"])
+            for row in rows:
+                account = row.get("account_id") or ""
+                history_only = bool(row.get("history_only"))
+                batches[(group_id, account)].append(dict(
+                    capture_origin="backfill", msg_id=row["msg_id"], group_id=group_id, group_name=row.get("group_name") or "",
+                    sender_id=row.get("sender_id") or "", sender_name=row.get("sender_name") or "",
+                    source=source, event=row["event"], content=row["content"], ts=stamp, received_at=stamp,
+                    account_id=account, history_only=history_only, route_to_router=not history_only,
+                    inbox_mark=rule_mark(row, group_id, settings=settings, logger=LOGGER),
+                ))
         for (group_id, _), batch in batches.items():
             report("正在恢复消息包")
             inserted = store.insert_catchup_messages(sorted(batch, key=lambda row: row["ts"]), now_local())
-            details[group_id]["inserted"] += len(inserted)
-            result["inserted"] += len(inserted)
+            imported = len(inserted & original_ids)
+            details[group_id]["inserted"] += imported
+            result["inserted"] += imported
         report("历史消息已保存", len(records), len(records))
     except ImportCancelled:
         return {**result, "cancelled": True, "error": "已取消"}

@@ -74,7 +74,7 @@ CHUNK_BYTES = 1 << 20
 # 错误文案里只留最后一行 stderr 的最后 200 字：cloudflared 的日志里有连接串之类的东西，
 # 整段贴给页面既没用又难看。
 LINE_TAIL = 200
-_CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+_CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _URL_RE = re.compile(PUBLIC_URL_PATTERN)
 
 

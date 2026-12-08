@@ -963,6 +963,29 @@ def _wal_frames(data: bytes) -> list[tuple[int, int, bytes]]:
     return frames
 
 
+def _database_snapshot(db_file: Path, wal_file: Path) -> tuple[bytes, bytes]:
+    def signature(path):
+        try:
+            stat = path.stat()
+        except FileNotFoundError:
+            return None
+        return stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+    for attempt in range(3):
+        main_before, wal_before = signature(db_file), signature(wal_file)
+        try:
+            raw = _read_shared(db_file)
+            wal_data = _read_shared(wal_file) if wal_before else b""
+        except FileNotFoundError:
+            pass
+        else:
+            if (main_before, wal_before) == (signature(db_file), signature(wal_file)):
+                return raw, wal_data
+        if attempt < 2:
+            time.sleep(0.03)
+    raise OSError("微信数据库在复制期间发生变化，下轮重新读取")
+
+
 def decrypt_database(
     db_path: Any, wal_path: Any = None, key: bytes = None,
     progress: Optional[Callable[[str], None]] = None,
@@ -975,7 +998,8 @@ def decrypt_database(
     if key is None:
         raise ValueError("必须提供密钥")
     db_file = Path(db_path)
-    raw = _read_shared(db_file)
+    wal_file = Path(wal_path) if wal_path else Path(str(db_file) + "-wal")
+    raw, wal_data = _database_snapshot(db_file, wal_file)
     engine = _page_cipher(key)
     try:
         pages: dict[int, bytes] = {}
@@ -986,18 +1010,12 @@ def decrypt_database(
             page_no = index + 1
             pages[page_no] = decrypt_page(engine, raw[index * PAGE_SIZE:(index + 1) * PAGE_SIZE], page_no)
         db_size = total
-        wal_file = Path(wal_path) if wal_path else Path(str(db_file) + "-wal")
-        if wal_file.exists():
-            try:
-                wal_data = _read_shared(wal_file)
-            except OSError:
-                wal_data = b""
-            for page_no, size, page in _wal_frames(wal_data):
-                pages[page_no] = decrypt_page(engine, page, page_no)
-                if size:
-                    db_size = size
-        highest = max(pages) if pages else 0
-        db_size = max(db_size, highest)
+        frames = _wal_frames(wal_data)
+        last_commit = max((index + 1 for index, frame in enumerate(frames) if frame[1]), default=0)
+        for page_no, size, page in frames[:last_commit]:
+            pages[page_no] = decrypt_page(engine, page, page_no)
+            if size:
+                db_size = size
         output = bytearray()
         for page_no in range(1, db_size + 1):
             output += pages.get(page_no, bytes(PAGE_SIZE))
@@ -1474,22 +1492,16 @@ def verify_message_store(storage: Path, key: bytes) -> None:
 # --------------------------------------------------------------------------
 @contextlib.contextmanager
 def _temp_db(db_bytes: bytes):
-    handle, path = tempfile.mkstemp(suffix=".db", prefix="wechat-dec-")
-    os.close(handle)
-    try:
-        with open(path, "wb") as fh:
-            fh.write(db_bytes)
-        connection = sqlite3.connect(path)
-        connection.execute("PRAGMA query_only = ON")  # 只读，杜绝任何写入
-        # text_factory=bytes：消息内容可能是二进制/压缩帧，交给调用方自己判定。
+    with contextlib.closing(sqlite3.connect(":memory:")) as connection:
+        # The snapshot already includes committed WAL pages. Open it as a standalone DB.
+        snapshot = bytearray(db_bytes)
+        if snapshot[:16] == b"SQLite format 3\0":
+            snapshot[18:20] = b"\x01\x01"
+        connection.deserialize(snapshot)
+        connection.execute("PRAGMA query_only = ON")
         connection.text_factory = bytes
-        try:
-            yield connection
-        finally:
-            connection.close()
-    finally:
-        with contextlib.suppress(OSError):
-            os.unlink(path)
+        yield connection
+
 
 
 def _as_text(value: Any) -> str:

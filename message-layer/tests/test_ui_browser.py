@@ -475,6 +475,9 @@ class QrViewportBrowserTest(unittest.TestCase):
             if path == "workbench/notice-read":
                 route.fulfill(json={"code": "OK", "id": args["id"]})
             elif path == "tickets/actions":
+                if args["operation"] == "confirm":
+                    append("confirm")
+                    ticket["nodes"][-1]["refs"] = [{"kind": "node", "id": args["node_id"]}]
                 route.fulfill(json={**args, "code": "OK" if args["operation"] == "confirm" else "ACCEPTED"})
             else:
                 route.fulfill(status=409, json={"code": "CONFLICT"})
@@ -514,6 +517,35 @@ class QrViewportBrowserTest(unittest.TestCase):
                 submit.click()
                 expect(submit).to_have_count(0)
                 self.assertEqual((writes[-1][1]["operation"], writes[-1][1]["node_id"]), ("confirm", "B/4"))
+                expect(page.locator(".mag-open")).to_have_count(0)
+                append("input")  # 补来的原消息不能抹掉对已有成果的确认。
+                page.reload()
+                for tab in ("active", "done", "archive"):
+                    page.locator(f'.mag-controls [data-filter="{tab}"]').click()
+                    expect(page.locator(".mag-open")).to_have_count(0 if tab == "active" else 1)
+                    if tab != "active":
+                        expect(page.locator(".mag-state")).to_have_text("已完成")
+                page.locator(".mag-open").click()
+                expect(detail.get_by_role("heading", name="联调工单")).to_be_visible()
+                append("input")
+                ticket["nodes"][-1]["refs"] = [{"kind": "package", "id": "pkg-next"}]
+                page.evaluate("() => window.superdotWorkbench.refresh()")
+                for tab in ("archive", "done", "active"):
+                    page.locator(f'.mag-controls [data-filter="{tab}"]').click()
+                    expect(page.locator(".mag-open")).to_have_count(1 if tab == "active" else 0)
+                expect(page.locator(".mag-state")).to_have_text("进行中")
+                page.locator(".mag-open").click()
+                timeline = detail.locator(".wb-timeline")
+                expect(timeline.locator("li").filter(has_text="阶段成果").locator(".wb-badge")).to_have_text("已确认")
+                expect(timeline.locator(".wb-node-heading strong").last).to_have_text("收到消息包")
+                expect(timeline.locator(".wb-node").last).to_contain_text("节点 7")
+                self.assertLess(timeline.inner_text().index("确认成果"), timeline.inner_text().index("收到消息包"))
+                page.evaluate("() => window.superdotWorkbench.refresh()")
+                expect(timeline.get_by_text("收到消息包", exact=True)).to_have_count(1)
+                self.assertEqual(len(writes), 3)
+                append("result")
+                page.reload()
+                expect(page.locator(".mag-state")).to_have_text("待确认")
             finally:
                 browser.close()
 

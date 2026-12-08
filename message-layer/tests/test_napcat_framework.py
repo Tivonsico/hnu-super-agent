@@ -46,6 +46,19 @@ class FrameworkModeTests(unittest.TestCase):
             with error:
                 return error.code, json.load(error)
 
+    def test_wildcard_listener_accepts_local_calls_but_rejects_remote_peers(self):
+        self.server.settings.web_host = "0.0.0.0"
+        with patch.object(webapp.framework, "local_connections", return_value=[]):
+            self.assertEqual(self.write("/api/napcat/connect")[0], 404)
+            self.assertEqual(self.write("/api/napcat/connect", origin="https://example.test")[0], 403)
+        from types import SimpleNamespace
+
+        handler = object.__new__(webapp._Handler)
+        handler.client_address = ("192.168.0.23", 60000)
+        handler.headers = {"Host": "127.0.0.1:8766", "Origin": "http://127.0.0.1:8766"}
+        handler.server = SimpleNamespace(settings=self.server.settings)
+        self.assertFalse(handler._is_local_framework_request())
+
     def test_fresh_server_reads_all_welcome_channel_preferences(self):
         prefs = self.read("/api/settings")
         self.assertNotIn("error", prefs, prefs)

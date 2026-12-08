@@ -10,7 +10,13 @@ KEY = "channel_health_alerts"
 
 
 def alerts(store):
-    return json.loads(store.meta_get(KEY, "{}"))
+    try:
+        saved = json.loads(store.meta_get(KEY, "{}"))
+    except (TypeError, ValueError):
+        return {}
+    if not isinstance(saved, dict):
+        return {}
+    return {key: value for key, value in saved.items() if isinstance(value, dict)}
 
 
 class ChannelHealth:

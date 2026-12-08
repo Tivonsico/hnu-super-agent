@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 from noticehub.platform.config import Settings
 from noticehub.receivers.qq.framework import DesktopRepairRequired, PortUnavailable
-from noticehub.runtime.channel_health import ChannelHealth, alerts
+from noticehub.runtime.channel_health import KEY, ChannelHealth, alerts
 from noticehub.storage.sqlite.store import Store
 
 
@@ -24,6 +24,15 @@ class ChannelHealthTests(unittest.TestCase):
     def check(self, stamp):
         self.health.check(self.host, self.probe, stamp)
         return alerts(self.store)
+
+    def test_damaged_alert_cache_does_not_break_health_checks(self):
+        self.settings.chaoxing_enabled = True
+        self.settings.chaoxing_cookie = "fixture"
+        self.settings.chaoxing_status = {"expired": True}
+        for bad in ("", "[1]", '{"chaoxing": 1}'):
+            with self.subTest(value=bad):
+                self.store.meta_set(KEY, bad)
+                self.assertIn("chaoxing", self.check("1"))
 
     def test_qq_alert_is_stable_until_connection_recovers(self):
         self.settings.group_whitelist = ("42",)

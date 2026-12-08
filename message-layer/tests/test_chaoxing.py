@@ -143,7 +143,7 @@ class ChaoxingTests(unittest.TestCase):
 
     @patch("noticehub.receivers.chaoxing_receiver.urlopen")
     def test_my_courses_parses_synthetic_payload(self, opener):
-        body = b'<div href="/visit/stucoursemiddle?courseid=1&clazzid=2&cpi=3"></div><span class="course-name overHidden2" title="Math"></span>'
+        body = b'<a href="/visit/stucoursemiddle?courseid=1&clazzid=2&cpi=3"><span class="course-name overHidden2" title="Math"></span></a>'
         class Response:
             status = 200
             def __enter__(self): return self
@@ -152,6 +152,30 @@ class ChaoxingTests(unittest.TestCase):
             def getcode(self): return 200
         opener.return_value = Response()
         self.assertEqual(ChaoxingClient("fid=2847").my_courses(), [{"course_id": "1", "course_name": "Math", "clazz_id": "2", "cpi": "3"}])
+
+    def test_active_courses_exclude_ended_class_links(self):
+        def card(cid, clazz, title, ended=False):
+            href = f'/visit/stucoursemiddle?courseid={cid}&amp;clazzid={clazz}&amp;cpi=3'
+            status = f'<a href="{href}" class="not-open-tip"> 课程已结束 </a>' if ended else ''
+            return status + f'<a href="{href}"><span class="course-name" title="{title}"></span></a>'
+        page = card(1, 9, "旧班", True) + card(1, 10, "在读班") + card(2, 9, "历史课程", True)
+        self.assertEqual([row["course_name"] for row in ChaoxingClient._courses_from_html(page, active_only=True)],
+                         ["在读班"])
+        self.assertEqual(len(ChaoxingClient._courses_from_html(page)), 2)
+
+    def test_duplicate_course_cards_do_not_shift_later_course_names(self):
+        def card(course_id, name):
+            return (f'<a href="/visit/stucoursemiddle?courseid={course_id}&amp;clazzid=2&amp;cpi=3">'
+                    f'<span class="course-name" title="{name}"></span></a>')
+        rows = ChaoxingClient._courses_from_html(card(1, "大学体育") * 2 + card(2, "思政实践"))
+        self.assertEqual([(r["course_id"], r["course_name"]) for r in rows],
+                         [("1", "大学体育"), ("2", "思政实践")])
+
+    def test_expired_unsubmitted_notice_filtered_for_live_and_history(self):
+        from noticehub.receivers.chaoxing_receiver import notice_records
+        notices = [{"uuid": "closed", "content": "未交，截止时间：2020-11-10 11:15"},
+                   {"uuid": "open", "content": "布置时间：2020-11-10 11:15，截止时间：2099-12-10 11:15"}]
+        self.assertEqual([key for key, _, _ in notice_records(notices, [])], ["open"])
 
     def test_record_and_stable_id(self):
         a = to_record("c1", "数学", "n9", "标题", "正文", received_at="2026-01-01T00:00:00+08:00")
@@ -202,6 +226,102 @@ class ChaoxingTests(unittest.TestCase):
         self.assertEqual(parse_deadline("01-05 08:00", now=reference), "2027-01-05 08:00")
         self.assertEqual(parse_deadline("12-20 08:00", now=reference), "2026-12-20 08:00")
         self.assertEqual(parse_deadline("07-01 18:51", year=2026, now=reference), "2026-07-01 18:51")
+
+    def test_assignment_notification_and_current_personal_status(self):
+        from noticehub.receivers.chaoxing_receiver import is_assignment_notice, is_pending_work_status
+        for content in ("作业：实验一", "老师发布了新作业", "提醒\n作业名称：实验一",
+                        "课程提醒\n详情：https://mooc1.chaoxing.com/work?courseId=42&workId=9",
+                        "课程提醒\n详情：https://mooc1.chaoxing.com/assignment?WORKID=9",
+                        "学习通通知\n详情：https://mooc1-api.chaoxing.com/examApi/intoexamorwork?workId=9"):
+            self.assertTrue(is_assignment_notice({"content": content}), content)
+        for content in ("调课通知\n下周改到周二上课", "作业讲评课调课通知\n周五改线上"):
+            self.assertFalse(is_assignment_notice({"content": content}), content)
+        self.assertTrue(is_assignment_notice({"content": "实验通知\n请完成以下作业并于周五提交。"}))
+        for status in ("未交", "待提交", "进行中（未提交）", "待补交", "待补做"):
+            self.assertTrue(is_pending_work_status(status), status)
+        for status in ("进行中", "进行中（已提交）", "未提交 / 已批阅", "未提交（已截止）", "未交 / 不可提交", "已过期，未交", "已完成", "未知", None):
+            self.assertFalse(is_pending_work_status(status), status)
+
+    def test_live_sync_resumes_without_backfilling_and_rechecks_pending_work(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        settings = SimpleNamespace(chaoxing_cookie="fixture", http_timeout=1, chaoxing_group_whitelist=("c1",),
+                                   chaoxing_scan_interval_seconds=1800)
+        client = Mock(spec=ChaoxingClient)
+        client.endpoints = ENDPOINTS
+        client.my_courses.return_value = [
+            {"course_id": cid, "course_name": cid, "clazz_id": "2", "cpi": "3"} for cid in ("c1", "c2")
+        ]
+        client._get.return_value = (200, b"", "")
+        client.extract_work_signatures.return_value = dict(workEnc="w", openc="o", enc="e")
+        client.parse_work_window.return_value = ("", "2099-12-31 23:59")
+        store = Mock()
+        store.chaoxing_sync_state.return_value = {"initialized": True, "notice_ids": ["seen"]}
+        store.known_message_ids.return_value = set()
+        store.packaged_chaoxing_notices.return_value = []
+        got = []
+        reader = ChaoxingReader(settings, got.append, store=store)
+        round_no = 0
+
+        def poll():
+            nonlocal round_no
+            round_no += 1
+            if round_no == 1:
+                return [{"uuid": "downtime", "courseId": "c1", "content": "报名截止时间：2099-01-01 08:00"}]
+            rows = [
+                {"uuid": "done", "courseId": "c1", "title": "作业：实验一", "sendTime": "2099-01-01"},
+                {"uuid": "pending", "courseId": "c1", "content": "请查收",
+                 "attachment": [{"url": "https://mooc1-api.chaoxing.com/examApi/intoexamorwork?workId=w2"}]},
+                {"uuid": "unmatched", "courseId": "c1", "title": "老师发布了新作业", "sendTime": "2099-01-01"},
+                {"uuid": "old", "courseId": "c1", "content": "新抓到的旧通知", "sendTime": "2020-03-02"},
+                {"uuid": "ordinary", "courseId": "c1", "title": "下周调课", "sendTime": "2099-01-01"},
+            ]
+            if round_no > 2:
+                settings.chaoxing_group_whitelist = ("c1", "c2")
+                rows.append({"uuid": "new-course-old", "courseId": "c2", "title": "旧消息"})
+            if round_no == 4:
+                reader.stop_event.set()
+                rows.append({"uuid": "new-course-live", "courseId": "c2", "title": "教室变更"})
+            return rows
+
+        def work_list(cid, **kwargs):
+            if cid != "c1":
+                return []
+            if round_no == 1:
+                raise ChaoxingError("作业列表暂时超时")
+            return [{"url": f"/mooc-ans/mooc2/work/task?workId=w{i}", "title": title, "status": status}
+                    for i, title, status in ((1, "实验一", "已提交"), (2, "实验二", "待补交"), (3, "实验三", "进行中"),
+                                             (4, "状态冲突", "未交"), (4, "状态冲突", "已交"))]
+
+        client.notices.side_effect = poll
+        client.work_list.side_effect = work_list
+        with patch("noticehub.receivers.chaoxing_receiver.ChaoxingClient", return_value=client), \
+             patch("noticehub.receivers.chaoxing_receiver.WORK_DETAIL_DELAY_SECONDS", 0), \
+             patch.object(reader.stop_event, "wait"):
+            reader._run()
+        self.assertEqual([record["msg_id"] for record in got], [
+            "chaoxing:c1:ordinary", "chaoxing:work:c1:w2", "chaoxing:c2:new-course-live",
+        ])
+        client.work_detail.assert_called_once_with("/mooc-ans/mooc2/work/task?workId=w2")
+
+    def test_nested_assignment_status_prefers_completed(self):
+        rows = ChaoxingClient.parse_work_list(
+            '<li onclick="goTask(this);" data="/work?workId=1"><p class="overHidden2 fl">实验一</p>'
+            '<p class="status fl"><span>进行中</span>（<b>已提交</b>）</p></li>')
+        self.assertEqual(rows[0]["status"], "进行中（已提交）")
+
+    def test_work_list_keeps_title_status_and_id_in_one_row(self):
+        rows = ChaoxingClient.parse_work_list(
+            '<li onclick="goTask(this);" data="/work?workId=1"><p class="overHidden2 fl"><span>实验一</span></p>'
+            '<p class="status fl">已提交</p></li>'
+            '<li onclick="goTask(this);" data="/work?workId=2"><p class="overHidden2 fl">漏掉状态</p></li>'
+            '<li onclick="goTask(this);" data="/work?workId=3"><p class="overHidden2 fl">实验三</p>'
+            '<p class="status fl">未提交</p></li>')
+        self.assertEqual(rows, [
+            {"url": "/work?workId=1", "title": "实验一", "status": "已提交"},
+            {"url": "/work?workId=3", "title": "实验三", "status": "未提交"},
+        ])
 
     def test_work_records_skip_course_with_zero_identifier(self):
         from noticehub.receivers.chaoxing_receiver import ChaoxingReader
@@ -264,6 +384,50 @@ class ChaoxingTests(unittest.TestCase):
         self.assertEqual(len(serial), 8)
         self.assertEqual([f"chaoxing:work:c{i}:c{i}" for i in range(8)], [row["msg_id"] for row in serial])
         self.assertLess(parallel_elapsed, serial_elapsed * 0.6)
+
+    def test_automatic_sync_requires_a_current_deadline_and_retries_unavailable_details(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        reader = ChaoxingReader(SimpleNamespace(chaoxing_group_whitelist=("c1",)), lambda record: None)
+        client = Mock(spec=ChaoxingClient)
+        client.endpoints = ENDPOINTS
+        client._get.return_value = (200, b"", "")
+        client.extract_work_signatures.return_value = dict(workEnc="w", openc="o", enc="e")
+        client.work_list.return_value = [
+            {"url": f"/work?workId={i}", "title": f"实验{i}", "status": "未交"} for i in (1, 2, 3, 4)]
+        client.work_detail.side_effect = [ChaoxingError("详情超时"), "未截止", "已过期", "缺时间"]
+        client.parse_work_window.side_effect = [("", "2099-01-05 22:00"), ("", "2020-09-11 23:59"), None]
+        rows = reader._course_work_records(client, {}, "c1", "c2", "p1", 0)
+        self.assertEqual([row["msg_id"] for row in rows], ["chaoxing:work:c1:2"])
+        self.assertIn("截止时间：2099-01-05 22:00", rows[0]["content"])
+
+    def test_fresh_work_deadline_rolls_into_january_with_aware_clock(self):
+        import datetime as dt
+        from unittest.mock import Mock
+        from noticehub.receivers.chaoxing_receiver import current_work_deadline
+
+        now = dt.datetime(2026, 12, 8, 12).astimezone()
+        client = Mock()
+        client.parse_work_window.return_value = ("12-08 09:00", "01-05 23:59")
+        self.assertEqual(current_work_deadline(client, "/work", now=now, fresh_notice=True), "2027-01-05 23:59")
+        self.assertIsNone(parse_deadline("02-30 23:59", now=now))
+
+    def test_undated_old_course_window_is_not_rolled_into_next_year(self):
+        from unittest.mock import Mock
+        import datetime as dt
+        from noticehub.receivers.chaoxing_receiver import current_work_deadline
+
+        client = Mock()
+        client.parse_work_window.side_effect = ChaoxingClient.parse_work_window
+        now = dt.datetime(2026, 12, 7, 20)
+        for page in ("作答时间：05-01 08:00 至 06-01 23:59",
+                     "作答时间：12-01 08:00 至 12-21 23:59",
+                     "作答时间：2025-12-01 08:00 至 2025-12-21 23:59"):
+            client.work_detail.return_value = page
+            self.assertIsNone(current_work_deadline(client, "/work", now=now))
+        client.work_detail.return_value = "作答时间：2026-12-01 08:00 至 2026-12-21 23:59"
+        self.assertEqual(current_work_deadline(client, "/work", now=now), "2026-12-21 23:59")
 
     def test_work_records_include_assignments_after_the_first_ten(self):
         from noticehub.receivers.chaoxing_receiver import ChaoxingReader
@@ -343,8 +507,8 @@ class ChaoxingTests(unittest.TestCase):
             def notices(self):
                 self.reader.stop_event.set()
                 return {"data": [
-                    {"uuid": "matched", "content": "通知", "attachment": [{"courseId": "1"}]},
-                    {"uuid": "unmatched", "content": "课程名称：数学"},
+                    {"uuid": "matched", "sendTime": "2099-01-01 00:00", "content": "通知", "attachment": [{"courseId": "1"}]},
+                    {"uuid": "unmatched", "sendTime": "2099-01-01 00:00", "content": "课程名称：数学"},
                 ]}
             def my_courses(self):
                 return [
@@ -418,8 +582,8 @@ class ChaoxingTests(unittest.TestCase):
             def notices(self):
                 Client.reader.stop_event.set()
                 return [
-                    {"uuid": "n1", "content": "通知一", "attachment": [{"courseId": "c1"}]},
-                    {"uuid": "n2", "content": "通知二", "attachment": [{"courseId": "1"}]},
+                    {"uuid": "n1", "sendTime": "2099-01-01 00:00", "content": "通知一", "attachment": [{"courseId": "c1"}]},
+                    {"uuid": "n2", "sendTime": "2099-01-01 00:00", "content": "通知二", "attachment": [{"courseId": "1"}]},
                 ]
             def my_courses(self):
                 return [{"course_id": "c1", "course_name": "数学"}, None, {"course_id": 1}]
@@ -437,7 +601,7 @@ class ChaoxingTests(unittest.TestCase):
         self.assertTrue(settings.chaoxing_status["last_sync_at"])
         self.assertCountEqual(store.saved["notice_ids"], ["old", "n1", "n2"])
 
-    def test_reader_baseline_pushes_future_deadline(self):
+    def test_reader_baseline_skips_historical_notice_with_future_deadline(self):
         from noticehub.receivers.chaoxing_receiver import ChaoxingReader
         from types import SimpleNamespace
         class Store:
@@ -454,7 +618,7 @@ class ChaoxingTests(unittest.TestCase):
         got = []
         with patch("noticehub.receivers.chaoxing_receiver.ChaoxingClient", Client):
             reader = ChaoxingReader(settings, got.append, store=Store()); Client.reader = reader; reader._run()
-        self.assertEqual(len(got), 1)
+        self.assertEqual(got, [])
 
     def test_reader_baseline_skips_expired_deadline(self):
         from noticehub.receivers.chaoxing_receiver import ChaoxingReader

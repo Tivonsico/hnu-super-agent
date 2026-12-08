@@ -47,7 +47,7 @@ INSTALL_TIMEOUT_SECONDS = 5 * 60
 LOGIN_TIMEOUT_SECONDS = 10 * 60
 FUNNEL_TIMEOUT_SECONDS = 30
 POLL_SECONDS = 2.0
-_CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+_CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 # serve 配置读一次要起一个子进程（本机约 2 秒），同一个请求里会被问两遍，缓存 5 秒足够。
 _SERVE_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}

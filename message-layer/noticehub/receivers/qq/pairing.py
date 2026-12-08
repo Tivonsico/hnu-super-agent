@@ -91,7 +91,7 @@ def status(code: str, secret: str, *, now: float | None = None) -> dict[str, Any
     with _LOCK:
         _prune(moment)
         request = _REQUESTS.get(str(code or ""))
-        if request is None or not secrets.compare_digest(str(request["secret"]), str(secret or "")):
+        if request is None or not secrets.compare_digest(str(request["secret"]).encode(), str(secret or "").encode()):
             return None
         return {"status": request["status"], "device": request["device"]}
 

@@ -12,6 +12,12 @@ window.superdotWorkbench = (function () {
   var dialog = root.querySelector('.wb-dialog');
   var form = dialog.querySelector('form');
   var status = root.querySelector('.wb-status');
+  var reconnect = root.querySelector('#wb-reconnect');
+  reconnect.onclick = function () {
+    reconnect.disabled = true;
+    post('/api/execution/reconnect', {}).then(function () { return refresh(); })
+      .catch(showExecutionError).finally(function () { reconnect.disabled = false; });
+  };
   var board = null;
   var execution = false;
   var artifactsAvailable = false;
@@ -151,6 +157,10 @@ window.superdotWorkbench = (function () {
 
   function hiddenId(order) { return (order.ticket ? 'ticket:' : 'local:') + order.id; }
   function isHidden(order) { return order.demo ? Boolean(readDemo(order.id).archived) : hiddenOrders.has(hiddenId(order)); }
+
+  function isArchived(order) {
+    return closed(order) || isHidden(order) || (Boolean(order.ticket) && order.state === 'completed');
+  }
 
   function changeVisibility(order) {
     var wasHidden = isHidden(order);
@@ -379,7 +389,7 @@ window.superdotWorkbench = (function () {
       terminated: ['已终止', archived.filter(function (order) { return order.state === 'terminated'; })],
       merged: ['已并出', archived.filter(function (order) { return order.state === 'merged'; })]
     } : {
-      all: ['全部', rows.filter(function (order) { return !closed(order); })],
+      all: ['全部', rows.filter(function (order) { return !isArchived(order); })],
       new: ['今日新增', active.filter(function (order) { return localTimestamp(order.created_at).slice(0, 10) === board.today; })],
       blocked: ['待处理', active.filter(function (order) { return ['blocked', 'interrupted', 'review'].includes(order.state); })]
     };
@@ -442,7 +452,6 @@ window.superdotWorkbench = (function () {
         selection = order.id;
         render();
         if (window.matchMedia('(max-width: 800px)').matches) {
-          detail.tabIndex = -1;
           detail.focus({preventScroll: true});
           detail.scrollIntoView({block: 'start'});
         } else list.querySelector('[aria-current="true"]').focus({preventScroll: true});
@@ -743,6 +752,11 @@ window.superdotWorkbench = (function () {
       String(today.getDate()).padStart(2, '0')].join('-');
   }
 
+  function incomingPackageIds(entry) {
+    if (entry.kind !== 'input' && entry.kind !== 'merge_in') return [];
+    return entry.refs.filter(ref => ref.kind === 'package').map(ref => ref.id);
+  }
+
   function executionOrder(ticket, conversation, availablePackages) {
     var updated = ticket.nodes.reduce(function (stamp, entry) {
       return Date.parse(entry.created_at) > Date.parse(stamp) ? entry.created_at : stamp;
@@ -750,7 +764,17 @@ window.superdotWorkbench = (function () {
     var unresolved = new Set();
     var visibility = 'hidden';
     var interruptedNodeId = null;
+    var latestResultId = null;
+    var resultConfirmed = false;
     ticket.nodes.forEach(function (entry) {
+      if (entry.kind === 'result') {
+        latestResultId = entry.node_id;
+        resultConfirmed = false;
+      } else if (entry.kind === 'confirm' && entry.refs.some(ref => ref.kind === 'node' && ref.id === latestResultId)) {
+        resultConfirmed = true;
+      } else if (['recover', 'resume'].includes(entry.kind) || incomingPackageIds(entry).length) {
+        resultConfirmed = false;
+      }
       if (entry.kind === 'blocked') unresolved.add(entry.node_id);
       if (entry.kind === 'unblocked') entry.refs.forEach(function (ref) {
         if (ref.kind === 'node') unresolved.delete(ref.id);
@@ -766,7 +790,7 @@ window.superdotWorkbench = (function () {
     }).pop();
     var state = ticket.description.visible === 0 ? visibility
       : interruptedNodeId ? 'interrupted' : (review ? review.blocked_node_ids.length : unresolved.size) ? 'blocked'
-      : (review ? review.result_node_id : lastDecision && lastDecision.kind === 'result') ? 'review' : lastDecision && lastDecision.kind === 'confirm' ? 'completed' : 'visible';
+      : (review ? review.result_node_id : lastDecision && lastDecision.kind === 'result') ? 'review' : resultConfirmed ? 'completed' : 'visible';
     return {id: ticket.ticket_id, summary: ticket.title, created_at: ticket.created_at,
       updated_at: updated, revision: JSON.stringify([ticket, conversation, availablePackages]), deadline: '',
       ticket: ticket, state: state, interruptedNodeId: interruptedNodeId, availablePackages: availablePackages || [], source_conversation: conversation};
@@ -1006,6 +1030,21 @@ window.superdotWorkbench = (function () {
       view.href = office ? url + "?preview=1" : url;
       view.target = '_blank';
       view.rel = 'noopener';
+      view.addEventListener('click', function (event) {
+        if (typeof token !== 'string' || !token) return;
+        event.preventDefault();
+        var tab = window.open('about:blank', '_blank');
+        if (!tab) { showExecutionError(new Error('浏览器拦截了预览窗口。')); return; }
+        tab.opener = null;
+        fetch('/api/session/exchange', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({token: token})
+        }).then(function (response) {
+          if (!response.ok) throw new Error('无法登录预览，请刷新工单后重试。');
+          tab.location.replace(view.href);
+        }).catch(function (error) { tab.close(); showExecutionError(error); });
+      });
       browserActions.append(view, link);
       return browserActions;
     }
@@ -1115,7 +1154,7 @@ window.superdotWorkbench = (function () {
           var key = ref.id.replace(/-v[0-9]+(?:-[^/.]+)?(?=\.[^/.]+$)/i, '');
           currentFiles.set(key, ref.id);
         });
-      } else if (['input', 'feedback', 'resume', 'recover', 'merge_in', 'unblocked'].includes(entry.kind)) {
+      } else if (['input', 'supplement', 'feedback', 'resume', 'recover', 'merge_in', 'unblocked'].includes(entry.kind)) {
         awaitingReview = null;
       }
       entry.refs.forEach(function (ref) {
@@ -1127,7 +1166,10 @@ window.superdotWorkbench = (function () {
     ticket.nodes.forEach(function (entry, index) {
       var number = String(index + 1).padStart(3, '0');
       var summary = nodeSummary(entry);
-      var item = timelineNode(names[entry.kind] || '执行记录', entry.created_at, summary, number);
+      var incoming = incomingPackageIds(entry);
+      var label = incoming.length && entry.kind === 'input' ? '收到消息包' : names[entry.kind];
+      if (incoming.length && entry.kind === 'merge_in') label = '并入工单与消息包';
+      var item = timelineNode(label || '执行记录', entry.created_at, summary, number);
       if (ticket.review && (ticket.review.rejected_unblock_ids || []).includes(entry.node_id)) {
         item.querySelector('strong').textContent = '解除未生效';
       } else if (entry.kind === 'unblocked' && entry.refs.some(function (ref) { return ref.kind === 'package' || ref.kind === 'ticket'; })) {
@@ -1135,10 +1177,7 @@ window.superdotWorkbench = (function () {
       }
       item.tabIndex = -1;
       var line = item.firstElementChild;
-      var packages = entry === requirement ? [primaryPackage] : [];
-      if (entry.kind === 'input') entry.refs.forEach(function (ref) {
-        if (ref.kind === 'package') packages.push(ref.id);
-      });
+      var packages = entry === requirement ? [primaryPackage] : incoming;
       packages.forEach(function (id) {
         if (!order.availablePackages.includes(id)) return;
         var originalLink = inboxLink(id);
@@ -1146,9 +1185,14 @@ window.superdotWorkbench = (function () {
         originalLink.textContent = '查看原始消息';
         line.insertBefore(originalLink, line.querySelector('time'));
       });
-      var pendingReview = ticket.review ? ticket.review.result_node_id === entry.node_id : entry === awaitingReview;
+      var pendingReview = entry === awaitingReview && (!ticket.review || ticket.review.result_node_id === entry.node_id);
       var reviewState = confirmed.has(entry.node_id) ? 'confirmed' : pendingReview ? 'review' : 'skipped';
-      if (entry.kind === 'result') line.append(badge({state: reviewState}));
+      if (entry.kind === 'result') {
+        line.append(badge({state: reviewState}));
+        if (reviewState === 'skipped' && entry !== awaitingReview) {
+          item.append(node('p', 'wb-node-copy', '已有新进展，请确认最新成果。'));
+        }
+      }
       if (entry.kind === 'blocked' && (ticket.review ? !ticket.review.blocked_node_ids.includes(entry.node_id) : resolved.has(entry.node_id))) line.append(badge({state: 'cleared'}));
       else if (entry.kind === 'blocked' && order.state === 'blocked') {
         line.append(badge({state: 'waiting'}));
@@ -1627,7 +1671,7 @@ window.superdotWorkbench = (function () {
       return example || (execution ? refreshTicket(String(id)) : board.orders.find(function (item) { return item.id === Number(id); }));
     }).then(function (order) {
       if (!order) throw new Error('没有找到工单');
-      archive = closed(order) || isHidden(order);
+      archive = isArchived(order);
       filter = archive ? 'archive' : 'all';
       selection = order.id;
       render();
@@ -1640,6 +1684,13 @@ window.superdotWorkbench = (function () {
   function refresh(paint) {
     var version = ++loadVersion;
     return api('/api/execution/status').then(function (configuration) {
+      if (version === loadVersion) {
+        addMessageButton.disabled = configuration.model_enabled === false;
+        addMessageButton.title = addMessageButton.disabled ? 'AI 模型已停用，请在设置中启用。' : '';
+      }
+      if (version === loadVersion) reconnect.hidden = configuration.startup !== 'failed';
+      if (configuration.startup === 'starting') throw new Error('正在准备执行服务。首次启动需要下载组件，可以先到设置里连接消息渠道。');
+      if (configuration.startup === 'failed') throw new Error('执行服务没有连上。请检查网络和剩余磁盘空间，再点重新连接。');
       if (!configuration.configured) throw new Error('执行服务尚未配置。连接后即可读取工单。');
       if (version === loadVersion && !execution) {
         execution = true;
@@ -1731,10 +1782,15 @@ window.superdotWorkbench = (function () {
   window.setInterval(pollNotifications, 10000);
   document.addEventListener("visibilitychange", pollNotifications);
   function activityOrders() {
-    return (board?.orders || []).map(order => ({
-      id: order.id, title: order.summary, created: order.created_at,
-      progress: (order.ticket?.nodes || []).filter(node => node.kind !== 'session').map(node => node.created_at)
-    }));
+    return (board?.orders || []).map(order => {
+      const actions = new Map();
+      for (const node of order.ticket?.nodes || []) {
+        if (!['input', 'feedback', 'confirm', 'stop', 'resume', 'recover', 'merge_in', 'merge_out'].includes(node.kind)) continue;
+        const operation = node.refs.find(ref => ref.kind === 'operation');
+        if (operation && !actions.has(operation.id)) actions.set(operation.id, node.created_at);
+      }
+      return {id: order.id, title: order.summary, created: order.created_at, interactions: [...actions.values()]};
+    });
   }
 
   function deskOrders(archived = false) {

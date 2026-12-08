@@ -166,18 +166,25 @@ class DesktopPet:
                     "chatImageEnabled", "chatAnimationEnabled", "confineToScreen", "trayEnabled", "voiceEnabled",
                     "voiceVolume", "voiceWhisperEnabled", "voiceTodoEnabled", "voiceNotifyEnabled"}
 
-    def __init__(self, store, execution: ExecutionHost, web_port: int, address: str, runtime_file: str = "") -> None:
+    def __init__(self, store, execution: ExecutionHost, web_port: int, address: str, runtime_file: str = "", *, browser_session_required: bool = False) -> None:
         self.store = store
         self.execution = execution
         self.web_port = web_port
+        self.browser_session_required = browser_session_required
+        self._browser_tickets: dict[str, float] = {}
         address = address.rstrip("/")
         self.address = address
         support = (Path.home() / "Library/Application Support" if sys.platform == "darwin" else
                    Path(os.environ.get("LOCALAPPDATA") or os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share"))
-        install = support / "SuperDot" / "desktop-pet"
+        self.source_launcher = os.environ.get("SUPERDOT_SOURCE_LAUNCHER") == "1"
+        self.profile = (Path(os.environ["SUPERDOT_LAUNCHER_HOME"])
+                        if self.source_launcher and os.environ.get("SUPERDOT_LAUNCHER_HOME")
+                        else support / "SuperDot")
+        install = self.profile / "desktop-pet"
         self.launch_entry = install / "node_modules/dsh-pet/lib/standalone.js"
-        default_home = install / "runtime" if self.launch_entry.is_file() else Path.home() / ".dsh"
+        default_home = install / "runtime" if self.source_launcher or self.launch_entry.is_file() else Path.home() / ".dsh"
         dsh_home = Path(os.environ.get("DSH_HOME") or default_home)
+        self.restore_error = ""
         self.system_managed = False
         self.launch_process: subprocess.Popen | None = None
         self.runtime_file = Path(runtime_file).expanduser() if runtime_file else dsh_home / "dsh-pet" / "standalone-runtime.json"
@@ -324,8 +331,16 @@ class DesktopPet:
         if self.thread is not None and self.thread.is_alive():
             return
         self.stop_event.clear()
-        self.thread = threading.Thread(target=self._loop, name="superdot-desktop-pet", daemon=True)
+        self.thread = threading.Thread(target=self._start_loop, name="superdot-desktop-pet", daemon=True)
         self.thread.start()
+
+    def _start_loop(self) -> None:
+        if self.source_launcher and self.store.meta_get("desktop_pet_autostart") == "1":
+            try:
+                self.launch(restore=True)
+            except (ValueError, OSError) as error:
+                self.restore_error = str(error)
+        self._loop()
 
     def set_enabled(self, enabled: bool, preferences: dict | None = None) -> None:
         with self.lock:
@@ -387,7 +402,7 @@ class DesktopPet:
             # Closing the file releases the OS lock, including after process exit.
             yield
 
-    def launch(self) -> None:
+    def launch(self, *, restore: bool = False) -> None:
         """Reuse the authenticated host, or start the installed standalone runtime."""
         with self.lock, self._launch_lock():
             try:
@@ -407,7 +422,10 @@ class DesktopPet:
                 elif self.launch_process is None or self.launch_process.poll() is not None:
                     node = shutil.which("node")
                     standalone = shutil.which("dsh-pet-standalone")
-                    if node and self.launch_entry.is_file():
+                    if self.source_launcher:
+                        from noticehub.web.source_pet import prepare_pet
+                        command = prepare_pet(self.profile, self.runtime_file.parent.parent, self.launch_entry)
+                    elif node and self.launch_entry.is_file():
                         command = [node, str(self.launch_entry)]
                     elif standalone:
                         command = [standalone]
@@ -435,12 +453,14 @@ class DesktopPet:
                             raise OSError("桌宠仍在启动，请稍后查看连接状态。")
                         time.sleep(0.2)
             self._ready()
-            if self.visible is False:
+            if self.visible is False and not restore:
                 config = self._call("/config")["main"]
                 display = next(p.get("display") for p in config["pets"] if p.get("id") == "main")
                 self._call("/pet-display", {"id": "main", "display": "both" if display == "web" else "desktop"})
                 self._ready()
-            self.message = ""
+            self.message = self.restore_error = ""
+            if self.source_launcher:
+                self.store.meta_set("desktop_pet_autostart", "1")
 
     def quit(self) -> None:
         with self.lock:
@@ -448,6 +468,17 @@ class DesktopPet:
             if self._launch_agent():
                 raise ValueError("桌宠由系统服务保持运行，请使用「隐藏桌宠」。")
             self._call("/quit", {})
+            deadline = time.monotonic() + 6
+            while True:
+                status, body = self.client.request("/health")
+                alive = status == 200 and body.get("name") == "dsh-pet-standalone"
+                if not alive and (self.launch_process is None or self.launch_process.poll() is not None):
+                    break
+                if time.monotonic() >= deadline:
+                    raise OSError("桌宠仍在运行，请稍后再点「退出桌宠」。")
+                time.sleep(0.2)
+            if self.source_launcher:
+                self.store.meta_set("desktop_pet_autostart", "0")
             self.connected = self.menu_ready = False
             self.visible = None
             self.message = "桌宠已退出。"
@@ -471,6 +502,21 @@ class DesktopPet:
             url = f"{self.client.base_url}/standalone-ai/#token={self.headers['X-DSH-Pet-Token']}"
         return webbrowser.open(url)
 
+    def consume_browser_ticket(self, ticket: str) -> bool:
+        with self.lock:
+            return self._browser_tickets.pop(ticket, 0) > time.monotonic()
+
+    def _open_workbench(self, route: str) -> bool:
+        query = ""
+        if self.browser_session_required:
+            ticket = secrets.token_urlsafe(32)
+            with self.lock:
+                now = time.monotonic()
+                self._browser_tickets = {key: expiry for key, expiry in self._browser_tickets.items() if expiry > now}
+                self._browser_tickets[ticket] = now + 30
+            query = "?token=" + ticket
+        return webbrowser.open(f"http://127.0.0.1:{self.web_port}/{query}{route}")
+
     def native_action(self, data: dict) -> tuple[int, dict]:
         kind = data.get("kind")
         if kind == "read-notice":
@@ -488,7 +534,7 @@ class DesktopPet:
                 route = "#settings"
             if not route:
                 return 404, {"ok": False, "message": "这条提醒已更新，请到 SuperDot 查看。"}
-            if not webbrowser.open(f"http://127.0.0.1:{self.web_port}/{route}"):
+            if not self._open_workbench(route):
                 return 503, {"ok": False, "message": "无法打开浏览器，请在 SuperDot 中查看。"}
             return 200, {"ok": True}
         if kind != "package-note":
@@ -611,13 +657,13 @@ class DesktopPet:
                     self.connected = False
                     self.visible = None
                     self.menu_ready = False
-                    self.message = "桌宠未运行。"
+                    self.message = self.restore_error or "桌宠未运行。"
                     self.notice_unavailable = True
                     if not error_reported:
                         LOGGER.warning("SuperDot 桌宠暂未连接")
                         error_reported = True
             if target:
-                webbrowser.open(f"http://127.0.0.1:{self.web_port}/{target}")
+                self._open_workbench(target)
             self.stop_event.wait(3)
 
     def _update_work_order(self) -> None:

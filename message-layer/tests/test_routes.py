@@ -103,6 +103,7 @@ EXPECTED_GET = {
     "/workbench.css",
 }
 EXPECTED_POST = {
+    "/api/execution/reconnect",
     "/api/desktop-pet/action",
     "/api/settings/reminders",
     "/api/settings/desktop-pet",
@@ -125,6 +126,7 @@ EXPECTED_POST = {
     "/api/memory/abilities/<id>/entries/<id>",
     "/api/napcat/autosetup",
     "/api/napcat/connect",
+    "/api/napcat/framework/restart",
     "/api/napcat/install",
     "/api/napcat/framework/restart",
     "/api/napcat/launch",

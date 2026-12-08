@@ -34,6 +34,16 @@
         if (event.target === modal) closeModal();
       });
       modal.addEventListener('keydown', function (event) {
+        if (event.key === 'Tab') {
+          var targets = Array.from(modal.querySelectorAll('button, a[href], input, select, textarea, [tabindex]'))
+            .filter(function (element) { return !element.disabled && element.tabIndex >= 0 && element.getClientRects().length; });
+          var first = targets[0];
+          var last = targets[targets.length - 1];
+          if (!first || (event.shiftKey ? document.activeElement === first : document.activeElement === last)) {
+            event.preventDefault();
+            if (first) (event.shiftKey ? last : first).focus();
+          }
+        }
         if (event.key === 'Escape') {
           event.preventDefault();
           closeModal();

@@ -198,7 +198,8 @@ def _chaoxing_item(settings: Settings, env_file: _EnvFile, snapshot: Any) -> dic
         note = "登录信息会过期，抓不到作业时到设置里重新粘一次。"
     else:
         note = "到设置 → 学习通展开「高级：手动粘贴登录凭证」，没配就抓不到课程和作业。"
-    # 只报有没有，原文不出现在任何字段里。
+    if shadowed is not None:
+        shadowed = {**shadowed, "value": SET}
     return _entry("chaoxing_cookie", "学习通登录凭证", SET if has_cookie else UNSET, source, shadowed=shadowed, note=note)
 
 

@@ -130,6 +130,7 @@ def backfill(connection: sqlite3.Connection) -> None:
 
 def read_raw_in_batch(
     connection: sqlite3.Connection, raw_ids: list[str], *, confirmed_user_senders: frozenset[str] = frozenset(),
+    packaged_only: bool = False,
 ) -> dict:
     if not isinstance(raw_ids, list) or not all(valid_id(key) for key in raw_ids):
         return {"code": "INVALID_INPUT"}
@@ -138,7 +139,15 @@ def read_raw_in_batch(
     for start in range(0, len(ids), 500):
         batch = ids[start:start + 500]
         placeholders = ",".join("?" for _ in batch)
-        rows = connection.execute(f"SELECT * FROM raw_records WHERE raw_id IN ({placeholders})", batch)
+        query = f"SELECT * FROM raw_records AS r WHERE r.raw_id IN ({placeholders})"
+        if packaged_only:
+            query += (
+                " AND (EXISTS (SELECT 1 FROM package_raw_members AS m WHERE m.raw_id=r.raw_id)"
+                " OR (r.source='frontend' AND (EXISTS (SELECT 1 FROM frontend_packages AS p"
+                " WHERE p.msg_id=r.raw_id) OR EXISTS (SELECT 1 FROM frontend_packages AS p,"
+                " json_each(p.attachment_refs) AS a WHERE json_extract(a.value, '$.id')=r.raw_id))))"
+            )
+        rows = connection.execute(query, batch)
         found.update((row["raw_id"], row) for row in rows)
     ordered = sorted(
         (found[key] for key in ids if key in found),

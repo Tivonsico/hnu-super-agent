@@ -1,4 +1,5 @@
 """Read the question and teacher-provided DOCX from a Chaoxing assignment notice."""
+from hashlib import sha256
 from html.parser import HTMLParser
 from io import BytesIO
 import re
@@ -105,19 +106,58 @@ def assignment_text(url, cookie, deadline):
 
 def with_assignment_details(batch, settings):
     deadline = monotonic() + 7
+    cookie = getattr(settings, "chaoxing_cookie", "") or getattr(settings, "cookie", "")
     for record in batch.get("records", ()):
         if record.get("source") != "chaoxing":
             continue
         content = record.get("content") or ""
-        match = re.search(r"(?:^|\n)详情：(https://\S+)", content)
-        if not match or not getattr(settings, "chaoxing_cookie", ""):
+        match = re.search(r"(?:^|\n)(?:作业)?详情：(https://\S+)", content)
+        if not match or "\n作业详情：\n" in content or not cookie:
             continue
         url = match[1]
         try:
             if not _allowed(url) or urlsplit(url).path not in ("/examApi/intoexamorwork", "/mooc-ans/mooc2/work/dowork", "/mooc-ans/mooc2/work/task"):
                 continue
-            detail = assignment_text(url, settings.chaoxing_cookie, deadline)
+            detail = assignment_text(url, cookie, deadline)
         except (OSError, ValueError):
             detail = ""
         record["content"] += "\n" + ("作业详情：\n" + detail if detail else "学习通作业正文暂未读取。")
     return batch
+
+
+def mark_unavailable_details(batch):
+    unavailable = []
+    for record in batch.get("records", ()):
+        if record.get("source") != "chaoxing":
+            continue
+        content = record.get("content", "")
+        if ("学习通作业正文暂未读取。" in content or "附件正文暂未读取。" in content
+                or (re.search(r"(?:^|\n)(?:作业)?详情：https://\S+", content) and "\n作业详情：\n" not in content)):
+            unavailable.append(record["ref"])
+    if unavailable:
+        batch["degraded_refs"] = unavailable
+    return batch
+
+
+def assignment_revision(record, store):
+    """Keep the original work ID for the first capture and version changed requirements."""
+    if store is None or not hasattr(store, "latest_chaoxing_work"):
+        return True
+    previous = store.latest_chaoxing_work(record["group_id"], record["msg_id"])
+    if not isinstance(previous, dict):
+        return True
+
+    def snapshot(content):
+        cutoff = re.findall(r"^截止时间：(.*)$", content, re.M)
+        details = content.partition("\n作业详情：\n")[2]
+        if "附件正文暂未读取。" in details:
+            details = ""
+        return (cutoff[-1] if cutoff else "", details)
+
+    deadline, details = snapshot(record["content"])
+    old_deadline, old_details = snapshot(previous["content"])
+    if not old_deadline or (deadline == old_deadline and (not details or details == old_details)):
+        return False
+    version = sha256(repr((previous["msg_id"], deadline, details)).encode()).hexdigest()[:24]
+    record["msg_id"] += ":revision:" + version
+    return True

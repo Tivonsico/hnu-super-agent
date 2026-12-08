@@ -112,6 +112,8 @@ class PushManager:
             max_attempts=self.settings.delivery_max_attempts,
             retry_seconds=cooldown,
         ):
+            delivery_id = int(row["id"])
+            attempts = self.deliveries.increment_delivery_attempt(delivery_id)
             digest = self.store.get_digest(int(row["digest_id"]))
             if not digest or not digest.get("body"):
                 self.deliveries.mark_delivery(int(row["id"]), ok=False, error="摘要正文为空，放弃重试")
@@ -123,7 +125,6 @@ class PushManager:
             if pusher is None:
                 self.deliveries.mark_delivery(int(row["id"]), ok=False, error="通道已移除")
                 continue
-            attempts = self.deliveries.increment_delivery_attempt(int(row["id"]))
             title = f"QQ群通知（{row.get('window_end') or ''}）"
             try:
                 pusher.send(title, digest["body"])

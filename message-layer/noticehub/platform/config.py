@@ -5,6 +5,8 @@ from __future__ import annotations
 import datetime as dt
 import ipaddress
 import os
+import re
+import threading
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -40,7 +42,7 @@ def parse_env_file(path: Path | str) -> dict[str, str]:
     if not path.is_file():
         return loaded
     try:
-        text = path.read_text(encoding="utf-8-sig", errors="replace")
+        text = "\n".join(_decode_env(line) for line in path.read_bytes().splitlines())
     except OSError:
         return loaded
     for raw_line in text.splitlines():
@@ -63,13 +65,23 @@ def load_env_file(path: Path | str) -> dict[str, str]:
     return loaded
 
 
+_ENV_WRITE_LOCK = threading.Lock()
+
+
+def _decode_env(raw: bytes) -> str:
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return raw.decode("gbk", errors="replace")
+
+
 def _write_env_atomic(target: Path, payload: bytes) -> str:
     """同目录临时文件 + ``os.replace`` 原子替换；失败返回错误文本，成功返回空串。
 
     `.env` 里存着访问 token：原地覆盖时断电/强杀会留下半截文件，用户所有已保存
     的链接和配对就一起废了。所以这里必须原子写（与 rules.py、hosting.py 同一套写法）。
     """
-    temporary = target.with_name("%s.tmp-%d" % (target.name, os.getpid()))
+    temporary = target.with_name("%s.tmp-%d-%d" % (target.name, os.getpid(), threading.get_ident()))
     try:
         with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as handle:
             handle.write(payload)
@@ -88,6 +100,11 @@ def _write_env_atomic(target: Path, payload: bytes) -> str:
 def update_env_file(
     path: Path | str, updates: Mapping[str, str], *, append_missing: bool = True
 ) -> dict[str, Any]:
+    with _ENV_WRITE_LOCK:
+        return _update_env_file(Path(path), updates, append_missing=append_missing)
+
+
+def _update_env_file(path, updates, *, append_missing):
     """只重写命中的赋值行，其余行（注释、空行、CRLF/LF 混用、有无尾换行）逐字节保留。
 
     已存在的键就地改写；`append_missing` 为真时把缺失的键追加到文件末尾。
@@ -100,6 +117,9 @@ def update_env_file(
     except OSError:
         return {"ok": False, "updated": [], "added": [], "error": "无法读取配置文件，请检查文件权限"}
     pending = {str(key): str(value) for key, value in updates.items()}
+    if any(not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key) or any(c in value for c in "\r\n\x00")
+           for key, value in pending.items()):
+        return {"ok": False, "updated": [], "added": [], "error": ".env 键名或值无效"}
     targets = set(pending)
     aliases = {
         LEGACY_ENV_PREFIX + key[len(NEW_ENV_PREFIX):]: key
@@ -110,7 +130,7 @@ def update_env_file(
     updated: list[str] = []
     out: list[bytes] = [bom]
     for line in raw.splitlines(keepends=True):
-        text = line.decode("utf-8")
+        text = _decode_env(line)
         key = text.partition("=")[0].strip() if "=" in text and not text.lstrip().startswith("#") else ""
         key = aliases.get(key, key)
         if key not in targets:
@@ -140,6 +160,11 @@ def update_env_file(
 
 
 def remove_env_keys(path: Path | str, keys: Iterable[str]) -> dict[str, Any]:
+    with _ENV_WRITE_LOCK:
+        return _remove_env_keys(path, keys)
+
+
+def _remove_env_keys(path: Path | str, keys: Iterable[str]) -> dict[str, Any]:
     """删掉 .env 里的指定键（其余行逐字节保留），同样走原子替换。"""
     target = Path(path)
     if not target.is_file():
@@ -152,7 +177,7 @@ def remove_env_keys(path: Path | str, keys: Iterable[str]) -> dict[str, Any]:
     removed: list[str] = []
     kept: list[bytes] = []
     for line in target.read_bytes().splitlines(keepends=True):
-        text = line.decode("utf-8")
+        text = _decode_env(line)
         key = text.split("=", 1)[0].strip() if "=" in text and not text.lstrip().startswith("#") else ""
         if key and key in wanted:
             removed.append(key)

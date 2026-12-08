@@ -374,6 +374,7 @@ class DingTalkLocalReader:
         self._snapshot_main_signature: tuple[int, int] | None = None
         self._snapshot_salt: tuple[int, int] | None = None
         self._snapshot_frame_index = 0
+        self._listen_since_ms = time.time_ns() // 1_000_000
         self._set_status_defaults()
 
     def _set_status_defaults(self) -> None:
@@ -469,6 +470,7 @@ class DingTalkLocalReader:
             self._note_missing_db_dir()
         self.stopped.clear()
         self._closing = False
+        self._listen_since_ms = time.time_ns() // 1_000_000
         self.thread = threading.Thread(target=self._run_loop, name="dingtalk-reader", daemon=True)
         self.thread.start()
         return True
@@ -791,6 +793,7 @@ class DingTalkLocalReader:
         else:
             self._set_scan_stage("重建钉钉数据库快照（状态重置或 checkpoint）")
             main_db = _read_shared(main_path)
+            wal_data = _read_shared(wal_path) if wal_stat else b""
             rebuilt, salt, replay_count = self._rebuild_db(main_db, wal_data)
             next_frame = replay_count
             snapshot = rebuilt
@@ -799,11 +802,9 @@ class DingTalkLocalReader:
             self._set_scan_stage("数据库未变化，跳过")
             records, newest = [], int(state.get("last_created_at") or 0)
         else:
-            since = int(state.get("last_created_at") or 0)
-            if not since:
-                since = int((now_local() - dt.timedelta(minutes=2)).timestamp() * 1000)
+            since = max(self._listen_since_ms, int(state.get("last_created_at") or 0) - 1000)
             records, newest = self._read_messages(
-                snapshot, max(0, since - 1000), progress=self._set_scan_stage
+                snapshot, since, progress=self._set_scan_stage, groups=list(self.settings.dingtalk_group_whitelist)
             )
         current_stat = main_path.stat()
         current_main_signature = (current_stat.st_mtime_ns, current_stat.st_size)
