@@ -73,6 +73,54 @@ def _ticket_bubbles(items: list[dict]) -> list[dict]:
     return bubbles
 
 
+def reminder_tickets(items: list[dict]) -> dict:
+    tickets = {}
+    for item in items:
+        ticket = item.get("ticket") if isinstance(item, dict) else None
+        if not isinstance(ticket, dict) or not isinstance(ticket.get("ticket_id"), str):
+            continue
+        description = ticket.get("description")
+        if isinstance(description, dict) and description.get("visible") == 0:
+            continue
+        nodes = ticket.get("nodes")
+        tickets[ticket["ticket_id"]] = {**ticket, "nodes": [node for node in nodes if isinstance(node, dict)]
+                                       if isinstance(nodes, list) else []}
+    return tickets
+
+
+def work_order_reminders(store, tickets: dict, notices: list[dict], preferences: dict) -> list[dict]:
+    rows = []
+    for notice in notices:
+        if not isinstance(notice, dict) or not isinstance(notice.get("id"), str):
+            continue
+        ticket_id = notice.get("ticket_id") or ""
+        if not isinstance(ticket_id, str) or (ticket_id and ticket_id not in tickets):
+            continue
+        kind = _notice_kind(notice)
+        if not kind or not preferences.get(kind) or notice.get("state") == "handled":
+            continue
+        if not ticket_id and kind != "action":
+            continue
+        ticket = tickets.get(ticket_id, {})
+        if kind == "result" and _ticket_status(ticket, notice)[0] == "success":
+            continue
+        notice_id = notice["id"]
+        title = str(ticket.get("title") or "")
+        href = "#tasks?" + urlencode({"ticket_id": ticket_id}) if ticket_id else "#tasks?" + urlencode({"notice_id": notice_id})
+        item = {"id": "notice:" + notice_id, "noticeId": notice_id, "ticketId": ticket_id,
+                "kind": kind, "text": _bubble_text(title, kind) if ticket_id else str(notice.get("content") or "有一条事项待处理"),
+                "label": "前往查看", "target": "ticket:" + ticket_id if ticket_id else "notice:" + notice_id,
+                "href": href, "speak": bool(preferences.get("speech") and kind in {"action", "result"})}
+        if kind in {"problem", "result"} and not notice.get("options"):
+            item["readNoticeId"] = notice_id
+        rows.append(item)
+    grouped = _ticket_bubbles(rows)
+    for item in grouped:
+        item["ignoreReminderId"] = "reminder:" + item["id"]
+    visible = {row["id"] for row in store.unread_notices([{"id": row["ignoreReminderId"]} for row in grouped])}
+    return [row for row in grouped if row["ignoreReminderId"] in visible]
+
+
 def _bubble_text(title: str, kind: str) -> str:
     title = " ".join(title.split()) or "未命名工单"
     if len(title) > 32:
@@ -239,6 +287,13 @@ class DesktopPet:
         now = time.monotonic()
         bubbles = self.pending_bubbles + [item for expiry, item in self.transient.copy().values()
                                     if expiry > now and (not self.notice_unavailable or item["id"].startswith("preview:"))]
+        if active and self.preferences()["problem"]:
+            from noticehub.runtime.channel_health import alerts
+            for key, incident in alerts(self.store).items():
+                bubbles.append({"id": "channel:" + incident["id"], "kind": "problem",
+                                "text": incident["message"],
+                                "label": "打开 QQ 接入" if key == "qq" else "查看设置",
+                                "target": "channel:" + key, "speak": False})
         return {"ok": True, "active": active or any(item["id"].startswith("preview:") for item in bubbles),
                 "connected": self.connected, "pendingCount": self.pending_count,
                 "idleActionMinutes": self.idle_action_minutes(), "bubbles": _ticket_bubbles(bubbles),
@@ -247,9 +302,11 @@ class DesktopPet:
     def mark_notice_read(self, notice_id: str) -> None:
         with self.lock:
             self.store.mark_notice_read(notice_id)
-            self.pending_bubbles = [item for item in self.pending_bubbles
-                                    if item["id"] != "notice:" + notice_id]
-            self.pending_routes.pop(notice_id, None)
+            removed = {item.get("noticeId") for item in self.pending_bubbles
+                       if notice_id in (item.get("noticeId"), item.get("ignoreReminderId"))}
+            self.pending_bubbles = [item for item in self.pending_bubbles if item.get("noticeId") not in removed]
+            for key in removed | {notice_id}:
+                self.pending_routes.pop(key, None)
             self._update_pending_target()
 
     def _update_pending_target(self) -> None:
@@ -425,6 +482,10 @@ class DesktopPet:
                 return 400, {"ok": False, "message": "无效的工单入口。"}
             route = {"settings": "#settings?desktop-pet", "orders": "#tasks",
                      "pending": self.pending_target or "#tasks?pending=1"}.get(target) or self.targets.get(target)
+            if target == "channel:qq":
+                route = "#settings?qq"
+            elif target in {"channel:wechat", "channel:dingtalk", "channel:chaoxing"}:
+                route = "#settings"
             if not route:
                 return 404, {"ok": False, "message": "这条提醒已更新，请到 SuperDot 查看。"}
             if not webbrowser.open(f"http://127.0.0.1:{self.web_port}/{route}"):
@@ -577,24 +638,16 @@ class DesktopPet:
             return
         try:
             unread = self.store.unread_notices(notice_data["items"])
+            tickets = reminder_tickets(ticket_data["items"])
+            preferences = self.preferences()
+            reminders = work_order_reminders(self.store, tickets, unread, preferences)
         except sqlite3.Error:
             self.notice_unavailable = True
             self.message = "暂时无法读取通知已读状态，将自动重试。"
             return
         self.notice_unavailable = False
-        tickets = {}
-        for item in ticket_data["items"]:
-            ticket = item.get("ticket") if isinstance(item, dict) else None
-            if not isinstance(ticket, dict) or not isinstance(ticket.get("ticket_id"), str):
-                continue
-            description = ticket.get("description")
-            if isinstance(description, dict) and description.get("visible") == 0:
-                continue
-            nodes = ticket.get("nodes")
-            tickets[ticket["ticket_id"]] = {**ticket, "nodes": [node for node in nodes if isinstance(node, dict)]
-                                           if isinstance(nodes, list) else []}
         active = self.enabled()
-        prefs = self.preferences()
+        prefs = preferences
         old_versions = self.versions
         versions = set()
         pending_routes = {}
@@ -604,31 +657,13 @@ class DesktopPet:
         notice_priorities = {}
         now = time.monotonic()
         self.transient = {key: item for key, item in self.transient.items() if item[0] > now}
-        for notice in unread:
-            if not isinstance(notice, dict) or not notice.get("id"):
-                continue
-            ticket_id, notice_id = notice.get("ticket_id") or "", str(notice["id"])
-            if not isinstance(ticket_id, str):
-                continue
-            if ticket_id and ticket_id not in tickets:
-                continue
-            kind = _notice_kind(notice)
-            if not kind:
-                continue
-            version = "notice:" + notice_id
-            if version in versions or notice.get("state") == "handled":
-                continue
+        for item in reminders:
+            notice_id, ticket_id, kind = item["noticeId"], item["ticketId"], item["kind"]
+            version, target, text = item["id"], item["target"], item["text"]
             versions.add(version)
-            if ticket_id and prefs[kind]:
-                notice_priorities["ticket:" + ticket_id] = max(notice_priorities.get("ticket:" + ticket_id, 0), BUBBLE_PRIORITY[kind])
-            target = "ticket:" + ticket_id if ticket_id else "orders"
-            targets[target] = "#tasks?" + urlencode({"ticket_id": ticket_id}) if ticket_id else "#tasks"
-            title = str(tickets.get(ticket_id, {}).get("title") or "待分配工单")
-            text = _bubble_text(title, kind)
-            item = {"id": version, "kind": kind, "text": text, "label": "前往查看", "target": target,
-                    "speak": bool(prefs["speech"] and kind in {"action", "result"})}
-            if kind in {"problem", "result"} and not notice.get("options"):
-                item["readNoticeId"] = notice_id
+            if ticket_id:
+                notice_priorities[target] = BUBBLE_PRIORITY[kind]
+            targets[target] = item["href"]
             pending_routes[notice_id] = (_bubble_group(item), targets[target])
             if active and prefs[kind]:
                 pending_bubbles.append(item)

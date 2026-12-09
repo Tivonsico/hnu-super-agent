@@ -41,7 +41,7 @@ class PackageWatchdog:
         self.delivery_lock = threading.Lock()
 
     def start(self) -> None:
-        if not self.execution.configured:
+        if not self.execution.base_url:
             return
         if self.worker and self.worker.is_alive() and not self.stopped.is_set():
             return
@@ -63,7 +63,8 @@ class PackageWatchdog:
                 with self.delivery_lock:
                     if stopped.is_set():
                         return
-                    result = deliver_next_package(self.store, self.execution)
+                    result = (deliver_next_package(self.store, self.execution)
+                              if self.execution.configured else "NO_WORK")
                 if result == "ACK_UNKNOWN" and not unavailable:
                     LOGGER.warning("消息包接管回执未确认，将使用原包 ID 重试")
                 if result == "ACCEPTED" and unavailable:

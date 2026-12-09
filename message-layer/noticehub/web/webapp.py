@@ -1549,7 +1549,14 @@ class _NoLocalRedirect(urllib.request.HTTPRedirectHandler):
 def _request_napcat_action(settings: Settings, action: str, timeout: float | None = None) -> Any:
     is_framework = settings.napcat_mode == "framework"
     if not _napcat_port_accepts(settings.napcat_api_url):
-        raise ConnectionError(framework.CONNECTION_HELP if is_framework else "NapCat 没在运行（连不上 %s）" % settings.napcat_api_url)
+        if is_framework:
+            if framework.desktop_repair_required(settings.napcat_api_url):
+                raise framework.DesktopRepairRequired(
+                    "桌面 QQ 的 NapCat 接入入口已丢失。请重新安装或启用 NapCat Framework，重启 QQ 后再检测连接。"
+                )
+            port = urllib.parse.urlsplit(settings.napcat_api_url).port or 80
+            raise framework.PortUnavailable(f"无法连接 Framework 的 OneBot 端口 {port}。请启动 NapCat 的 HTTP 服务，再到「设置 → QQ 接入」检测连接。")
+        raise ConnectionError("NapCat 没在运行（连不上 %s）" % settings.napcat_api_url)
     request = urllib.request.Request(
         settings.napcat_api_url.rstrip("/") + "/" + action,
         data=b'{"count":200}' if action == "get_recent_contact" else b"{}",
@@ -1784,7 +1791,8 @@ class _Handler(
         except Exception as error:  # noqa: BLE001
             if self.server.settings.napcat_mode == "framework":
                 LOGGER.debug("Framework action %s failed", action, exc_info=True)
-                return {"ok": False, "error": framework.request_error(error)}
+                return {"ok": False, "error": framework.request_error(error),
+                        "repair_required": isinstance(error, framework.DesktopRepairRequired)}
             # 连不上不能说「WinError 10061 积极拒绝」——那句话用户没法照做（issue #4）。
             hint = napcat_admin.probe_failure_hint(error) if napcat_admin is not None else str(error)
             return {"ok": False, "error": hint}
@@ -1837,6 +1845,9 @@ class _Handler(
                 "user_id": (info.get("user_id") or account.get("user_id", "")) if online else "",
                 "stage": "online" if online else ("framework_waiting_login" if connected else "framework_unavailable"),
                 "error": "" if connected else (status.get("error") or login.get("error") or framework.CONNECTION_HELP),
+                "repair_required": bool(status.get("repair_required") or login.get("repair_required")),
+                "restart_available": bool(not connected and framework.desktop_restart_launcher()
+                                          and self._is_local_framework_request(settings)),
             }
         stamp = napcat_admin.qr_stamp(settings) if napcat_admin is not None else ""
         qr_age = napcat_admin.qr_age_seconds(settings) if napcat_admin is not None else None
@@ -2121,7 +2132,7 @@ class _Handler(
         if napcat.get("_overview_error"):
             qq = ("error", str(napcat["_overview_error"]), "重启程序后重试")
         elif napcat.get("stage") == "framework_unavailable":
-            qq = ("needs_setup", "Framework 未连接", "打开「设置 → QQ 接入」检查连接")
+            qq = ("needs_setup", str(napcat.get("error") or "Framework 未连接"), "打开「设置 → QQ 接入」检查连接")
         elif not online:
             qq = ("off", "QQ 未连接", "在桌面 QQ 登录") if napcat.get("mode") == "framework" else ("off", "QQ 未登录", "去扫码登录 QQ")
         elif not groups:
@@ -2171,6 +2182,8 @@ class _Handler(
             dingtalk_state = ("error", str(dingtalk["_overview_error"]), "重启程序后重试")
         elif not dingtalk.get("enabled"):
             dingtalk_state = ("off", "", "去设置里开启钉钉")
+        elif dingtalk.get("scan_state") == "error":
+            dingtalk_state = ("error", "钉钉读取失败", "去设置查看扫描结果")
         elif dingtalk.get("running"):
             dingtalk_state = ("ready", "已连接实时监听 %d 个群" % int(dingtalk.get("groups") or 0), "")
         elif not dingtalk.get("groups"):
@@ -2383,6 +2396,10 @@ class _Handler(
         except Exception:  # noqa: BLE001
             checks["update_source"] = "unknown"
         checks["channels"] = self.server.settings.push_channels()  # type: ignore[attr-defined]
+        challenge = self.headers.get("X-SuperDot-Challenge", "")
+        key = os.environ.get("SUPERDOT_SOURCE_INSTANCE_KEY", "")
+        if key and re.fullmatch(r"[0-9a-f]{32}", challenge):
+            checks["proof"] = hmac.new(key.encode(), challenge.encode(), hashlib.sha256).hexdigest()
         self._json(200 if healthy else 503, {"ok": healthy, "service": "qq-tasks", **checks})
         return
 
@@ -3238,8 +3255,6 @@ class _Handler(
             self._json(200, {"ok": False, "error": "托管模块不可用"}); return
         try:
             prefs = hosting.prefs(self.server.settings)  # type: ignore[attr-defined]
-            with self.server.catchup_preferences_lock:  # type: ignore[attr-defined]
-                prefs.update(self.server.catchup_preferences)  # type: ignore[attr-defined]
             settings = self.server.settings  # type: ignore[attr-defined]
             cookie = str(settings.chaoxing_cookie or "")
             cx_status = self._chaoxing_status_payload()
@@ -3340,6 +3355,10 @@ class _Handler(
         return
 
     # GET /api/overview
+    def _route_get_channel_health(self, path: str) -> None:
+        from noticehub.runtime.channel_health import alerts
+        self._json(200, {"alerts": alerts(self.store)})
+
     def _route_get_api_overview(self, path: str) -> None:  # noqa: N802 - 路由处理
         self._json(200, self._overview_payload())
         return
@@ -4124,25 +4143,33 @@ class _Handler(
             self._json(400, {"ok": False, "error": "请输入有效的本机端口和连接令牌"})
             return
         if not candidates:
-            self._json(404, {"ok": False, "error": "未找到本机 Framework。打开桌面 QQ，或手动连接。"})
+            self._json(404, {"ok": False, "error": "未找到本机 Framework。打开桌面 QQ，或手动连接。",
+                             "restart_available": "port" not in payload and framework.desktop_restart_launcher() is not None})
             return
         accounts = []
+        errors = []
+        unavailable = False
         for url, token in candidates[:4]:
             candidate = copy.copy(settings)
             candidate.napcat_api_url, candidate.napcat_api_token = url, token
             try:
                 version = _request_napcat_action(candidate, "get_version_info", 1.5)
                 if "napcat" not in str(version.get("app_name", "")).lower():
+                    errors.append("该端口未提供 NapCat 的 OneBot HTTP 服务。")
                     continue
                 status = _request_napcat_action(candidate, "get_status", 1.5)
                 if not status.get("online"):
+                    errors.append("NapCat 已连接，QQ 账号已离线，请重新登录。")
                     continue
                 account = _request_napcat_action(candidate, "get_login_info", 1.5)
-            except (OSError, ValueError, RuntimeError, AttributeError):
+            except (OSError, ValueError, RuntimeError, AttributeError) as error:
+                errors.append(framework.request_error(error))
+                unavailable |= isinstance(error, framework.PortUnavailable)
                 continue
             accounts.append((url, token, str(account.get("user_id") or ""), str(account.get("nickname") or "")))
         if not accounts:
-            self._json(409, {"ok": False, "error": "没连上已登录的 QQ。请打开桌面 QQ，或核对端口和令牌。"})
+            self._json(409, {"ok": False, "error": " ".join(dict.fromkeys(errors)),
+                             "restart_available": unavailable and framework.desktop_restart_launcher() is not None})
             return
         user_id = payload.get("user_id")
         if user_id is None and len(accounts) > 1:
@@ -4167,6 +4194,24 @@ class _Handler(
         self._json(200, {"ok": True, "online": True, "user_id": user_id, "nickname": nickname})
 
     # POST /api/napcat/restart
+    def _route_post_api_framework_restart(self, path: str) -> None:
+        settings = self.server.settings
+        if settings.napcat_mode != "framework" or not self._is_local_framework_request(settings):
+            self._json(403, {"ok": False, "error": "请在本机打开 SuperDot 重启 NapCat。"})
+            return
+        launcher = framework.desktop_restart_launcher()
+        if launcher is None:
+            self._json(409, {"ok": False, "error": "本机还没有配置 NapCat 终端修复程序。"})
+            return
+        try:
+            framework.open_desktop_restart(launcher)
+        except (OSError, subprocess.SubprocessError):
+            LOGGER.warning("无法打开 NapCat 修复终端", exc_info=True)
+            self._json(503, {"ok": False, "error": "未能打开终端，请重试。"})
+            return
+        _clear_napcat_live_cache()
+        self._json(202, {"ok": True})
+
     def _route_post_api_napcat_restart(self, path: str) -> None:  # noqa: N802 - 路由处理
         length = int(self.headers.get("Content-Length") or 0)
         if length > MAX_BODY_BYTES:
@@ -4286,6 +4331,17 @@ class _Handler(
             return
         self._json(200 if result["ok"] else 404, result)
 
+    def _allow_managed_napcat_action(self, path: str) -> bool:
+        if self.server.settings.windows_napcat_managed:
+            if path in {"/api/hosting/start", "/api/hosting/stop", "/api/napcat/connect"}:
+                self._json(409, {"ok": False, "error": "请在 QQ 接入使用 SuperDot 管理的 NapCat。"})
+                return False
+            if path in {"/api/napcat/install", "/api/napcat/launch", "/api/napcat/restart",
+                        "/api/napcat/autosetup"} and not self._is_local_framework_request(self.server.settings):
+                self._json(403, {"ok": False, "error": "请在本机打开 SuperDot 管理 NapCat。"})
+                return False
+        return True
+
     def do_POST(self) -> None:  # noqa: N802 - 基类命名
         path = urllib.parse.urlparse(self.path).path.rstrip("/") or "/"
         if self._respond_if_throttled():
@@ -4302,6 +4358,8 @@ class _Handler(
             "/api/napcat/autosetup", "/api/hosting/start", "/api/hosting/stop",
         }:
             self._json(409, {"ok": False, "error": "请登录桌面 QQ 并连接 Framework"})
+            return
+        if not self._allow_managed_napcat_action(path):
             return
         if entry is not None:
             getattr(self, entry[0])(path)

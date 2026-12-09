@@ -88,6 +88,20 @@ function chaoxingDetectionHint(status) {
     ? '同步课程前，请先授权访问学习通。'
     : '当前安装缺少官方登录窗口，请更新 SuperDot 或展开手动填写凭证。';
 }
+async function connectChaoxing(send, officialLoginSupported, openingLogin) {
+  const validation = await send('/api/chaoxing/cookie/validate', {});
+  if (validation.temporary) throw Error(validation.error || '学习通暂未响应，请稍后重试。');
+  if (validation.ok) {
+    const data = await send('/api/chaoxing/courses', undefined, 120000);
+    if (!data.ok) throw Error(data.error || '暂时无法读取课程。');
+    return {courses: data.courses || [], authorized: false};
+  }
+  if (!officialLoginSupported) throw Error(chaoxingDetectionHint({}));
+  openingLogin();
+  const data = await send('/api/chaoxing/auto_cookie', {}, 240000);
+  if (!data.ok) throw Error(data.error || '登录未完成，请重试。');
+  return {courses: data.course_items || [], status: data.chaoxing_status, authorized: true};
+}
 function extractCookieFromCurl(text){
   var src=String(text||'').replace(/\\\r?\n/g,' ');
   if(!/^\s*curl(?:\.exe)?[\s"']/i.test(src))return {looksLikeCurl:false,found:false,cookie:''};
@@ -218,9 +232,7 @@ function bindChaoxingSettings(card) {
   const status = find('status');
   const meta = find('meta');
   const hint = find('hint');
-  const auto = find('auto-cred');
   const detect = find('detect');
-  const refresh = find('load-courses');
   const manual = find('manual-option');
   const input = find('manual-cred');
   const importButton = find('manual-cred-save');
@@ -235,6 +247,7 @@ function bindChaoxingSettings(card) {
   let savedCourses = [];
   let connected = false;
   let busy = false;
+  let officialLoginSupported = false;
 
   // 一行状态：圆点颜色 + 一句结论 + 一条来源/时间。别再用三段互相重复的说明文字。
   function setState(kind, text, metaText) {
@@ -245,12 +258,11 @@ function bindChaoxingSettings(card) {
 
   function controls(hasCookie) {
     subscriptions.hidden = !hasCookie;
-    refresh.hidden = !hasCookie;
   }
 
   let courseNames = {};
 
-  function coursesReady(rows, source) {
+  function coursesReady(rows) {
     rows.forEach(row => {
       if (row.course_name && row.course_name !== String(row.course_id)) courseNames[row.course_id] = row.course_name;
     });
@@ -258,7 +270,6 @@ function bindChaoxingSettings(card) {
     connected = true;
     controls(true);
     setState('ready', '已连接', '');
-    auto.textContent = '重新授权';
     hint.textContent = '';
   }
 
@@ -284,7 +295,6 @@ function bindChaoxingSettings(card) {
     search.hidden = !entries.length;
     count.textContent = '已选 ' + selected.length + ' 门';
     filterCourses();
-    refresh.textContent = '刷新课程';
     save.hidden = !courses.childElementCount;
 
   }
@@ -299,7 +309,7 @@ function bindChaoxingSettings(card) {
   async function run(button, waiting, action, report = status) {
     if (busy) return;
     busy = true;
-    const buttons = [auto, detect, refresh, importButton, enabled, save, input];
+    const buttons = [detect, importButton, enabled, save, input];
     buttons.forEach((item) => { item.disabled = true; });
     courses.inert = true;
     const label = button.textContent;
@@ -311,7 +321,7 @@ function bindChaoxingSettings(card) {
       if (report === status) setState('error', connected ? '本次操作失败' : '未连接', '');
       report.textContent = error.message;
     } finally {
-      button.textContent = button === auto && connected ? '重新授权' : button === refresh && connected ? '刷新课程' : label;
+      button.textContent = label;
       buttons.forEach((item) => { item.disabled = false; });
       courses.inert = false;
       busy = false;
@@ -325,21 +335,20 @@ function bindChaoxingSettings(card) {
     courseNames = settings.chaoxing_course_names || {};
     savedCourses = selected.slice();
     enabled.checked = !!settings.chaoxing_enabled;
-    auto.hidden = connection.official_login_supported !== true;
+    officialLoginSupported = connection.official_login_supported === true;
     connected = hasCookie && connection.validation === '有效' && !connection.expired;
-    auto.textContent = hasCookie ? '重新授权' : '授权读取课程';
     controls(hasCookie);
     renderCourses([]);
-    if (!selected.length) courses.textContent = hasCookie ? '刷新课程后，勾选要监听的课程。' : '请先连接学习通，再刷新课程。';
+    if (!selected.length) courses.textContent = '连接后可勾选要订阅的课程。';
     if (!hasCookie) {
       setState('idle', '未连接', '');
       hint.textContent = chaoxingDetectionHint(connection);
     } else if (connection.expired) {
       setState('warn', '登录已过期', connection.last_sync_at ? '上次同步 ' + connection.last_sync_at : '');
-      hint.textContent = '请点击「重新授权」。';
+      hint.textContent = '请点击「检测并连接学习通」。';
     } else {
       setState(connected ? 'ready' : 'idle', connected ? '已连接' : '已有登录信息，待验证', connection.last_sync_at ? '最近同步 ' + connection.last_sync_at : '');
-      hint.textContent = '可检测连接或刷新课程。';
+      hint.textContent = '';
     }
   }).catch(() => setState('error', '状态读取失败', ''));
 
@@ -364,26 +373,12 @@ function bindChaoxingSettings(card) {
     count.textContent = '已选 ' + selected.length + ' 门';
   });
 
-  detect.onclick = () => run(detect, '检测中…', async () => {
-    const data = await send('/api/chaoxing/cookie/validate', {});
-    if (data.temporary) throw Error(data.error);
-    if (data.ok) {
-      connected = true;
-      controls(true);
-      setState('ready', '已检测到连接', '');
-      auto.textContent = '重新授权';
-      return;
-    }
-    connected = false;
-    setState(data.has_cookie ? 'warn' : 'idle', data.has_cookie ? '登录已过期' : '未授权', '');
-    hint.textContent = data.has_cookie ? '请重新授权。' : '请先授权读取课程，再检测连接。';
-  }, hint);
-  auto.onclick = () => run(auto, '等待官方登录…', async () => {
-    setState('idle', '请在官方窗口中登录', '');
-    const data = await send('/api/chaoxing/auto_cookie', {}, 240000);
-    if (!data.ok) throw Error(data.error || '登录未完成，请重试。');
-    enabled.checked = true;
-    coursesReady(data.course_items || [], data.source || '');
+  detect.onclick = () => run(detect, '正在检测…', async () => {
+    const data = await connectChaoxing(send, officialLoginSupported, () => {
+      setState('idle', '请在 SuperDot 打开的学习通窗口中登录', '');
+    });
+    if (data.authorized) enabled.checked = true;
+    coursesReady(data.courses);
     manual.open = false;
     showCourseSubscriptions();
   });
@@ -394,15 +389,10 @@ function bindChaoxingSettings(card) {
     if (!data.ok) throw Error(data.error || '登录凭证未保存，请重试。');
     input.value = '';
     if (!connected) enabled.checked = true;
-    coursesReady(data.course_items || [], 'manual');
+    coursesReady(data.course_items || []);
     manual.open = false;
     showCourseSubscriptions();
   }, find('manual-cred-result'));
-  refresh.onclick = () => run(refresh, '读取中…', async () => {
-    const data = await send('/api/chaoxing/courses', undefined, 120000);
-    if (!data.ok) throw Error(data.error || '暂时无法读取课程。');
-    coursesReady(data.courses || [], '');
-  }, hint);
   enabled.onchange = () => run(enabled, '', async () => {
     const checked = enabled.checked;
     try {
@@ -515,10 +505,7 @@ function loadSettings() {
     <div class="cx-connect">
       <div id="cx-state" class="cx-state" data-state="idle"><span class="cx-dot" aria-hidden="true"></span><span id="cx-status" class="cx-state-text" role="status">正在读取连接状态…</span><span id="cx-meta" class="cx-state-meta"></span></div>
       <div class="cx-actions">
-        <a class="btn" href="https://i.chaoxing.com/" target="_blank" rel="noopener noreferrer">打开学习通</a>
-        <button id="cx-detect" class="btn" type="button">检查学习通连接</button>
-        <button id="cx-auto-cred" class="btn" type="button" hidden>授权读取课程</button>
-        <button id="cx-load-courses" class="btn" type="button" hidden>刷新课程</button>
+        <button id="cx-detect" class="btn primary" type="button">检测并连接学习通</button>
       </div>
       <p id="cx-hint" class="cx-hint" role="status"></p>
       <details id="cx-manual-option" class="cx-alt">
@@ -1526,9 +1513,8 @@ document.getElementById('wx-save').onclick=function(){var wxGroupsBox=document.g
       document.getElementById('dt-enabled').closest('label'), manualGroup('dingtalk'), document.getElementById('dt-load-groups').parentElement, selectAllGroups('#dt-groups'), document.getElementById('dt-suggest-source'),
       document.getElementById('dt-groups'), document.getElementById('dt-save'), document.getElementById('dt-result')
     ]);
-    var refreshCourses = document.getElementById('cx-load-courses');
     placeSubscriptionCard('chaoxing-subscriptions', '学习通监听与规则', cxBox, [
-      refreshCourses, document.getElementById('cx-subscriptions')
+      document.getElementById('cx-subscriptions')
     ]);
     screeningChannels.forEach(([key, label, anchor]) => {
       const card = key === 'qq' ? document.getElementById('groupbox') : root.querySelector('[data-setting-anchor="'+anchor+'"]');

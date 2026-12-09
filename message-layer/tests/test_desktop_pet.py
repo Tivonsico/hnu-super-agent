@@ -16,6 +16,12 @@ class DesktopPetTest(TestCase):
         self.pet = DesktopPet(self.store, None, 54851, "")
         self.pet.enhanced = True
 
+    def test_qq_channel_notice_opens_qq_settings(self):
+        with patch("noticehub.web.desktop_pet.webbrowser.open", return_value=True) as launch:
+            status, _ = self.pet.native_action({"kind": "open", "target": "channel:qq"})
+        self.assertEqual(status, 200)
+        launch.assert_called_once_with("http://127.0.0.1:54851/#settings?qq")
+
     def test_launch_reuses_running_pet_and_restores_desktop_display(self):
         self.pet.visible = False
         config = {"main": {"pets": [{"id": "main", "display": "web"}]}}
@@ -187,6 +193,30 @@ class DesktopPetTest(TestCase):
             # No execution poll is needed to remove a cached bubble.
             self.assertEqual(self.pet.snapshot()["bubbles"], [])
             self.assertEqual(self.pet.snapshot()["pendingCount"], 0)
+
+    def test_shared_reminders_drop_orphan_errors_and_ignore_without_answering(self):
+        from noticehub.web.desktop_pet import DEFAULTS, reminder_tickets, work_order_reminders
+        self.pet.execution = ExecutionHost("")
+
+        tickets = {"items": [{"ticket": {"ticket_id": "t", "title": "报告"}}]}
+        notices = [
+            {"id": "missing", "ticket_id": "missing", "code": "ERROR"},
+            {"id": "unknown", "code": "ERROR"},
+            {"id": "result", "ticket_id": "t", "code": "RESULT_READY"},
+            {"id": "pending", "ticket_id": "t", "code": "INPUT_NEEDED"},
+        ]
+        self.pet.set_enabled(True)
+        with patch.object(self.pet, "_local_work_orders", return_value=(tickets, {"items": notices})), patch.object(self.pet, "_call"):
+            self.pet._update_work_order()
+            bubble, = self.pet.snapshot()["bubbles"]
+            result, = work_order_reminders(self.store, reminder_tickets(tickets["items"]), notices, DEFAULTS)
+            self.assertEqual(bubble, result)
+            self.assertEqual(result["href"], "#tasks?ticket_id=t")
+            self.assertEqual(result["noticeId"], "pending")
+            self.pet.mark_notice_read(result["ignoreReminderId"])
+            self.assertEqual(self.pet.snapshot()["bubbles"], [])
+            self.assertEqual(work_order_reminders(self.store, reminder_tickets(tickets["items"]), notices, DEFAULTS), [])
+            self.assertEqual(self.store.unread_notices(notices), notices)
 
     def test_snapshot_combines_multiple_transients_and_pending_for_same_ticket(self):
         self.pet.set_enabled(True)

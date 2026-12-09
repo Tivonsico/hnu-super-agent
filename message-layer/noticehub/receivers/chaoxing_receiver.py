@@ -405,7 +405,7 @@ class ChaoxingReader:
         lock = self.settings.chaoxing_status_lock
         with lock:
             status = dict(self.settings.chaoxing_status)
-            status.update({"ok": ok, "expired": expired, "last_error": error})
+            status.update({"checked_at": dt.datetime.now().astimezone().isoformat(), "ok": ok, "expired": expired, "last_error": error})
             if synced_at is not None:
                 status["last_sync_at"] = synced_at
             self.settings.chaoxing_status = status

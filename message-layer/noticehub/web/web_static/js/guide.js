@@ -6,24 +6,32 @@
 var napcatRunning = false;
 var frameworkOnline = false;
 var frameworkCheckPending = false;
+var frameworkRestartOffered = false;
+var frameworkRestartUntil = 0;
+var frameworkReconnect;
+var frameworkActionPending = false;
 function initFrameworkControls() {
   var controls = document.getElementById('framework-controls');
   if (!controls.hidden) return;
   controls.hidden = false;
   var refresh = document.getElementById('framework-refresh');
-  refresh.textContent='检测本机 QQ 并连接';
+  updateFrameworkButton();
   var form = document.getElementById('framework-form');
   var accounts = document.getElementById('framework-accounts');
   var statusLine = document.getElementById('status');
-  function connect(payload) {
+  function connect(payload, waiting) {
+    if (frameworkActionPending) return;
+    frameworkActionPending = true;
     refresh.disabled = true;
     var submit = form.querySelector('button');
     submit.disabled = true;
-    statusLine.textContent = '正在查找本机 Framework…';
+    if (!waiting) statusLine.textContent = '正在查找本机 Framework…';
     accounts.replaceChildren();
     accounts.hidden = true;
     setupApi('/api/napcat/connect', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)})
       .then(function(result) {
+        frameworkRestartUntil = 0;
+        frameworkRestartOffered = false;
         if (result.accounts) {
           statusLine.textContent = '选择 QQ 账号';
           accounts.hidden = false;
@@ -40,10 +48,34 @@ function initFrameworkControls() {
           document.getElementById('framework-manual').open = false;
           checkFrameworkConnection(true);
         }
-      }).catch(function(error) { statusLine.textContent = error.message; })
-      .finally(function() { refresh.disabled = false; submit.disabled = false; });
+      }).catch(function(error) {
+        if (waiting && frameworkRestartUntil > Date.now()) return;
+        frameworkRestartOffered = error.restartAvailable === true;
+        updateFrameworkButton();
+        statusLine.textContent = error.message;
+      })
+      .finally(function() {
+        frameworkActionPending = false;
+        updateFrameworkButton();
+        submit.disabled = false;
+      });
   }
-  refresh.onclick = function() { connect({}); };
+  frameworkReconnect = function() { connect({}, true); };
+  refresh.onclick = function() {
+    if (!frameworkRestartOffered) {
+      connect({});
+      return;
+    }
+    frameworkActionPending = true;
+    refresh.disabled = true;
+    setupApi('/api/napcat/framework/restart', {method:'POST'})
+      .then(function() {
+        frameworkRestartUntil = Date.now() + 120000;
+        statusLine.textContent = '请在终端按提示输入 Mac 管理员密码。SuperDot 会检测 QQ 是否已连接。';
+      })
+      .catch(function(error) { statusLine.textContent = error.message; })
+      .finally(function() { frameworkActionPending = false; updateFrameworkButton(); });
+  };
   form.onsubmit = function(event) {
     event.preventDefault();
     connect({port:form.elements.port.valueAsNumber, token:form.elements.token.value});
@@ -56,6 +88,13 @@ document.getElementById('groups-connect-link').addEventListener('click', functio
   if (target) target.click();
 });
 
+function updateFrameworkButton() {
+  var button = document.getElementById('framework-refresh');
+  var waiting = frameworkRestartUntil > Date.now();
+  button.textContent = waiting ? '等待终端授权…' : frameworkRestartOffered ? '重启 NapCat' : '检测本机 QQ 并连接';
+  button.disabled = waiting || frameworkActionPending;
+}
+
 function checkFrameworkConnection(force) {
   if (frameworkCheckPending) return;
   frameworkCheckPending = true;
@@ -65,9 +104,16 @@ function checkFrameworkConnection(force) {
     var groups = document.getElementById('groupbox');
     var shouldLoad = online && (!frameworkOnline || force);
     frameworkOnline = online;
+    if (online) {
+      frameworkRestartUntil = 0;
+      frameworkRestartOffered = false;
+    }
+    updateFrameworkButton();
+    if (!online && frameworkRestartUntil > Date.now()) return;
     statusLine.textContent = online
       ? 'QQ 已连接' + (status.nickname ? '：' + status.nickname : '')
-      : (/^无法连接 Framework/.test(status.error||'') ? '未连接。请登录桌面 QQ，或手动填写端口和令牌。' : status.error || '请先登录桌面 QQ。');
+      : status.error || '请先登录桌面 QQ。';
+    document.getElementById('framework-repair-help').hidden = !status.repair_required;
     statusLine.title = '';
     groups.hidden = false;
     if (!online) document.getElementById('groups-connect-link').hidden = false;
@@ -83,13 +129,12 @@ function checkFrameworkConnection(force) {
 function checkSetup() {
   if (document.body.dataset.qqMode === 'framework') {
     initFrameworkControls();
-    if (!document.getElementById('framework-refresh').disabled
-        && document.getElementById('framework-accounts').hidden) {
-      var statusLine = document.getElementById('status');
-      if (frameworkOnline || !statusLine.dataset.frameworkChecked) {
-        statusLine.dataset.frameworkChecked = '1';
-        checkFrameworkConnection();
-      }
+    if (frameworkActionPending || !document.getElementById('framework-accounts').hidden) return;
+    if (frameworkRestartUntil > Date.now()) {
+      frameworkReconnect();
+    } else {
+      frameworkRestartUntil = 0;
+      checkFrameworkConnection();
     }
     return;
   }

@@ -1,0 +1,162 @@
+"""Open the workbench attached to this user's profile."""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import http.client
+import json
+import os
+from pathlib import Path
+import secrets
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.parse import urlencode
+import webbrowser
+
+PROJECT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(PROJECT))
+from main import acquire_lock
+from noticehub.platform.config import Settings
+
+
+def profile_env(profile: Path) -> Path:
+    explicit = os.environ.get("NOTICEHUB_ENV")
+    if explicit:
+        env = Path(explicit).expanduser().resolve()
+        if not env.is_file():
+            raise RuntimeError(f"找不到指定的配置文件：{env}")
+        return env
+    env = profile / ".env"
+    if env.is_file():
+        return env
+    if (profile / "storage-profile.json").exists():
+        raise RuntimeError(f"请恢复原有配置后再启动：{env}")
+    if (PROJECT / ".env").is_file():
+        return PROJECT / ".env"
+    values = {
+        "WEB": "1", "WEB_HOST": "127.0.0.1", "WEB_TOKEN": secrets.token_urlsafe(32),
+        "DATA_DIR": profile / "messages", "LOG_DIR": profile / "logs",
+        "ONEBOT_ENABLED": "0" if os.name == "nt" else "1", "ONEBOT_TOKEN": secrets.token_urlsafe(32),
+        "GROUPS": "", "GROUP_ALIASES": "", "LLM": "0",
+    }
+    with tempfile.NamedTemporaryFile("w", dir=profile, delete=False, encoding="utf-8") as out:
+        for name, value in values.items():
+            print(f"NOTICEHUB_{name}={value}", file=out)
+    Path(out.name).replace(env)
+    return env
+
+
+def access_token(settings):
+    if settings.web_token:
+        return settings.web_token
+    db = settings.data_dir / "digest.sqlite3"
+    if db.is_file():
+        with sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True) as connection:
+            row = connection.execute("SELECT value FROM meta WHERE key='web_token'").fetchone()
+            if row:
+                return row[0]
+    return ""
+
+
+def profile_key(profile):
+    path = profile / "source-instance.key"
+    if not path.exists():
+        with tempfile.NamedTemporaryFile("w", dir=profile, delete=False, encoding="ascii") as out:
+            out.write(secrets.token_hex(32))
+        Path(out.name).replace(path)
+    key = path.read_text(encoding="ascii").strip()
+    if len(key) != 64:
+        raise RuntimeError(f"启动器身份文件损坏，请移走 {path} 后重试。")
+    return key
+
+
+def instance_key(profile, settings):
+    # One launcher profile can be used with an explicitly selected older install.
+    identity = json.dumps([str(settings.env_file.resolve()), str(settings.data_dir.resolve())])
+    return hmac.new(profile_key(profile).encode(), identity.encode(), hashlib.sha256).hexdigest()
+
+
+def probe(settings, key):
+    # Prove ownership before passing a browser URL containing the access token.
+    nonce = secrets.token_hex(16)
+    conn = http.client.HTTPConnection("127.0.0.1", settings.web_port, timeout=1)
+    try:
+        conn.request("GET", "/api/health", headers={"X-SuperDot-Challenge": nonce})
+        response = conn.getresponse()
+        payload = json.loads(response.read(8192))
+        proof = hmac.new(key.encode(), nonce.encode(), hashlib.sha256).hexdigest()
+        if (response.status == 200 and payload.get("ok") is True and
+                payload.get("service") == "qq-tasks" and key and
+                hmac.compare_digest(str(payload.get("proof", "")), proof)):
+            return "ready"
+    except ConnectionRefusedError:
+        return "free"
+    except (OSError, http.client.HTTPException, ValueError, AttributeError, sqlite3.Error):
+        pass
+    finally:
+        conn.close()
+    return "occupied"
+
+
+def open_workbench(profile):
+    env = profile_env(profile)
+    # Historical relative data/log paths were relative to the old installation.
+    os.chdir(env.parent if env != profile / ".env" else PROJECT)
+    settings = Settings.from_env(env_file=env)
+    if not settings.web_enabled:
+        raise RuntimeError(f"工作台在现有配置中已关闭。请在 {settings.env_file} 启用 NOTICEHUB_WEB。")
+    key = instance_key(profile, settings)
+    state = probe(settings, key)
+    if state == "occupied":
+        raise RuntimeError(f"端口 {settings.web_port} 已被占用。请退出旧版 SuperDot 或在配置中更换工作台端口。")
+    if state == "free":
+        log = profile / "logs/source-launch.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        child_env = dict(os.environ, SUPERDOT_SOURCE_LAUNCHER="1", SUPERDOT_LAUNCHER_HOME=str(profile))
+        child_env["SUPERDOT_SOURCE_INSTANCE_KEY"] = key
+        legacy_runtime = Path.home() / ".local/share/SuperDot/execution"
+        use_legacy = (os.name == "nt" and not (profile / "execution").exists()
+                      and legacy_runtime.joinpath("superdot").is_dir()
+                      and profile == (Path(os.environ["LOCALAPPDATA"]) / "SuperDot").resolve())
+        child_env.setdefault("SUPERDOT_RUNTIME_DIR", str(legacy_runtime if use_legacy else profile / "execution"))
+        child_env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(Path(__file__).parent), child_env.get("PYTHONPATH"))))
+        options = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
+        with open(os.open(log, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600), "ab") as out:
+            process = subprocess.Popen([sys.executable, str(PROJECT / "main.py"), "--env", str(settings.env_file), "run"],
+                                       cwd=Path.cwd(), env=child_env, stdin=subprocess.DEVNULL,
+                                       stdout=out, stderr=out, **options)
+        deadline = time.monotonic() + 60
+        while process.poll() is None and time.monotonic() < deadline:
+            if probe(settings, key) == "ready":
+                break
+            time.sleep(0.25)
+        else:
+            if process.poll() is None:
+                process.terminate()
+            raise RuntimeError(f"工作台没有完成启动。请查看 {log}，处理后重新打开 SuperDot。")
+    base = f"http://127.0.0.1:{settings.web_port}/"
+    token = access_token(settings)
+    if not webbrowser.open(base + ("?" + urlencode({"token": token}) if token else "")):
+        raise RuntimeError("工作台已启动，但未能打开默认浏览器。请设置默认浏览器后重新打开 SuperDot。")
+
+
+def main():
+    profile = Path(os.environ["SUPERDOT_LAUNCHER_HOME"]).expanduser().resolve()
+    profile.mkdir(mode=0o700, parents=True, exist_ok=True)
+    deadline = time.monotonic() + 75
+    while (lock := acquire_lock(profile / "source-launch.lock")) is None:
+        if time.monotonic() >= deadline:
+            raise RuntimeError("另一次启动仍在进行。请稍后重新打开 SuperDot。")
+        time.sleep(0.25)
+    with lock:
+        open_workbench(profile)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (RuntimeError, OSError, ValueError) as exc:
+        sys.exit(str(exc))

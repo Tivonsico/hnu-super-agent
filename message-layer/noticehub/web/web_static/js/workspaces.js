@@ -3,7 +3,32 @@
   const api = window.superdotWorkbench;
   const surface = document.createElement('section');
   surface.className = 'concept-workspace';
-  wb.prepend(surface);
+  const health = document.createElement('aside');
+  health.setAttribute('role', 'status');
+  health.hidden = true;
+  wb.prepend(health, surface);
+  let lastHealth = '';
+  async function refreshHealth() {
+    try {
+      const {alerts} = await window.api('/api/channel-health');
+      const signature = JSON.stringify(alerts);
+      if (signature !== lastHealth) {
+        health.replaceChildren();
+        for (const [channel, incident] of Object.entries(alerts)) {
+          const row = element('p', '', incident.message + ' ');
+          const link = element('a', '', channel === 'qq' ? '打开 QQ 接入' : '查看设置');
+          link.href = channel === 'qq' ? '#settings?qq' : '#settings';
+          row.append(link);
+          health.append(row);
+        }
+        health.hidden = !health.childElementCount;
+        lastHealth = signature;
+      }
+    } catch (error) { console.debug('渠道状态暂不可用', error); }
+    window.setTimeout(refreshHealth, 15000);
+  }
+  refreshHealth();
+
   wb.dataset.conceptView="home";
   const captions = {blocked:'等补充',review:'待确认',interrupted:'待接续',completed:'已完成'};
   const dateFmt = new Intl.DateTimeFormat('zh-CN',{month:'long',day:'numeric',weekday:'long'});
@@ -232,7 +257,7 @@
       if(expanded===r.id)grid.prepend(card);
       else grid.append(card);
     });
-    if(!ranked.length)grid.append(element('p','concept-empty',api.isExecutionConfigured()?'这里还没有事务。':'正在读取工单…'));
+    if (!grid.childElementCount) grid.append(element('p','concept-empty',api.isExecutionConfigured()?'这里还没有事务。':'正在读取工单…'));
     const activity=element('div','mag-ledger');
     activity.append(monthPanel(records),projectPanel(records));
     surface.replaceChildren(header,controls,grid,activity);

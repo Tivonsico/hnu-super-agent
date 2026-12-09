@@ -20,11 +20,13 @@ from typing import Any, Callable, Mapping, Sequence
 
 from noticehub.rules.package import includes_own_qq_messages, subscribed_qq_group
 from noticehub.receivers import ingest
+from noticehub.runtime.channel_health import ChannelHealth
 from noticehub.runtime import schedule
 from noticehub.storage.attachments import AttachmentWorker
 from noticehub.execution.client import ExecutionHost
 from noticehub.queue.watchdog import PackageWatchdog
 from noticehub.storage.attachment_files import cleanup_files
+from noticehub.receivers.qq import napcat_admin
 from noticehub.receivers.qq.bot import BotRunner
 from noticehub.receivers.qq.history_client import NapCatClient, poll_group_messages
 from noticehub.receivers.chaoxing_receiver import ChaoxingReader
@@ -39,7 +41,7 @@ from noticehub.receivers.qq.receiver import OneBotReceiver
 from noticehub.storage.sqlite.store import Store
 from noticehub.notifications.digest import Digest, html_push_text, record_to_message
 from noticehub.platform.timeutil import iso, now_local, parse_iso
-from noticehub.web.webapp import TaskWebServer
+from noticehub.web.webapp import TaskWebServer, _request_napcat_action
 from noticehub.web.weburl import build_web_url
 from noticehub.receivers.wechat_receiver import WeChatLocalReader
 from noticehub.receivers.wechat_receiver import set_key_store as wechat_set_key_store
@@ -128,6 +130,8 @@ class DigestService:
         self._push_manager: PushManager | None = None
         self._web: TaskWebServer | None = None
         self.execution = ExecutionHost(settings.execution_url, settings.execution_token)
+        self._napcat_restart_after = 0.0
+        self.channel_health = ChannelHealth(self.store)
         self.package_watchdog = PackageWatchdog(self.store, self.execution)
 
         self._dingtalk_reader: DingTalkLocalReader | None = None
@@ -459,8 +463,33 @@ class DigestService:
         )
         self._supervisor.start()
 
+    def _recover_windows_napcat(self, stamp: dt.datetime) -> None:
+        if not self.settings.windows_napcat_managed or not self.settings.group_whitelist:
+            return
+        now = stamp.timestamp()
+        if now < self._napcat_restart_after:
+            return
+        # launch distinguishes an owned engine awaiting login from an abandoned launcher.
+        from noticehub.runtime.channel_health import alerts
+        if "qq" not in alerts(self.store):
+            return
+        boot = napcat_admin.detect_boot(self.settings.data_dir)
+        root = (self.settings.data_dir / "napcat").resolve()
+        if not boot or not Path(boot["boot_exe"]).resolve().is_relative_to(root):
+            return
+        self._napcat_restart_after = now + 180
+        result = napcat_admin.launch(self.settings)
+        if not result.get("ok"):
+            self.logger.warning("NapCat 自动启动失败：%s", result.get("error") or "请检查 QQ 接入")
+
     def _supervise_loop(self) -> None:
         while not self._stop_event.wait(SUPERVISOR_INTERVAL_SECONDS):
+            try:
+                stamp = self.now()
+                self.channel_health.check(self, _request_napcat_action, iso(stamp))
+                self._recover_windows_napcat(stamp)
+            except Exception:
+                self.logger.exception("渠道巡检失败，将在下一轮重试")
             bot = self._bot
             if bot is None or getattr(bot, "is_alive", False):
                 continue
@@ -1019,7 +1048,8 @@ class DigestService:
     # ---------------------------------------------------------------- QQ 在线轮询
 
     def _needs_framework_poll(self) -> bool:
-        return (self.settings.napcat_mode == "framework" and not self.settings.onebot_enabled
+        return ((self.settings.napcat_mode == "framework" or self.settings.windows_napcat_managed)
+                and not self.settings.onebot_enabled
                 and bool(self.settings.napcat_api_url and self.settings.group_whitelist))
 
     def _maybe_framework_poll(self, stamp: dt.datetime) -> None:

@@ -119,3 +119,10 @@ App 是电脑端服务的壳，消息和待办还在电脑上。
 ❌ 那几项靠的是 Windows 的系统接口（DPAPI、进程内存、注册表），不是没做适配。macOS 暂未适配（安装脚本 `packaging/macos/` 保留但未验证）。
 
 配置项见 [配置](config.md)，装完怎么用见 [日常使用](use.md)。
+
+
+## 源码版 QQ 接入
+
+Windows 双击仓库根目录的 `SuperDot.cmd`，打开「设置 → QQ 接入」，点「一键接入」。首次需要已安装腾讯 QQ。SuperDot 下载并校验 NapCat Shell，把本机 QQ 运行时复制到 SuperDot 数据目录，用独立资料目录启动。按提示扫二维码或确认登录。之后日常 QQ 的应用包更新与这份运行时分开。如果已通过外部 Framework 接入，可以在该配置的 `.env` 中设置 `NOTICEHUB_WINDOWS_QQ_BACKEND=framework`。
+
+macOS 可从 `SuperDot.command` 启动。已部署本机修复程序的安装，可在 `~/Library/Application Support/SuperDot/tools/Restart-NapCat.command` 放置可执行的终端入口。SuperDot 只从本机设置页打开该入口，密码按系统提示在终端输入。当前仓库不附带修改桌面 QQ 应用包的安装器。

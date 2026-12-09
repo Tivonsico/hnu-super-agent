@@ -606,19 +606,139 @@ html[data-studio=magnets] #onboarding .start-guide-footer {
   /* With four tickets the last paper fills the remaining space beside the lead. */
   .mag-grid:not(:has(.mag-expanded-ticket))>.mag-note:nth-child(4):last-child { grid-column: span 2 }
 }
+html[data-studio=magnets] #onboarding {
+  width: min(980px, calc(100% - 28px));
+  height: min(720px, calc(100dvh - 32px));
+  background-color: var(--paper);
+}
+html[data-studio=magnets] #onboarding::backdrop { background: #24251c65; }
+html[data-studio=magnets] #onboarding .start-guide-layout {
+  grid-template-columns: minmax(200px, .65fr) minmax(0, 1.5fr);
+}
 html[data-studio=magnets] #onboarding .start-guide-story {
-  background: color-mix(in srgb,var(--paper-raise) 68%,#e5c479);
+  margin: 16px 0 16px 16px;
+  padding: clamp(18px, 3vw, 32px);
+  gap: 12px;
+  background: #f4e29d;
+  color: #29281e;
+  border: 1px solid #c8b46c;
+  border-radius: 5px;
   align-content: start;
+}
+html[data-studio=magnets] #onboarding .start-guide-story h3 {
+  font-size: clamp(22px, 3vw, 37px);
+  line-height: 1.14;
+  letter-spacing: -.035em;
+  text-wrap: balance;
+}
+html[data-studio=magnets] #onboarding .start-guide-story p { color: #514a31; }
+html[data-studio=magnets] #onboarding #onboarding-preview {
+  background: var(--paper-raise);
   color: var(--ink);
+  border-color: #c8b46c;
 }
-html[data-studio=magnets] #onboarding .start-guide-steps>li {
-  padding: clamp(12px,1.3vw,20px);
-  border-inline: 0;
-  border-radius: 0;
-  border-top: 0;
+html[data-studio=magnets] #onboarding .start-guide-scroll { padding: 16px; }
+html[data-studio=magnets] #onboarding .start-guide-steps {
+  display: grid;
+  gap: 12px;
+}
+html[data-studio=magnets] #onboarding .start-guide-steps > li {
+  padding: clamp(14px, 2vw, 21px);
   margin: 0;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--paper-raise);
 }
-html[data-studio=magnets] #onboarding .start-guide-steps>li:last-child { border-bottom: 0 }
+html[data-studio=magnets] #onboarding .start-guide-sources {
+  display: flex;
+  flex-wrap: wrap;
+  margin-top: 13px;
+  gap: 8px;
+}
+html[data-studio=magnets] #onboarding .guide-channel-tag {
+  --tag-paper: #f4e29d;
+  --tag-edge: #c1a961;
+  --tag-pin: #855b27;
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 3px 5px;
+  align-items: center;
+  justify-items: start;
+  inline-size: min(105px, calc((100% - 8px) / 2));
+  min-height: 59px;
+  padding: 8px 9px;
+  color: #272b22;
+  background: var(--tag-paper);
+  border: 1px solid var(--tag-edge);
+  border-radius: 4px 4px 9px 4px;
+  box-shadow: 1px 2px 0 color-mix(in srgb, var(--tag-edge) 55%, transparent);
+  text-align: start;
+  white-space: normal;
+}
+html[data-studio=magnets] #onboarding .guide-channel-tag[data-guide-panel=wechat] {
+  --tag-paper: #dce9c5; --tag-edge: #a6b280; --tag-pin: #4b6533;
+}
+html[data-studio=magnets] #onboarding .guide-channel-tag[data-guide-panel=dingtalk] {
+  --tag-paper: #dce4f4; --tag-edge: #9caacf; --tag-pin: #506393;
+}
+html[data-studio=magnets] #onboarding .guide-channel-tag[data-guide-panel=chaoxing] {
+  --tag-paper: #f3d6c1; --tag-edge: #c69b80; --tag-pin: #875237;
+}
+html[data-studio=magnets] #onboarding .guide-channel-tag strong { font-size: 15px; }
+html[data-studio=magnets] #onboarding .guide-channel-tag::after {
+  content: '+';
+  grid-area: 1 / 2;
+  color: var(--tag-pin);
+  font-weight: 750;
+}
+html[data-studio=magnets] #onboarding .guide-channel-tag small {
+  grid-column: 1 / -1;
+  min-inline-size: 0;
+  color: #4b5044;
+  font-size: 11px;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+html[data-studio=magnets] #onboarding .guide-channel-tag[aria-expanded=true] {
+  border-color: var(--tag-pin);
+  box-shadow: inset 0 -3px var(--tag-pin);
+}
+html[data-studio=magnets] #onboarding .start-guide-channel {
+  border-inline-start: 4px solid #c1a961;
+}
+html[data-studio=magnets] #onboarding #guide-wechat-panel { border-inline-start-color: #a6b280; }
+html[data-studio=magnets] #onboarding #guide-dingtalk-panel { border-inline-start-color: #9caacf; }
+html[data-studio=magnets] #onboarding #guide-chaoxing-panel { border-inline-start-color: #c69b80; }
+html[data-studio=magnets] #onboarding .guide-channel-tag[aria-expanded=true]::after { content: '−'; }
+html[data-studio=magnets] #onboarding #guide-chaoxing-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 12px;
+}
+html[data-studio=magnets] #onboarding #guide-chaoxing-list > label {
+  display: flex;
+  flex-flow: row-reverse nowrap;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 43px;
+  padding: 6px 9px;
+  gap: 10px;
+  background: var(--paper-raise);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  line-height: 1.35;
+}
+html[data-studio=magnets] #onboarding #guide-chaoxing-list > label:has(:checked) { background: var(--selection-bg); }
+html[data-studio=magnets] #onboarding #guide-chaoxing-list > :is(p, button) { grid-column: 1 / -1; }
+@media (max-width: 640px) {
+  html[data-studio=magnets] #onboarding #guide-chaoxing-list { grid-template-columns: 1fr; }
+}
+@media (max-width: 670px) {
+  html[data-studio=magnets] #onboarding .start-guide-story { margin: 12px 12px 0; padding: 14px; }
+  html[data-studio=magnets] #onboarding .start-guide-story button { grid-column: 2; }
+  html[data-studio=magnets] #onboarding .start-guide-scroll { padding: 12px; }
+}
 
 .mag-expanded-ticket .wb-ticket-tasks,
 .mag-expanded-ticket .wb-ticket-tasks > .wb-box {

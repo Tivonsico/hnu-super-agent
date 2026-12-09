@@ -68,18 +68,100 @@ window.superdotWorkbench = (function () {
     return ['ignored', 'terminated', 'hidden', 'merged'].includes(order.state);
   }
 
+  var demoSamples = [
+    {id: 'demo-recruitment-copy', title: '社团招新文案', source: '社团招新群', request: '写一段适合发朋友圈的社团招新文案。',
+      steps: [['result', '想和一群人把好点子做成真？我们的社团正在招新。欢迎带着你的兴趣来认识我们，扫码进入招新群。']]},
+    {id: 'demo-debate-poster', title: '辩论赛复赛海报', source: '辩论赛筹备群', request: '制作辩论赛复赛海报初稿。',
+      steps: [['result', '复赛海报初稿已整理，包含赛事名称、对阵安排和观赛提示。'], ['blocked', '还需要比赛时间和地点才能定稿。']]},
+    {id: 'demo-signup-count', title: '统计报名人数', source: '活动报名群', request: '统计报名表人数，排除表头。',
+      steps: [['result', '报名表共 3 人报名，已排除表头。'], ['confirm', '用户已确认统计结果。']]}
+  ];
+
+  function readDemo(id) {
+    try { return JSON.parse(storedPreference('sd-ticket-' + id) || '{}'); }
+    catch (error) { return {}; }
+  }
+
+  function saveDemo(id, patch) {
+    localStorage.setItem('sd-ticket-' + id, JSON.stringify(Object.assign({}, readDemo(id), patch)));
+  }
+
+  function demoNode(kind, text, index, refs, createdAt) {
+    return {kind: kind, text: text, node_id: 'demo-node-' + index, refs: refs || [], created_at: createdAt};
+  }
+
+  function demoOrders() {
+    if (!hasLoadedOrderSnapshot || !board || board.orders.length) return [];
+    return demoSamples.map(function (sample) {
+      var saved = readDemo(sample.id);
+      var createdAt = '2026-12-01T09:00:00+08:00';
+      var nodes = [demoNode('requirement', sample.request, 1, [], createdAt)];
+      sample.steps.forEach(function (step) {
+        var refs = step[0] === 'confirm' ? [{kind: 'node', id: nodes.at(-1).node_id}] : [];
+        nodes.push(demoNode(step[0], step[1], nodes.length + 1, refs, createdAt));
+      });
+      nodes.push(...(saved.nodes || []));
+      var order = executionOrder({
+        ticket_id: sample.id, title: '（演示数据，可归档）' + sample.title, created_at: createdAt,
+        description: {text: sample.request, visible: saved.visible ?? 1}, nodes: nodes, package_refs: []
+      }, {source: 'qq', name: sample.source}, []);
+      order.demo = true;
+      return order;
+    });
+  }
+
+  function visibleBoardOrders() {
+    return board.orders.length ? board.orders : demoOrders();
+  }
+
+  function applyDemoOperation(order, operation, fields) {
+    var nodes = (readDemo(order.id).nodes || []).slice();
+    var createdAt = new Date().toISOString();
+    function add(kind, text, refs) {
+      var initialLength = demoSamples.find(item => item.id === order.id).steps.length + 1;
+      nodes.push(demoNode(kind, text, initialLength + nodes.length + 1, refs, createdAt));
+    }
+    var reference = fields.node_id ? [{kind: 'node', id: fields.node_id}] : [];
+    if (operation === 'confirm') {
+      add('confirm', '用户确认了这份演示成果。', reference);
+    } else if (operation === 'supplement' || operation === 'feedback') {
+      add(operation === 'supplement' ? 'input' : 'feedback', fields.text || '', reference);
+      var resolved = new Set(order.ticket.nodes.filter(entry => entry.kind === 'unblocked').flatMap(entry => entry.refs.map(ref => ref.id)));
+      var blockers = order.ticket.nodes.filter(entry => entry.kind === 'blocked' && !resolved.has(entry.node_id));
+      if (blockers.length) add('unblocked', '已收到补充信息。', blockers.map(entry => ({kind: 'node', id: entry.node_id})));
+      add('result', '已记录这次补充，可查看节点记录并确认演示成果。');
+    } else if (operation === 'stop' || operation === 'resume') {
+      add(operation, operation === 'stop' ? '用户停止了演示工单。' : '用户恢复了演示工单。');
+    } else if (operation === 'merge') {
+      var target = demoOrders().find(item => item.id === fields.target_ticket_id);
+      if (!target) throw new Error('请选择另一张演示工单。');
+      var targetNodes = (readDemo(target.id).nodes || []).slice();
+      targetNodes.push(demoNode('merge_in', '已并入「' + order.summary + '」。', target.ticket.nodes.length + 1,
+        [{kind: 'ticket', id: order.id}], createdAt));
+      saveDemo(target.id, {nodes: targetNodes});
+      add('merge_out', '已并入「' + target.summary + '」。', [{kind: 'ticket', id: target.id}]);
+    }
+    var visible = operation === 'stop' || operation === 'merge' ? 0 : operation === 'resume' ? 1 : order.ticket.description.visible;
+    saveDemo(order.id, {nodes: nodes, visible: visible});
+    render();
+  }
+
   var hiddenOrders = new Set(Object.entries(uiPreferences.hidden_orders || {})
     .filter(function (item) { return item[1]; }).map(function (item) { return item[0]; }));
 
   function hiddenId(order) { return (order.ticket ? 'ticket:' : 'local:') + order.id; }
-  function isHidden(order) { return hiddenOrders.has(hiddenId(order)); }
+  function isHidden(order) { return order.demo ? Boolean(readDemo(order.id).archived) : hiddenOrders.has(hiddenId(order)); }
 
   function changeVisibility(order) {
     var wasHidden = isHidden(order);
-    if (wasHidden) hiddenOrders.delete(hiddenId(order));
-    else hiddenOrders.add(hiddenId(order));
-    void saveUiPreference({hidden_orders: {[hiddenId(order)]: !wasHidden}});
-    status.textContent = wasHidden ? '工单已恢复显示。' : '工单已隐藏，可在归档工单恢复显示。';
+    if (order.demo) {
+      saveDemo(order.id, {archived: !wasHidden});
+    } else {
+      if (wasHidden) hiddenOrders.delete(hiddenId(order));
+      else hiddenOrders.add(hiddenId(order));
+      void saveUiPreference({hidden_orders: {[hiddenId(order)]: !wasHidden}});
+    }
+    status.textContent = wasHidden ? '工单已移出归档。' : '工单已归档。';
     if (wasHidden && !closed(order)) {
       archive = false;
       filter = 'all';
@@ -122,11 +204,12 @@ window.superdotWorkbench = (function () {
 
   function commonActions(actions, order) {
     if (isHidden(order)) {
-      actions.append(button('恢复显示', 'btn', function () { changeVisibility(order); }));
+      actions.append(button('移出归档', 'btn', function () { changeVisibility(order); }));
       return [];
     }
     if (closed(order)) return [];
-    var targets = board.orders.filter(function (row) {
+    actions.append(button('归档', 'btn', function () { changeVisibility(order); }));
+    var targets = visibleBoardOrders().filter(function (row) {
       return row.id !== order.id && !closed(row) && row.state !== 'completed';
     });
     var mergeButton = button('合并工单至', 'btn', function () {
@@ -147,7 +230,6 @@ window.superdotWorkbench = (function () {
         else confirmClose(order, 'terminate', '停止工单');
       }));
     }
-    controls.push(button('隐藏工单', 'btn', function () { changeVisibility(order); }));
     return controls;
   }
 
@@ -216,7 +298,7 @@ window.superdotWorkbench = (function () {
   }
 
   function isDemo(order) {
-    return !order.ticket && (order.source_event === 'PREVIEW_DEMO' || order.summary.startsWith('（演示数据）'));
+    return Boolean(order.demo) || !order.ticket && (order.source_event === 'PREVIEW_DEMO' || order.summary.startsWith('（演示数据）'));
   }
 
   function source(order) {
@@ -288,12 +370,12 @@ window.superdotWorkbench = (function () {
   }
 
   function lanes() {
-    var rows = board.orders.filter(function (order) { return !isHidden(order); });
+    var rows = visibleBoardOrders().filter(function (order) { return !isHidden(order); });
     var active = rows.filter(function (order) { return !closed(order) && order.state !== 'completed'; });
-    var archived = board.orders.filter(function (order) { return closed(order) || isHidden(order); }).sort(function (left, right) { return Date.parse(right.updated_at) - Date.parse(left.updated_at); });
+    var archived = visibleBoardOrders().filter(function (order) { return closed(order) || isHidden(order); }).sort(function (left, right) { return Date.parse(right.updated_at) - Date.parse(left.updated_at); });
     if (execution) return archive ? {
       archive: ['全部', archived],
-      hidden: ['已隐藏', archived.filter(isHidden)],
+      hidden: ['已归档', archived.filter(isHidden)],
       terminated: ['已终止', archived.filter(function (order) { return order.state === 'terminated'; })],
       merged: ['已并出', archived.filter(function (order) { return order.state === 'merged'; })]
     } : {
@@ -303,7 +385,7 @@ window.superdotWorkbench = (function () {
     };
     return archive ? {
       archive: ['全部', archived],
-      hidden: ['已隐藏', archived.filter(isHidden)],
+      hidden: ['已归档', archived.filter(isHidden)],
       terminated: ['已终止', archived.filter(function (order) { return order.state === 'terminated'; })],
       merged: ['已并出', archived.filter(function (order) { return order.state === 'merged'; })],
       ignored: ['已忽略', archived.filter(function (order) { return order.state === 'ignored'; })]
@@ -801,6 +883,7 @@ window.superdotWorkbench = (function () {
   }
 
   function performExecution(order, operation, fields) {
+    if (order.demo) return Promise.resolve().then(() => applyDemoOperation(order, operation, fields || {}));
     var args = Object.assign({operation: operation, ticket_id: order.id}, fields);
     if (operation === 'merge') {
       delete args.ticket_id;
@@ -871,6 +954,10 @@ window.superdotWorkbench = (function () {
   }
 
   function sendTicketMessage(order, operation, content, files, entry) {
+    if (order.demo) {
+      const names = Array.from(files || [], file => '附件：' + file.name);
+      return performExecution(order, operation, {text: [content, ...names].filter(Boolean).join('\n'), node_id: entry?.node_id});
+    }
     var extra = {};
     if (content && content.trim()) extra.text = content;
     if (entry) extra.node_id = entry.node_id;
@@ -1216,6 +1303,7 @@ window.superdotWorkbench = (function () {
       if (data.id !== id) throw new Error('未能保存已读状态，请重试。');
       noticeWrites++;
       pendingNotices = pendingNotices.filter(item => item.id !== id);
+      workReminders = workReminders.filter(item => item.noticeId !== id);
       notices = notices.filter(item => item.id !== id);
       updateBellWork();
       list.querySelectorAll('[data-approval-ticket]').forEach(updateApprovalBadge);
@@ -1327,6 +1415,7 @@ window.superdotWorkbench = (function () {
         noticeWrites++;
         notices = notices.filter(function (item) { return item.id !== notice.id; });
         pendingNotices = pendingNotices.filter(function (item) { return item.id !== notice.id; });
+        workReminders = workReminders.filter(item => item.noticeId !== notice.id);
         updateBellWork();
         list.querySelectorAll('[data-approval-ticket]').forEach(updateApprovalBadge);
         renderNotices();
@@ -1398,22 +1487,37 @@ window.superdotWorkbench = (function () {
     refreshNotices();
   }
 
+  var workReminders = [];
   function updateBellWork() {
     var host = document.getElementById('announce-work-items');
     if (!host) return;
-    var items = pendingNotices.filter(item => item.state === 'pending' && !(item.code === 'RESULT_READY' && item.read));
-    var signature = JSON.stringify(items.map(item => [item.id,item.content,item.code]));
+    var signature = JSON.stringify(workReminders);
     if (host.dataset.snapshot === signature) return;
     host.dataset.snapshot = signature;
-    host.hidden = !items.length;
+    host.hidden = !workReminders.length;
     host.replaceChildren();
-    if (items.length) host.append(node('h3', '', '待处理 · ' + items.length));
-    items.forEach(function (item) {
-      var label = board?.orders.find(order => order.id === item.ticket_id)?.summary || nodeSummary({text:item.content});
-      host.append(button(label, 'bell-work-row', function () {
+    if (workReminders.length) host.append(node('h3', '', '待处理 · ' + workReminders.length));
+    workReminders.forEach(function (item) {
+      var row = node('section', 'bell-work-row');
+      var link = node('a', '', '前往查看');
+      link.href = item.href;
+      link.addEventListener('click', function (event) {
+        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
         closeAnnouncePanel(false);
-        openNotice(item.id);
-      }));
+        openNotice(item.noticeId);
+      });
+      var ignore = button('忽略', 'btn', function () {
+        ignore.disabled = true;
+        post('/api/workbench/notice-read', {id: item.ignoreReminderId}).then(function (data) {
+          requireCode(data, ['OK']);
+          noticeWrites++;
+          workReminders = workReminders.filter(reminder => reminder.id !== item.id);
+          updateBellWork();
+        }).catch(showExecutionError).finally(function () { ignore.disabled = false; });
+      });
+      row.append(node('p', '', item.text), link, ignore);
+      host.append(row);
     });
     if (typeof syncNoticePane === 'function') syncNoticePane();
   }
@@ -1425,6 +1529,7 @@ window.superdotWorkbench = (function () {
       requireCode(data, ['OK']);
       if (writes !== noticeWrites) return pendingNotices;
       pendingNotices = data.items;
+      workReminders = data.reminders || [];
       failureNotices = data.errors || [];
       renderRecoveryRecords();
       updateBellWork();
@@ -1518,7 +1623,8 @@ window.superdotWorkbench = (function () {
 
   function open(id) {
     return refresh(false).then(function () {
-      return execution ? refreshTicket(String(id)) : board.orders.find(function (item) { return item.id === Number(id); });
+      var example = demoOrders().find(item => item.id === id);
+      return example || (execution ? refreshTicket(String(id)) : board.orders.find(function (item) { return item.id === Number(id); }));
     }).then(function (order) {
       if (!order) throw new Error('没有找到工单');
       archive = closed(order) || isHidden(order);
@@ -1530,6 +1636,7 @@ window.superdotWorkbench = (function () {
     });
   }
 
+  var hasLoadedOrderSnapshot = false;
   function refresh(paint) {
     var version = ++loadVersion;
     return api('/api/execution/status').then(function (configuration) {
@@ -1559,13 +1666,14 @@ window.superdotWorkbench = (function () {
       var data = response.data;
       if (version !== loadVersion && board) return board;
       var downloadChanged = artifactsAvailable !== Boolean(response.artifactsAvailable);
-      var changed = execution !== response.execution || downloadChanged || !board || board.today !== data.today || board.orders.length !== data.orders.length ||
+      var changed = !hasLoadedOrderSnapshot || execution !== response.execution || downloadChanged || !board || board.today !== data.today || board.orders.length !== data.orders.length ||
         data.orders.some(function (order, index) {
           var old = board.orders[index];
           return old.id !== order.id || old.revision !== order.revision || old.updated_at !== order.updated_at || source(old) !== source(order);
         });
       execution = response.execution;
       artifactsAvailable = Boolean(response.artifactsAvailable);
+      hasLoadedOrderSnapshot = true;
       board = data;
       if (changed && paint !== false) render();
       if (changed && execution) renderNotices();
@@ -1631,7 +1739,7 @@ window.superdotWorkbench = (function () {
 
   function deskOrders(archived = false) {
     if (!execution || !board) return [];
-    return board.orders.filter(order => Boolean(closed(order) || isHidden(order)) === archived).map(order => {
+    return visibleBoardOrders().filter(order => Boolean(closed(order) || isHidden(order)) === archived).map(order => {
       const ticket = order.ticket;
       const latest = kind => ticket.nodes.filter(node => node.kind === kind).at(-1);
       const reason = order.state === 'blocked'
@@ -1657,6 +1765,7 @@ window.superdotWorkbench = (function () {
   }
 
   return {updateRecoveryRecords, selectedOrder: () => selection, deskOrders, activityOrders, mountDeskReply, refresh: refresh, open: open, openDesktopNotice: openDesktopNotice, showPending: showPending, ticketIdsForPackage: ticketIdsForPackage,
+    hasLoadedOrders: () => Boolean(hasLoadedOrderSnapshot && execution),
     conversationLabel: conversationLabel, isExecutionConfigured: function () { return execution; },
     evidenceDisclosure: evidenceDisclosure, noteEvidence: noteEvidence, submitOperation: submitOperation};
 })();

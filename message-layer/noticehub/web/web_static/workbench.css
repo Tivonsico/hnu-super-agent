@@ -201,3 +201,7 @@ html[data-theme=dark] #workbench { --wb-blue: #a9c0ff; }
   .wb-count-new { animation: wb-count-bump .45s ease-out; }
   @keyframes wb-count-bump { 45% { transform: translateY(-3px); color: var(--accent-strong); } }
 }
+
+#announce-work-items .bell-work-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; cursor: default; }
+#announce-work-items .bell-work-row:hover { text-decoration: none; }
+#announce-work-items .bell-work-row p { flex-basis: 100%; margin: 0; overflow-wrap: anywhere; }
