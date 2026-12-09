@@ -507,15 +507,15 @@ class DesktopPet:
             return self._browser_tickets.pop(ticket, 0) > time.monotonic()
 
     def _open_workbench(self, route: str) -> bool:
-        query = ""
+        entry = "/"
         if self.browser_session_required:
             ticket = secrets.token_urlsafe(32)
             with self.lock:
                 now = time.monotonic()
                 self._browser_tickets = {key: expiry for key, expiry in self._browser_tickets.items() if expiry > now}
                 self._browser_tickets[ticket] = now + 30
-            query = "?token=" + ticket
-        return webbrowser.open(f"http://127.0.0.1:{self.web_port}/{query}{route}")
+            entry = "/api/desktop-pet/session?token=" + ticket
+        return webbrowser.open(f"http://127.0.0.1:{self.web_port}{entry}{route}")
 
     def native_action(self, data: dict) -> tuple[int, dict]:
         kind = data.get("kind")

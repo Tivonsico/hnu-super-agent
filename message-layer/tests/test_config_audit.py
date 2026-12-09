@@ -215,7 +215,8 @@ class AuditRouteTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
         self.settings = Settings.from_env(env_file=self.env_file)
         self.server = TaskWebServer(self.settings, Store(root / "audit.sqlite3"))
-        self.assertTrue(self.server.start())
+        with mock.patch("noticehub.web.desktop_pet.DesktopPet.start"):
+            self.assertTrue(self.server.start())
         self.addCleanup(self.server.stop)
         assert self.server.server is not None
         self.base = "http://127.0.0.1:%d" % self.server.server.server_address[1]

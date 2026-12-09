@@ -2961,7 +2961,7 @@ document.getElementById('group-search').addEventListener('input',function(event)
 document.getElementById('save').onclick=function(){var save=document.getElementById('save');var ids=Array.from(document.querySelectorAll('#groups input:checked'),function(input){return input.value;});var selection={groups:ids.filter(function(id){return !id.startsWith('private:');})};if(document.getElementById('groups').dataset.privateReady==='true')selection.private_ids=ids.filter(function(id){return id.startsWith('private:');}).map(function(id){return id.slice(8);});if(!ids.length&&!window.confirm('未选择任何会话，将清空当前列表的订阅。确认继续？'))return;save.disabled=true;document.getElementById('result').textContent='正在保存…';setupApi('/api/subscriptions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(selection)}).then(function(result){if(!result.applied)throw Error(result.error||'服务端未保存订阅');document.getElementById('result').textContent='订阅已保存并生效';}).catch(function(e){document.getElementById('result').textContent='保存失败：'+e.message;}).then(function(){save.disabled=false;});}; refreshQr(); checkSetup();
 // 未连接时每 5 秒复查登录态；二维码只在 NapCat 换了新图（qr_stamp 变了）时才重取。
 // 连上后 #qrbox 会被隐藏，轮询自动停止，避免反复重载群列表覆盖用户已勾选的订阅。
-window.setInterval(function () { if (document.hidden || window.nhInstallInProgress) return; var box = document.getElementById('qrbox'); if (document.body.dataset.qqMode === 'framework' || (box && !box.hidden)) { checkSetup(); } }, 5000);
+window.setInterval(function () { if (window.nhInstallInProgress) return; if (document.hidden) return; var box = document.getElementById('qrbox'); if (document.body.dataset.qqMode === 'framework' || (box && !box.hidden)) { checkSetup(); } }, 5000);
 // NapCat 目录输入：用户从资源管理器「复制为路径」拿到的值常带引号，也会混用正反斜杠。
 // 统一在这里洗干净再交给后端，别让用户为了一个斜杠去改 .env。
 function normalizeNapcatDir(raw) {
@@ -3606,18 +3606,19 @@ allInbox.onchange = async function () {
     syncInboxSelection();
   }
 };
-async function archiveInbox(entries) {
+async function archiveInbox(entries, archived = true) {
   if (inboxArchiveBusy || !entries.length) return;
+  const action = archived ? '归档' : '恢复';
   inboxArchiveBusy = true;
   syncInboxSelection();
   try {
     for (let i = 0; i < entries.length; i += 100) {
-      await api('/api/inbox/archive', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({entries:entries.slice(i,i+100)})});
+      await api('/api/inbox/archive', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({entries:entries.slice(i,i+100), archived: archived})});
     }
     await loadInbox(false);
-    showFeedback('已归档 '+entries.length+' 条消息');
+    showFeedback('已'+action+' '+entries.length+' 条消息');
   } catch (error) {
-    showFeedback('归档失败：'+error.message, 'error');
+    showFeedback(action+'失败：'+error.message, 'error');
     await loadInbox(false);
   } finally {
     inboxArchiveBusy = false;
@@ -3656,8 +3657,8 @@ function renderInboxItem(item) {
   var status = el('span', 'inbox-state');
   renderInboxState(status, state);
   heading.appendChild(status);
+  const key = [item.archive_kind, item.package_id || item.msg_id];
   if (!item.archived) {
-    const key = [item.archive_kind, item.package_id || item.msg_id];
     const box = document.createElement('input');
     box.className = 'inbox-select';
     box.type = 'checkbox';
@@ -3669,6 +3670,11 @@ function renderInboxItem(item) {
     archive.type = 'button';
     archive.onclick = () => archiveInbox([key]);
     heading.appendChild(archive);
+  } else {
+    const restore = el('button', 'btn sm', '恢复显示');
+    restore.type = 'button';
+    restore.onclick = () => archiveInbox([key], false);
+    heading.appendChild(restore);
   }
   row.appendChild(heading);
   if (state === 'failed' && item.delivery_last_error) {
@@ -4465,7 +4471,7 @@ initBrandMark();
 initRailPanels();
 setupAnnounceBell();
 fetchHostingStatus();
-window.setInterval(function () { if (!document.hidden) fetchHostingStatus(); }, 10000);
+window.setInterval(fetchHostingStatus, 10000);
 setInterval(function () { if (!document.hidden) loadTasks(); }, 60000);
 </script>
 <script>(function(){

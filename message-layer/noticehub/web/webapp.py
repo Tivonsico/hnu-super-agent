@@ -2603,6 +2603,25 @@ class _Handler(
             return
         self._json(200, {"ok": True, "preferences": saved})
 
+    def _route_get_desktop_pet_session(self, path: str) -> None:
+        if not self._is_local_framework_request() or not self.server.token:
+            self._json(403, {"code": "AUTHORIZATION_REQUIRED"})
+            return
+        try:
+            params = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query, max_num_fields=8)
+        except ValueError:
+            self._json(400, {"code": "INVALID_INPUT"})
+            return
+        offered = params.get("token", [])
+        if len(offered) != 1 or not self.server.desktop_pet.consume_browser_ticket(offered[0]):
+            self._json(401, {"code": "AUTHORIZATION_REQUIRED"})
+            return
+        self._issue_session_cookie = True
+        self._reply(303, b"", "text/plain", "no-store", [("Location", "/")])
+
+    def _route_get_studio_css(self, path: str) -> None:
+        self._reply(200, (_WEB_STATIC / "studio" / "studio.css").read_bytes(), "text/css; charset=utf-8", "no-cache")
+
     # GET / / /index.html
     def _route_get_(self, path: str) -> None:  # noqa: N802 - 路由处理
         preferences = json.dumps(self.store.ui_preferences(), ensure_ascii=True).replace("<", "\\u003c")
@@ -3409,19 +3428,6 @@ class _Handler(
         path = urllib.parse.urlparse(self.path).path.rstrip("/") or "/"
         if self._respond_if_throttled():
             return
-        if path == "/studio/studio.css":
-            self._reply(200, (_WEB_STATIC / "studio" / "studio.css").read_bytes(), "text/css; charset=utf-8", "no-cache")
-            return
-        if path == "/" and self._is_local_framework_request():
-            try:
-                params = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query, max_num_fields=8)
-            except ValueError:
-                params = {}
-            offered = params.get("token", [""])[0]
-            if offered and self.server.desktop_pet.consume_browser_ticket(offered):
-                self._issue_session_cookie = True
-                self._reply(303, b"", "text/plain", "no-store", [("Location", "/")])
-                return
         entry = routes.GET_ROUTES.get(path)
         if entry is not None and entry[1]:  # 免鉴权路由：静态资源、配对、向导
             getattr(self, entry[0])(path)
@@ -3873,8 +3879,10 @@ class _Handler(
     # POST /api/inbox/manual
     def _route_post_api_inbox_archive(self, path: str) -> None:
         try:
-            entries = self._json_body().get("entries")
-            if not isinstance(entries, list) or not entries or any(
+            payload = self._product_body()
+            archived = payload.get("archived", True)
+            entries = payload.get("entries")
+            if type(archived) is not bool or not isinstance(entries, list) or not entries or any(
                 not isinstance(pair, list) or len(pair) != 2 or type(pair[0]) is not int
                 or pair[0] not in (0, 1, 2) or not isinstance(pair[1], str)
                 or not 0 < len(pair[1]) <= 256 for pair in entries
@@ -3883,7 +3891,7 @@ class _Handler(
         except ValueError as error:
             self._json(400, {"ok": False, "error": str(error)})
             return
-        self.store.archive_inbox_entries(entries)
+        self.store.archive_inbox_entries(entries, archived=archived)
         self._json(200, {"ok": True})
 
     def _route_post_api_inbox_manual(self, path: str) -> None:

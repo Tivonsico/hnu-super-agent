@@ -222,7 +222,11 @@ class SettingsPostMixin:
 
     # POST /api/settings
     def _route_post_api_settings(self, path: str) -> None:  # noqa: N802 - 路由处理
-        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            self._json(400, {"ok": False, "error": "请求长度无效"})
+            return
         LOGGER.info("settings 保存请求到达，body=%d bytes", length)
         if length > MAX_BODY_BYTES:
             self._reject_oversized_body(length); return

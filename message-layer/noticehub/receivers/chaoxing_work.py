@@ -125,14 +125,20 @@ def with_assignment_details(batch, settings):
     return batch
 
 
+def assignment_incomplete(content):
+    return bool(
+        "学习通作业正文暂未读取。" in content or "附件正文暂未读取。" in content
+        or (re.search(r"(?:^|\n)(?:作业)?详情：https://\S+", content) and "\n作业详情：\n" not in content)
+    )
+
+
 def mark_unavailable_details(batch):
     unavailable = []
     for record in batch.get("records", ()):
         if record.get("source") != "chaoxing":
             continue
         content = record.get("content", "")
-        if ("学习通作业正文暂未读取。" in content or "附件正文暂未读取。" in content
-                or (re.search(r"(?:^|\n)(?:作业)?详情：https://\S+", content) and "\n作业详情：\n" not in content)):
+        if assignment_incomplete(content):
             unavailable.append(record["ref"])
     if unavailable:
         batch["degraded_refs"] = unavailable
@@ -156,6 +162,11 @@ def assignment_revision(record, store):
 
     deadline, details = snapshot(record["content"])
     old_deadline, old_details = snapshot(previous["content"])
+    if deadline == old_deadline and details and assignment_incomplete(previous["content"]):
+        recover = getattr(store, "complete_chaoxing_work", None)
+        if callable(recover):
+            recover(previous["msg_id"], previous["content"], record["content"])
+            return False
     if not old_deadline or (deadline == old_deadline and (not details or details == old_details)):
         return False
     version = sha256(repr((previous["msg_id"], deadline, details)).encode()).hexdigest()[:24]

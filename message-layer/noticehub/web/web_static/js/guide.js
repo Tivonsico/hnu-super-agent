@@ -10,6 +10,7 @@ var frameworkRestartOffered = false;
 var frameworkRestartUntil = 0;
 var frameworkReconnect;
 var frameworkActionPending = false;
+var frameworkActionError = false;
 function initFrameworkControls() {
   var controls = document.getElementById('framework-controls');
   if (!controls.hidden) return;
@@ -22,6 +23,7 @@ function initFrameworkControls() {
   function connect(payload, waiting) {
     if (frameworkActionPending) return;
     frameworkActionPending = true;
+    frameworkActionError = false;
     refresh.disabled = true;
     var submit = form.querySelector('button');
     submit.disabled = true;
@@ -52,6 +54,7 @@ function initFrameworkControls() {
         if (waiting && frameworkRestartUntil > Date.now()) return;
         frameworkRestartOffered = error.restartAvailable === true;
         updateFrameworkButton();
+        frameworkActionError = true;
         statusLine.textContent = error.message;
       })
       .finally(function() {
@@ -67,13 +70,14 @@ function initFrameworkControls() {
       return;
     }
     frameworkActionPending = true;
+    frameworkActionError = false;
     refresh.disabled = true;
     setupApi('/api/napcat/framework/restart', {method:'POST'})
       .then(function() {
         frameworkRestartUntil = Date.now() + 120000;
         statusLine.textContent = '请在终端按提示输入 Mac 管理员密码。SuperDot 会检测 QQ 是否已连接。';
       })
-      .catch(function(error) { statusLine.textContent = error.message; })
+      .catch(function(error) { frameworkActionError = true; statusLine.textContent = error.message; })
       .finally(function() { frameworkActionPending = false; updateFrameworkButton(); });
   };
   form.onsubmit = function(event) {
@@ -105,11 +109,12 @@ function checkFrameworkConnection(force) {
     var shouldLoad = online && (!frameworkOnline || force);
     frameworkOnline = online;
     if (online) {
+      frameworkActionError = false;
       frameworkRestartUntil = 0;
       frameworkRestartOffered = false;
     }
     updateFrameworkButton();
-    if (!online && frameworkRestartUntil > Date.now()) return;
+    if (!online && (frameworkActionError || frameworkRestartUntil > Date.now())) return;
     statusLine.textContent = online
       ? 'QQ 已连接' + (status.nickname ? '：' + status.nickname : '')
       : status.error || '请先登录桌面 QQ。';
@@ -535,6 +540,7 @@ function startHostingAction(desired,trigger){
   }).then(function(){if(quick)quick.disabled=false; if(trigger&&trigger!==quick)trigger.disabled=false;});
 }
 function fetchHostingStatus(){
+  if (document.hidden) return Promise.resolve(null);
   return api('/api/hosting/status').then(function(status){
     applyHostingState(status);
     return status;

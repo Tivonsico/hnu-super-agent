@@ -9,6 +9,10 @@
   wb.prepend(health, surface);
   let lastHealth = '';
   async function refreshHealth() {
+    if (document.hidden || document.getElementById('tab-tasks').hidden) {
+      window.setTimeout(refreshHealth, 15000);
+      return;
+    }
     try {
       const {alerts} = await window.api('/api/channel-health');
       const signature = JSON.stringify(alerts);

@@ -86,7 +86,9 @@ class ProductRequestMixin:
             host = urllib.parse.urlsplit("//" + self.headers.get("Host", "")).hostname
         except ValueError:
             host = None
-        return self.client_address[0] in {"127.0.0.1", "::1"} and host in {"127.0.0.1", "localhost", "::1"}
+        peer = getattr(self, "client_address", ())
+        return bool(peer and peer[0] in {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
+                    and host in {"127.0.0.1", "localhost", "::1"})
 
     def _route_post_desktop_pet(self, path: str) -> None:
         if not self._product_host_allowed():

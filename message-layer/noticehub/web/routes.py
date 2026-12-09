@@ -14,6 +14,8 @@ GET_ROUTES: dict[str, tuple[str, bool]] = {
     "/api/settings/reminders": ("_route_get_reminder_settings", False),
     "/api/settings/desktop-pet": ("_route_get_desktop_pet", False),
     "/api/desktop-pet/state": ("_route_get_desktop_pet_state", True),
+    "/api/desktop-pet/session": ("_route_get_desktop_pet_session", True),
+    "/studio/studio.css": ("_route_get_studio_css", True),
     "/api/execution/status": ("_route_get_execution_status", False),
     "/api/tickets": ("_route_execution_proxy", False),
     "/api/memory": ("_route_execution_proxy", False),

@@ -376,18 +376,17 @@ def to_record(course_id: str, course_name: str, notice_id: str, title: str, cont
     return {"msg_id": msg_id, "source": "chaoxing", "event": event, "group_id": str(course_id), "group_name": str(course_name), "sender_id": str(sender_id), "sender_name": str(sender_name), "ts": ts or now, "received_at": now, "content": "\n".join(part for part in (title.strip(), content.strip()) if part)}
 
 
-def notice_deadline_passed(content, now=None):
-    """Only an explicitly labelled deadline can expire an ordinary notice."""
+def _labelled_notice_deadline(content, now):
     match = re.search(r"(?:截止时间|结束时间|截止至|截至|deadline)\s*[:：]?\s*" + DEADLINE_PATTERN.pattern,
                       content, re.I)
-    if not match:
-        return False
-    now = now or dt.datetime.now()
-    try:
-        until = parse_deadline(match.group(), year=now.year, now=now)
-        return dt.datetime.strptime(until, "%Y-%m-%d %H:%M") <= now
-    except (ValueError, TypeError):
-        return False
+    return parse_iso(parse_deadline(match.group(), now=now)) if match else None
+
+
+def notice_deadline_passed(content, now=None):
+    """Only an explicitly labelled deadline can expire an ordinary notice."""
+    now = to_naive_local(now) if now is not None else now_local()
+    until = _labelled_notice_deadline(content, now)
+    return until is not None and until <= now
 
 
 def notice_records(notices, courses):
@@ -631,18 +630,22 @@ class ChaoxingReader:
         fresh_ids = set()
         for notice in notices:
             published = parse_iso(notice.get("ts"))
-            if published and published.date() == now_local().date():
+            if published and dt.timedelta(0) <= now_local() - published <= dt.timedelta(days=7):
                 work = match_notice_work(notice, works)
                 if work:
                     fresh_ids.add(work_message_id(cid, work["url"]))
         records = []
         for msg_id, item in pending.items():
-            if msg_id in processed and msg_id not in fresh_ids:
-                continue
+            previous = None
+            if msg_id in processed:
+                lookup = getattr(self.store, "latest_chaoxing_work", None)
+                previous = lookup(cid, msg_id) if callable(lookup) else None
+                if not isinstance(previous, dict) and msg_id not in fresh_ids:
+                    continue
             if detail_delay > 0:
                 time.sleep(detail_delay)
             try:
-                deadline = current_work_deadline(client, item["url"], fresh_notice=msg_id in fresh_ids)
+                deadline = current_work_deadline(client, item["url"], fresh_notice=msg_id in fresh_ids or isinstance(previous, dict))
             except ChaoxingAuthError:
                 raise
             except (ChaoxingError, OSError, ValueError):
@@ -726,6 +729,10 @@ class ChaoxingReader:
                             live = published >= subscribed_since.get(cid, started_at)
                         else:
                             live = not baseline and cid not in new_courses
+                        if baseline and not state.get("initialized") and not live:
+                            now = now_local()
+                            deadline = _labelled_notice_deadline(record["content"], now)
+                            live = deadline is not None and deadline > now
                         if live:
                             record["ts"] = record["ts"] or record["received_at"]
                             self.on_message(record)

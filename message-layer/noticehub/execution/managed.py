@@ -20,9 +20,9 @@ class ManagedExecutionHost(ExecutionHost):
 
     def startup_status(self):
         with self._lock:
-            if self.configured and not self._is_ready():
-                self._state = "failed"
-            return self._state
+            if self._state in {"ready", "unreachable"}:
+                self._state = "ready" if self._is_ready() else "unreachable"
+            return "failed" if self._state == "unreachable" else self._state
 
     def connect(self):
         with self._lock:

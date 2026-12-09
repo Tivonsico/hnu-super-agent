@@ -9,10 +9,10 @@
   const save = form.querySelector('button[type=submit]');
   const path = '/api/memory/settings';
   let loaded = false;
-  let savedHabits = '';
+  let savedPolicy = null;
 
   function showPolicy(policy) {
-    savedHabits = policy.habits || '';
+    savedPolicy = {...policy};
     Object.keys(policy).forEach(function (key) {
       if (inputs.namedItem(key)) inputs.namedItem(key).value = policy[key];
     });
@@ -32,7 +32,7 @@
     status.textContent = '正在读取记忆设置…';
     try {
       const result = await api(path);
-      if (result.code !== 'OK' || !result.policy) throw new Error();
+      if (result.code !== 'OK' || !result.policy) throw new Error(result.error || result.code || '未收到整理规则');
       showPolicy(result.policy);
       loaded = true;
       fields.disabled = save.disabled = false;
@@ -59,7 +59,7 @@
       review_strategy: inputs.review_strategy.value,
       review_days: inputs.review_days.valueAsNumber,
       review_count: inputs.review_count.valueAsNumber,
-      habits: savedHabits
+      habits: savedPolicy?.habits || ''
     };
     fields.disabled = save.disabled = true;
     status.textContent = '正在保存…';
@@ -67,11 +67,12 @@
       const result = await api(path, {
         method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(policy)
       });
-      if (result.code !== 'OK' || !result.policy) throw new Error();
+      if (result.code !== 'OK' || !result.policy) throw new Error(result.error || result.code || '未收到保存结果');
       showPolicy(result.policy);
       status.textContent = '记忆设置已保存。';
-    } catch {
-      status.textContent = '保存失败，当前填写内容已保留。';
+    } catch (error) {
+      if (savedPolicy) showPolicy(savedPolicy);
+      status.textContent = '保存失败：' + error.message;
     } finally {
       fields.disabled = save.disabled = false;
     }

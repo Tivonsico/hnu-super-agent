@@ -707,11 +707,12 @@ class DownloadSecurityTest(TempDirCase):
         target = att._prepare_target("https://files.example:8443/a?b=1", self.resolver)
         raw = mock.Mock()
         tls = mock.Mock()
-        tls.makefile.return_value = io.BytesIO(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK")
+        tls.makefile.return_value = io.BytesIO(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK")
         with mock.patch.object(att.socket, "create_connection", return_value=raw) as connect, \
              mock.patch.object(att.ssl, "create_default_context") as context:
             context.return_value.wrap_socket.return_value = tls
             with att._https_transport(target, 3) as response:
+                tls.close.assert_not_called()
                 self.assertEqual(response.read(), b"OK")
         connect.assert_called_once_with((self.PUBLIC_IP, 8443), timeout=3)
         context.return_value.wrap_socket.assert_called_once_with(raw, server_hostname="files.example")

@@ -209,9 +209,9 @@ html[data-theme=dark] #workbench {
 }
 html[data-theme=dark] .wb-badge { --wb-state-surface: #3c4655; --wb-state-text: #e0e8f8; }
 html[data-theme=dark] .wb-badge:is([data-state=running], [data-state=queued]) { --wb-state-surface: #25395e; --wb-state-text: #ccddff; }
-html[data-theme=dark] .wb-badge[data-state=blocked] { --wb-state-surface: #503a20; --wb-state-text: #ffe0a4; }
+html[data-theme=dark] .wb-badge:is([data-state=blocked], [data-state=review], [data-state=waiting]) { --wb-state-surface: #503a20; --wb-state-text: #ffe0a4; }
 html[data-theme=dark] .wb-badge[data-state=terminated] { --wb-state-surface: #562e32; --wb-state-text: #ffd3d0; }
-html[data-theme=dark] .wb-badge[data-state=completed] { --wb-state-surface: #274735; --wb-state-text: #c9efda; }
+html[data-theme=dark] .wb-badge:is([data-state=completed], [data-state=confirmed], [data-state=cleared]) { --wb-state-surface: #274735; --wb-state-text: #c9efda; }
 
 #announce-work-items .bell-work-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; cursor: default; }
 #announce-work-items .bell-work-row:hover { text-decoration: none; }

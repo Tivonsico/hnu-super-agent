@@ -923,11 +923,11 @@ class Store(WorkOrderRepository):
         with self._connect() as connection:
             return message_packages.list_sealed(connection)
 
-    def archive_inbox_entries(self, entries: list[tuple[int, str]]) -> None:
+    def archive_inbox_entries(self, entries: list[tuple[int, str]], *, archived: bool = True) -> None:
+        sql = ("INSERT OR IGNORE INTO inbox_archive(entry_kind,entry_id) VALUES (?,?)" if archived else
+               "DELETE FROM inbox_archive WHERE entry_kind=? AND entry_id=?")
         with self._connect(write=True) as connection:
-            connection.executemany(
-                "INSERT OR IGNORE INTO inbox_archive(entry_kind,entry_id) VALUES (?,?)", entries
-            )
+            connection.executemany(sql, entries)
 
     def inbox_feed(self, *, source: str, q: str, limit: int, offset: int, day: str = "", package_id: str = "", msg_id: str = "", archived: bool = False) -> list[dict]:
         source_sql, source_params = self._inbox_source_filter(source) if source else ("1", [])
@@ -1364,6 +1364,19 @@ class Store(WorkOrderRepository):
                 (course_id, work_id, len(revision), revision),
             ).fetchone()
         return dict(row) if row is not None else None
+
+    def complete_chaoxing_work(self, msg_id: str, previous: str, content: str) -> None:
+        with self._connect(write=True) as connection:
+            changed = connection.execute(
+                "UPDATE messages SET content=? WHERE msg_id=? AND source='chaoxing'"
+                " AND event='WORK_DUE' AND content=?", (content, msg_id, previous),
+            ).rowcount
+            if changed:
+                connection.execute(
+                    "UPDATE raw_records SET content=? WHERE raw_id=? AND parent_msg_id=?"
+                    " AND kind='text' AND source='chaoxing' AND content=?",
+                    (content, msg_id, msg_id, previous),
+                )
 
     def packaged_chaoxing_notices(self, course_id: str) -> list[dict]:
         """返回实际触发消息包的旧通知，供升级时核对作业来源。"""

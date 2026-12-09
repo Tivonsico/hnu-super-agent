@@ -402,6 +402,32 @@ class ChaoxingTests(unittest.TestCase):
         self.assertEqual([row["msg_id"] for row in rows], ["chaoxing:work:c1:2"])
         self.assertIn("截止时间：2099-01-05 22:00", rows[0]["content"])
 
+    def test_recovered_assignment_is_available_under_original_raw_id(self):
+        from noticehub.receivers.chaoxing_work import assignment_revision, mark_unavailable_details
+        from noticehub.storage.sqlite.store import Store
+
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(Path(folder) / "messages.sqlite3")
+            original = to_record("c1", "课程", "work:c1:1", "实验",
+                                 "截止时间：2099-01-05 23:59\n学习通作业正文暂未读取。", event="WORK_DUE")
+            self.assertTrue(store.insert_message(**original))
+            raw_ids = [original["msg_id"]]
+            self.assertEqual(mark_unavailable_details(store.read_raw_in_batch(raw_ids))["degraded_refs"],
+                             [{"id": original["msg_id"]}])
+            recovered = {**original, "content": "实验\n截止时间：2099-01-05 23:59\n作业详情：\n补齐正文"}
+            self.assertFalse(assignment_revision(recovered, store))
+            batch = mark_unavailable_details(store.read_raw_in_batch(raw_ids))
+            self.assertNotIn("degraded_refs", batch)
+            self.assertIn("补齐正文", batch["records"][0]["content"])
+
+    def test_ordinary_notice_keeps_next_january_deadline(self):
+        import datetime as dt
+        from noticehub.receivers.chaoxing_receiver import notice_deadline_passed
+
+        now = dt.datetime(2026, 12, 8, 12)
+        self.assertFalse(notice_deadline_passed("截止时间：01-05 23:59", now))
+        self.assertTrue(notice_deadline_passed("截止时间：2026-01-05 23:59", now))
+
     def test_fresh_work_deadline_rolls_into_january_with_aware_clock(self):
         import datetime as dt
         from unittest.mock import Mock
@@ -601,7 +627,7 @@ class ChaoxingTests(unittest.TestCase):
         self.assertTrue(settings.chaoxing_status["last_sync_at"])
         self.assertCountEqual(store.saved["notice_ids"], ["old", "n1", "n2"])
 
-    def test_reader_baseline_skips_historical_notice_with_future_deadline(self):
+    def test_reader_baseline_pushes_future_deadline(self):
         from noticehub.receivers.chaoxing_receiver import ChaoxingReader
         from types import SimpleNamespace
         class Store:
@@ -618,7 +644,7 @@ class ChaoxingTests(unittest.TestCase):
         got = []
         with patch("noticehub.receivers.chaoxing_receiver.ChaoxingClient", Client):
             reader = ChaoxingReader(settings, got.append, store=Store()); Client.reader = reader; reader._run()
-        self.assertEqual(got, [])
+        self.assertEqual(len(got), 1)
 
     def test_reader_baseline_skips_expired_deadline(self):
         from noticehub.receivers.chaoxing_receiver import ChaoxingReader

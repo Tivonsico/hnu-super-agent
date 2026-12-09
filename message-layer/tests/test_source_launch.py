@@ -72,3 +72,7 @@ class SourceLaunchTest(unittest.TestCase):
         identity.return_value = False
         self.assertEqual(host.startup_status(), "failed")
         self.assertFalse(host.configured)
+        identity.return_value = True
+        self.assertEqual(host.startup_status(), "ready")
+        self.assertTrue(host.configured)
+        self.assertEqual(action.call_count, 2)

@@ -802,7 +802,8 @@ class DingTalkLocalReader:
             self._set_scan_stage("数据库未变化，跳过")
             records, newest = [], int(state.get("last_created_at") or 0)
         else:
-            since = max(self._listen_since_ms, int(state.get("last_created_at") or 0) - 1000)
+            last_created = int(state.get("last_created_at") or 0)
+            since = max(0, last_created - 1000) if last_created and offset else self._listen_since_ms
             records, newest = self._read_messages(
                 snapshot, since, progress=self._set_scan_stage, groups=list(self.settings.dingtalk_group_whitelist)
             )

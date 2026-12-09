@@ -1036,12 +1036,16 @@ window.superdotWorkbench = (function () {
         var tab = window.open('about:blank', '_blank');
         if (!tab) { showExecutionError(new Error('浏览器拦截了预览窗口。')); return; }
         tab.opener = null;
-        fetch('/api/session/exchange', {
-          method: 'POST',
-          headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({token: token})
-        }).then(function (response) {
-          if (!response.ok) throw new Error('无法登录预览，请刷新工单后重试。');
+        fetch('/api/execution/status', {cache: 'no-store'}).then(function (response) {
+          if (response.ok) return;
+          return fetch('/api/session/exchange', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({token: token})
+          }).then(function (exchange) {
+            if (!exchange.ok) throw new Error('无法登录预览，请刷新工单后重试。');
+          });
+        }).then(function () {
           tab.location.replace(view.href);
         }).catch(function (error) { tab.close(); showExecutionError(error); });
       });
@@ -1190,7 +1194,7 @@ window.superdotWorkbench = (function () {
       if (entry.kind === 'result') {
         line.append(badge({state: reviewState}));
         if (reviewState === 'skipped' && entry !== awaitingReview) {
-          item.append(node('p', 'wb-node-copy', '已有新进展，请确认最新成果。'));
+          item.append(node('p', 'wb-node-copy', entry === latestResult ? '有新的补充或反馈，等待下一版成果。' : '已有新版成果，请查看最新版本。'));
         }
       }
       if (entry.kind === 'blocked' && (ticket.review ? !ticket.review.blocked_node_ids.includes(entry.node_id) : resolved.has(entry.node_id))) line.append(badge({state: 'cleared'}));

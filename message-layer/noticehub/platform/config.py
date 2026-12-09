@@ -117,7 +117,7 @@ def _update_env_file(path, updates, *, append_missing):
     except OSError:
         return {"ok": False, "updated": [], "added": [], "error": "无法读取配置文件，请检查文件权限"}
     pending = {str(key): str(value) for key, value in updates.items()}
-    if any(not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key) or any(c in value for c in "\r\n\x00")
+    if any(not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key) or any(c in value for c in "\x00\r\n\v\f\x1c\x1d\x1e\x85\u2028\u2029")
            for key, value in pending.items()):
         return {"ok": False, "updated": [], "added": [], "error": ".env 键名或值无效"}
     targets = set(pending)

@@ -12,7 +12,7 @@ from unittest import TestCase
 from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.parse import quote
-from urllib.request import Request, urlopen
+from urllib.request import ProxyHandler, Request, build_opener, urlopen
 
 from noticehub.queue.watchdog import deliver_next_package
 from noticehub.runtime.service import DigestService
@@ -228,6 +228,7 @@ class Day2HttpTest(TestCase):
         self.assertTrue(self.web.start())
         self.addCleanup(self.web.stop)
         self.base_url = "http://127.0.0.1:" + str(self.web.server.server_address[1])
+        self.http = build_opener(ProxyHandler({}))
 
     def test_proxy_rejects_outdated_result_without_forwarding_confirm(self):
         self.tickets["package"] = {
@@ -289,7 +290,7 @@ class Day2HttpTest(TestCase):
         data = None if payload is None else json.dumps(payload).encode()
         request = Request(self.base_url + path, data=data, headers=headers)
         try:
-            response = urlopen(request, timeout=3)
+            response = self.http.open(request, timeout=3)
         except HTTPError as error:
             response = error
         with response:
@@ -598,6 +599,47 @@ class Day2HttpTest(TestCase):
         self.assertEqual(self.request("/api/memory/abilities/%2E%2E%2Fnotes"), (400, {"code": "INVALID_INPUT"}))
         self.assertEqual(self.request("/api/notifications?state=handled"),
                          (200, {"code": "OK", "items": self.handled_notices}))
+
+    def test_archive_can_restore_a_package_without_changing_delivery(self):
+        original = self.request("/api/packages", {"kind": "new_task", "operation_id": "archive", "text": "任务"})
+        self.assertEqual(original[0], 202)
+        package_id = original[1]["package_ref"]["id"]
+        entries = [[2, package_id]]
+        path = "/api/inbox?feed=packages"
+        self.assertEqual(self.request("/api/inbox/archive", {"entries": entries})[0], 200)
+        self.assertEqual(self.request(path)[1]["items"], [])
+        self.assertEqual(self.request(path + "&archived=1")[1]["items"][0]["package_id"], package_id)
+        self.assertEqual(self.request("/api/inbox/archive", {"entries": entries, "archived": False})[0], 200)
+        self.assertEqual(self.request(path)[1]["items"][0]["package_id"], package_id)
+        self.assertEqual(self.store.next_package_delivery(), package_id)
+
+    def test_desktop_pet_session_is_local_and_single_use(self):
+        from http.client import HTTPConnection
+        from urllib.parse import urlsplit
+
+        pet = self.web.server.desktop_pet
+        with patch("noticehub.web.desktop_pet.webbrowser.open", return_value=True) as launch:
+            self.assertTrue(pet._open_workbench("#tasks"))
+        url = urlsplit(launch.call_args.args[0])
+        self.assertEqual(url.path, "/api/desktop-pet/session")
+        self.assertEqual(url.fragment, "tasks")
+
+        def request(host):
+            connection = HTTPConnection(url.hostname, url.port, timeout=3)
+            try:
+                connection.request("GET", url.path + "?" + url.query, headers={"Host": host})
+                response = connection.getresponse()
+                response.read()
+                return response.status, dict(response.getheaders())
+            finally:
+                connection.close()
+
+        self.assertEqual(request("example.test")[0], 403)
+        status, headers = request(url.netloc)
+        self.assertEqual(status, 303)
+        self.assertEqual(headers["Location"], "/")
+        self.assertTrue(headers["Set-Cookie"])
+        self.assertEqual(request(url.netloc)[0], 401)
 
     def test_tokenless_loopback_rejects_an_unrecognized_host_header(self):
         self.web.server.token = ""

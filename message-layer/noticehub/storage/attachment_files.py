@@ -379,12 +379,17 @@ def extract_docx(path: Path) -> str:
             and info.filename.endswith(".xml")
             and any(word in info.filename for word in ("document", "header", "footer"))
         )
+        if "word/document.xml" in names:
+            names.remove("word/document.xml")
+            names.insert(0, "word/document.xml")
         for name in names:
+            if archive.getinfo(name).file_size > remaining:
+                continue
             try:
                 data = _read_zip_entry(archive, name, remaining)
                 remaining -= len(data)
                 text = _xml_text(data)
-            except (ElementTree.ParseError, KeyError, zipfile.BadZipFile):
+            except (AttachmentError, ElementTree.ParseError, KeyError, zipfile.BadZipFile):
                 continue
             if text:
                 chunks.append(text)
@@ -405,7 +410,7 @@ def extract_pptx(path: Path) -> str:
                 data = _read_zip_entry(archive, info, remaining)
                 remaining -= len(data)
                 text = _xml_text(data)
-            except (ElementTree.ParseError, KeyError, zipfile.BadZipFile):
+            except (AttachmentError, ElementTree.ParseError, KeyError, zipfile.BadZipFile):
                 continue
             if text:
                 slides.append((int(match.group(1)), text))
@@ -691,8 +696,9 @@ def _http_transport(target: _Target, timeout: int) -> Any:
     connection = http.client.HTTPConnection(target.ip, target.port, timeout=timeout)
     try:
         return _request_download(connection, target)
-    finally:
+    except BaseException:
         connection.close()
+        raise
 
 
 def _request_download(connection: Any, target: _Target) -> Any:
@@ -723,8 +729,9 @@ def _https_transport(target: _Target, timeout: int) -> Any:
         raise
     try:
         return _request_download(connection, target)
-    finally:
+    except BaseException:
         connection.close()
+        raise
 
 
 def _default_transport(target: _Target, timeout: int) -> Any:

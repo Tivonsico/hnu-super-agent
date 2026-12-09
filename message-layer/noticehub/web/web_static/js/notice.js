@@ -29,6 +29,11 @@
       modalBody = modal.querySelector('#notice-modal-body');
       modalActions = modal.querySelector('#notice-modal-actions');
       modal.querySelector('.notice-modal-close').addEventListener('click', closeModal);
+      document.addEventListener('focusin', function (event) {
+        if (!modal.hidden && !modal.contains(event.target)) {
+          modal.querySelector('.notice-modal-close').focus();
+        }
+      });
       // 点遮罩关闭：只有点在卡片外面才算。
       modal.addEventListener('click', function (event) {
         if (event.target === modal) closeModal();

@@ -266,8 +266,6 @@ function bindChaoxingSettings(card) {
     rows.forEach(row => {
       if (row.course_name && row.course_name !== String(row.course_id)) courseNames[row.course_id] = row.course_name;
     });
-    const visibleCourses = new Set(rows.map(row => String(row.course_id)));
-    selected = selected.filter(id => visibleCourses.has(id));
     renderCourses(rows);
     connected = true;
     controls(true);
@@ -408,8 +406,7 @@ function bindChaoxingSettings(card) {
   cancelCourses.type='button';
   save.before(cancelCourses);
   cancelCourses.onclick=()=>{
-    const visibleCourses = new Set(Array.from(courses.querySelectorAll('input[type=checkbox]'), input => input.value));
-    selected=savedCourses.filter(id => visibleCourses.has(id));
+    selected=savedCourses.slice();
     courses.querySelectorAll('input[type=checkbox]').forEach(input=>input.checked=selected.includes(input.value));
     count.textContent='已选 '+selected.length+' 门';
     result.textContent='已取消更改。';

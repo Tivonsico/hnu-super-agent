@@ -17,6 +17,8 @@ from noticehub.web import routes, webapp
 # 产品路由的精确清单。增删入口时同步检查公开权限和客户端依赖。
 EXPECTED_GET = {
     "/api/desktop-pet/state",
+    "/api/desktop-pet/session",
+    "/studio/studio.css",
     "/api/settings/reminders",
     "/api/settings/desktop-pet",
     "/api/settings/screening",
@@ -39,6 +41,7 @@ EXPECTED_GET = {
     "/api/history/groups",
     "/api/hosting/status",
     "/api/inbox",
+    "/api/inbox/arrivals",
     "/api/inbox/image",
     "/api/lab/rules",
     "/api/memory",
@@ -165,6 +168,8 @@ EXPECTED_POST = {
 # 桌宠桥接在分派后检查独立的本机令牌，其余路由按网页会话鉴权。
 PUBLIC_GET = {
     "/api/desktop-pet/state",
+    "/api/desktop-pet/session",
+    "/studio/studio.css",
     "/health", "/api/health", "/manifest.webmanifest", "/icon.svg", "/sw.js",
     "/api/onboarding", "/api/pair/status", "/api/ping", "/workbench.css", "/whale/hello.png", "/whale/done.png",
     "/whale/inbox.png", "/whale/settings.png", "/whale/pat.gif",
