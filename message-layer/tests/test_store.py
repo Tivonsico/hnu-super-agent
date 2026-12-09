@@ -666,7 +666,7 @@ class QuarantineTests(TestCase):
             with mock.patch.object(Store, "_integrity_problem", return_value="malformed"):
                 with mock.patch.object(Path, "rename", side_effect=OSError("locked")):
                     with self.assertRaises(RuntimeError) as error:
-                        quarantined._quarantine_broken_database()
+                        quarantined._quarantine_broken_database("malformed")
             self.assertIn("隔离不完整", str(error.exception))
             self.assertEqual(before, path.read_bytes())
 
