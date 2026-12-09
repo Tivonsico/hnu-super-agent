@@ -44,9 +44,16 @@ def main():
             print("正在准备 SuperDot 的 Python 环境，首次启动需要联网。", file=sys.stderr, flush=True)
             subprocess.run([uv, "venv", "--clear", "--python", sys.executable, venv], check=True)
             install = [uv, "pip", "install", "--python", python, "-r", requirements]
-            if subprocess.run(install).returncode:
-                print("PyPI 安装未完成，改用清华镜像重试。", file=sys.stderr, flush=True)
-                subprocess.run([*install, "--default-index", "https://pypi.tuna.tsinghua.edu.cn/simple/"], check=True)
+            mirror = [*install, "--default-index", "https://pypi.tuna.tsinghua.edu.cn/simple/"]
+            if os.environ.get("SUPERDOT_DOWNLOAD_MIRROR") == "cn":
+                first, fallback = mirror, install
+                retry_message = "清华镜像安装未完成，改用默认源重试。"
+            else:
+                first, fallback = install, mirror
+                retry_message = "默认源安装未完成，改用清华镜像重试。"
+            if subprocess.run(first).returncode:
+                print(retry_message, file=sys.stderr, flush=True)
+                subprocess.run(fallback, check=True)
             ready.touch()
     return subprocess.call([python, source / "launch.py"])
 

@@ -16,7 +16,14 @@
 
 ### 从源码跑
 
-使用仓库自带的源码启动器时，首次安装依赖会联网。默认下载源不可用时，Python 依赖和 Node 会尝试镜像，Windows 启动工具也会切到镜像。Node 和 Windows 启动工具的下载必须通过 SHA-256 校验。源码启动后，从本机的「设置 → 首次配置」可以重启或退出消息服务。
+使用仓库自带的源码启动器时，首次安装依赖需要联网。默认源失败后会尝试国内镜像。下载卡住时，可按 Ctrl+C，然后在仓库根目录运行以下命令，优先使用国内镜像。
+
+| 系统 | 命令 |
+|---|---|
+| macOS | `./SuperDot.command --mirror` |
+| Windows | `.\SuperDot.cmd --mirror` |
+
+这次启动会优先通过清华镜像下载 uv 和 Python 依赖，通过 npmmirror 下载 Python 解释器、Node 与 npm 依赖。uv、Python 解释器和 Node 版本及哈希校验沿用原有配置。已安装的组件会直接复用。源码启动后，可从本机的「设置 → 首次配置」重启或退出消息服务。
 
 ```powershell
 git clone https://github.com/ExpertKT/notice-hub.git

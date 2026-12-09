@@ -15,6 +15,8 @@ from pathlib import Path
 from urllib.error import URLError
 from urllib.request import urlopen
 
+from noticehub.platform.npm import install_locked_dependencies
+
 VERSION = "24.21.0"
 # https://nodejs.org/dist/v24.21.0/SHASUMS256.txt
 SHA256 = {
@@ -62,7 +64,8 @@ def _download_node(profile: Path) -> Path:
         stage = Path(name)
         archive = stage / filename
         failures = []
-        for base in NODE_DOWNLOADS:
+        sources = NODE_DOWNLOADS[::-1] if os.environ.get("SUPERDOT_DOWNLOAD_MIRROR") == "cn" else NODE_DOWNLOADS
+        for base in sources:
             try:
                 with urlopen(f"{base}/v{VERSION}/{filename}", timeout=20) as source, archive.open("wb") as output:
                     shutil.copyfileobj(source, output)
@@ -119,10 +122,7 @@ def prepare_node(profile: Path) -> None:
                 staged.mkdir()
                 shutil.copy2(lockfile, staged)
                 shutil.copy2(DSH / "package.json", staged)
-                install = [str(node), str(_npm(node)), "ci", "--no-audit", "--no-fund"]
-                if subprocess.run(install, cwd=staged).returncode:
-                    subprocess.run([*install, "--registry", "https://registry.npmmirror.com",
-                                    "--replace-registry-host", "npmjs"], cwd=staged, check=True)
+                install_locked_dependencies([str(node), str(_npm(node))], staged)
                 subprocess.run([str(node), str(staged / cli), "--version"], check=True)
                 if target.exists():
                     shutil.rmtree(target)
