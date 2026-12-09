@@ -585,7 +585,9 @@ class SettingsPostMixin:
         if changed and settings.llm_enabled and self.server.execution.configured:
             from noticehub.execution.managed import ManagedExecutionHost
 
-            if not isinstance(self.server.execution, ManagedExecutionHost):
+            if isinstance(self.server.execution, ManagedExecutionHost):
+                response["execution_message"] = "配置已保存。当前执行服务仍在运行，自动切换尚不可用。"
+            else:
                 response["execution_message"] = "配置已保存。请重启执行服务，让新模型配置生效。"
         self._json(200, response)
         return
@@ -601,6 +603,9 @@ class SettingsPostMixin:
         # 热生效：同一进程内的 Settings 立刻反映新通道，不必重启。
         for field_name, field_value in applied.items():
             setattr(settings, field_name, field_value)
+        reload_pushers = getattr(getattr(self.server, "service", None), "reload_pushers", None)
+        if callable(reload_pushers):
+            reload_pushers()
         self._json(200, {
             "ok": True,
             "channels": settings.push_channels(),

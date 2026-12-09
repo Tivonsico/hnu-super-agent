@@ -2630,6 +2630,9 @@ class _Handler(
         # 第二次请求等正在跑的那次算完、直接复用结果，不再另起一遍。
         with _SELFCHECK_LOCK:
             running = _SELFCHECK_RUNNING
+            if not running:
+                _SELFCHECK_RUNNING = True
+                _SELFCHECK_DONE = threading.Event()
             done_event = _SELFCHECK_DONE
         if running:
             finished = done_event.wait(SELFCHECK_WAIT_SECONDS)
@@ -2644,10 +2647,6 @@ class _Handler(
                 return
             self._json(200, {"ok": False, "checking": True, "cached": False, "items": [], "error": "正在检测…" if not finished else "自检没有返回结果，请再点一次「重新检测」"})
             return
-        with _SELFCHECK_LOCK:
-            _SELFCHECK_RUNNING = True
-            _SELFCHECK_DONE = threading.Event()
-            done_event = _SELFCHECK_DONE
         try:
             report = self._compute_selfcheck_report()
         except Exception:
@@ -4523,6 +4522,7 @@ class TaskWebServer:
         self.settings, self.store = settings, store
         self.logger = LOGGER if logger is None else logger
         self.meta_provider = meta_provider
+        self.service = None
         for name in _PLUGGABLE_HOOKS:
             setattr(self, name, None)
         self.server: ThreadingHTTPServer | None = None
@@ -4687,6 +4687,7 @@ class TaskWebServer:
             "desktop_pet": desktop_pet,
             "execution_data_root": self.execution_data_root,
             "meta_provider": self.meta_provider,
+            "service": self.service,
             "qq_group_refresh_owner": self,
             # 切通道时把旧通道关掉：只显示当前通道，旧的不能继续在公网上开着。
             "stop_tunnel_provider": lambda provider: _shutdown_tunnel_provider(self.settings, provider),

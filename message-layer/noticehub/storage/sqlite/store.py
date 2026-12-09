@@ -27,6 +27,18 @@ LOGGER = logging.getLogger("noticehub.storage.sqlite.store")
 
 SCHEMA_VERSION = 3
 
+_SELECT_TASK = """
+SELECT tasks.*,
+       coalesce((SELECT detail FROM task_events
+                 WHERE task_id = tasks.id AND event = 'candidate_detected'
+                 ORDER BY id DESC LIMIT 1), '') AS candidate_detail,
+       (SELECT coalesce(nullif(source_text, ''), content, '') FROM messages
+        WHERE msg_id = tasks.task_key AND tasks.task_key <> '') AS source_text,
+       coalesce((SELECT summary FROM tasks AS duplicate
+                 WHERE duplicate.id = tasks.duplicate_of), '') AS duplicate_summary
+FROM tasks
+""".strip()
+
 TASK_STATUSES = frozenset({"candidate", "open", "done", "dismissed", "expired"})
 
 # 唯一一份「分类 → 重要度」定义：摘要侧也必须拿到这个对象本身，不能各存一份字面量。
@@ -1726,10 +1738,8 @@ class Store(WorkOrderRepository):
             list(fields.values()) + [_as_int(task_id)],
         )
 
-    def _task_row(self, connection: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
+    def _task_row(self, row: sqlite3.Row) -> dict[str, Any]:
         data = dict(row)
-        task_id = _as_int(data.get("id"))
-        key = str(data.get("task_key") or "")
         data["groups"] = _json_list(data.get("groups"))
         data["details"] = _json_list(data.get("details"))
         data["condition"] = data.pop("condition_text", "")
@@ -1740,49 +1750,17 @@ class Store(WorkOrderRepository):
         data["importance"] = _as_int(data.get("importance"), 3)
         data["digest_id"] = _as_int(data.get("digest_id"))
         data["confidence"] = _as_float(data.get("confidence"))
-        data["candidate_detail"] = self._candidate_detail(connection, task_id)
-        data["source_text"] = self._task_source_text(connection, key)
-        data["duplicate_summary"] = self._duplicate_summary(connection, data["duplicate_of"])
         return data
-
-    @staticmethod
-    def _candidate_detail(connection: sqlite3.Connection, task_id: int) -> str:
-        row = connection.execute(
-            "SELECT detail FROM task_events WHERE task_id = ? AND event = 'candidate_detected'"
-            " ORDER BY id DESC LIMIT 1",
-            (task_id,),
-        ).fetchone()
-        return str(row["detail"] or "") if row is not None else ""
-
-    @staticmethod
-    def _task_source_text(connection: sqlite3.Connection, task_key: str) -> str | None:
-        if not task_key:
-            return None
-        row = connection.execute(
-            "SELECT source_text, content FROM messages WHERE msg_id = ? LIMIT 1", (task_key,)
-        ).fetchone()
-        if row is None:
-            return None
-        return str(row["source_text"] or row["content"] or "")
-
-    @staticmethod
-    def _duplicate_summary(connection: sqlite3.Connection, duplicate_of: int) -> str:
-        if not duplicate_of:
-            return ""
-        row = connection.execute(
-            "SELECT summary FROM tasks WHERE id = ?", (duplicate_of,)
-        ).fetchone()
-        return str(row["summary"] or "") if row is not None else ""
 
     # -------------------------------------------------------- 待办：读取
 
     def get_task(self, task_id: Any) -> dict[str, Any] | None:
         key = _as_int(task_id)
         with self._connect() as connection:
-            row = connection.execute("SELECT * FROM tasks WHERE id = ?", (key,)).fetchone()
+            row = connection.execute(_SELECT_TASK + " WHERE id = ?", (key,)).fetchone()
             if row is None:
                 return None
-            return self._task_row(connection, row)
+            return self._task_row(row)
 
     def list_tasks(
         self,
@@ -1799,7 +1777,7 @@ class Store(WorkOrderRepository):
             params.extend(filters)
         elif not include_done:
             clauses.append("status = 'open'")
-        sql = "SELECT * FROM tasks"
+        sql = _SELECT_TASK
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
         sql += (
@@ -1809,7 +1787,7 @@ class Store(WorkOrderRepository):
         params.append(-1 if limit is None else _as_int(limit))
         with self._connect() as connection:
             rows = connection.execute(sql, params).fetchall()
-            return [self._task_row(connection, row) for row in rows]
+            return [self._task_row(row) for row in rows]
 
     def list_open_tasks(self, *, limit: int = 800) -> list[dict[str, Any]]:
         return self.list_tasks(statuses=("open",), limit=limit)
@@ -1903,8 +1881,8 @@ class Store(WorkOrderRepository):
                 "UPDATE tasks SET urgent_override = ?, updated_at = ? WHERE id = ?",
                 (stored, iso(now_local()), key),
             )
-            fresh = connection.execute("SELECT * FROM tasks WHERE id = ?", (key,)).fetchone()
-            return {**self._task_row(connection, fresh), "ok": True}
+            fresh = connection.execute(_SELECT_TASK + " WHERE id = ?", (key,)).fetchone()
+            return {**self._task_row(fresh), "ok": True}
 
     def set_task_pinned(self, task_id: Any, value: Any) -> dict[str, Any]:
         if type(value) is not bool:
@@ -1920,8 +1898,8 @@ class Store(WorkOrderRepository):
                 "UPDATE tasks SET pinned = ?, updated_at = ? WHERE id = ?",
                 (1 if value else 0, iso(now_local()), key),
             )
-            fresh = connection.execute("SELECT * FROM tasks WHERE id = ?", (key,)).fetchone()
-            return {**self._task_row(connection, fresh), "ok": True}
+            fresh = connection.execute(_SELECT_TASK + " WHERE id = ?", (key,)).fetchone()
+            return {**self._task_row(fresh), "ok": True}
 
     def apply_task_action(self, task_id: Any, action: str, *, detail: Any = "") -> bool:
         name = str(action or "").strip().lower()

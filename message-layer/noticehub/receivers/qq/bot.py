@@ -143,6 +143,7 @@ class BotRunner:
         self.loop: asyncio.AbstractEventLoop | None = None
         self.thread: threading.Thread | None = None
         self.stopped = threading.Event()
+        self._client_created = threading.Event()
         self.last_error = ""
 
     @property
@@ -188,6 +189,7 @@ class BotRunner:
                 on_openid=self._save_openid if self._data_dir is not None else None,
                 logger=self.logger,
             )
+            self._client_created.set()
             appid = str(getattr(self.settings, "appid", "") or "")
             self.logger.info(
                 "启动 QQ 官方机器人 appid=%s*** sandbox=%s full_group_parser=%s botpy=%s",
@@ -216,6 +218,7 @@ class BotRunner:
             except Exception:  # noqa: BLE001
                 pass
             self.stopped.set()
+            self._client_created.set()
             self.logger.info("QQ 机器人线程已退出。")
 
     def start(self) -> bool:
@@ -229,14 +232,18 @@ class BotRunner:
             self.logger.error("未配置 QQ_BOT_APPID/QQ_BOT_SECRET，无法启动官方机器人。")
             return False
         self.stopped.clear()
+        self.client = None
+        self._client_created.clear()
         self.thread = threading.Thread(target=self._run, name="qq-bot", daemon=True)
         self.thread.start()
         return True
 
     def wait_ready(self, timeout: float = 30) -> bool:
-        if self.client is None:
+        deadline = time.monotonic() + timeout
+        if self.client is None and (not self.is_alive or not self._client_created.wait(timeout)):
             return False
-        return bool(self.client.ready.wait(timeout))
+        client = self.client
+        return client is not None and client.ready.wait(max(0, deadline - time.monotonic()))
 
     def stop(self, timeout: float = 10) -> None:
         """停：先把关闭协程丢回它自己的循环（最多等 3 秒），再停循环并 join。"""

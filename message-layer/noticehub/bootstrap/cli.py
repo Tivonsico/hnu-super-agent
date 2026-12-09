@@ -107,31 +107,26 @@ def command_run(args: argparse.Namespace) -> int:
             message_url = f"http://127.0.0.1:{settings.web_port}"
             token = TaskWebServer.resolve_token(settings, service.store)
 
-            def start_host():
+            from noticehub.execution.managed import ManagedExecutionHost
+            from noticehub.execution.runtime import runtime_ready
+
+            runtime = runtime_directory()
+
+            def ready():
+                return runtime_ready(runtime, message_url, settings.env_file, port)
+
+            def prepare():
+                if source_launch and not ready():
+                    from node_runtime import prepare_node
+
+                    prepare_node(profile)
                 ensure_execution_runtime(message_url=message_url, port=port, model_env_file=settings.env_file,
                                          execution_token=settings.execution_token, web_token=token)
 
-            if source_launch:
-                from node_runtime import prepare_node
-                from noticehub.execution.managed import ManagedExecutionHost
-                from noticehub.execution.runtime import runtime_ready
-
-                runtime = runtime_directory()
-
-                def ready():
-                    return runtime_ready(runtime, message_url, settings.env_file, port)
-
-                def prepare():
-                    if not ready():
-                        prepare_node(profile)
-                    start_host()
-
-                Path(settings.execution_data_root).mkdir(parents=True, exist_ok=True)
-                managed = ManagedExecutionHost(settings.execution_url, settings.execution_token, prepare, ready)
-                service.execution = service.package_watchdog.execution = managed
-                managed.connect()
-            else:
-                start_host()
+            Path(settings.execution_data_root).mkdir(parents=True, exist_ok=True)
+            managed = ManagedExecutionHost(settings.execution_url, settings.execution_token, prepare, ready)
+            service.execution = service.package_watchdog.execution = managed
+            managed.connect()
         if standard_profile and not path.exists():
             pending = path.with_suffix(".tmp")
             pending.write_text(json.dumps(binding, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

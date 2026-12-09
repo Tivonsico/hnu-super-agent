@@ -28,7 +28,8 @@ def connect() -> str:
         ]
         try:
             result = subprocess.run(command, cwd=Path(__file__).resolve().parents[2],
-                                    capture_output=True, timeout=180, check=False)
+                                    capture_output=True, timeout=180, check=False,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except subprocess.TimeoutExpired:
             raise ValueError("登录超时，请重新连接。") from None
         if result.returncode or not result.stdout:
