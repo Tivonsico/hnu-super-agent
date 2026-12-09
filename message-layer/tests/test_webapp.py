@@ -2141,6 +2141,9 @@ class TaskApiTest(unittest.TestCase):
             web_token="secret",
             web_port=0,
             data_dir=Path(self.tmp.name) / "data",
+            # 不读这台机器上真实桌宠的运行文件：桌宠在跑时，测试服务器里的桌宠线程会去连它，
+            # 数「发过几个请求」的用例就会被搅乱。
+            desktop_pet_runtime=str(Path(self.tmp.name) / "pet" / "standalone-runtime.json"),
         )
         self.server = TaskWebServer(self.settings, self.store)
         self.assertTrue(self.server.start())
@@ -2337,6 +2340,7 @@ class TaskApiTest(unittest.TestCase):
         self.assertFalse(second["checking"])
 
     def test_selfcheck_api_returns_fixed_eight_rows(self) -> None:
+        self._use_shell_mode()
         expected_keys = ["qq", "hosting", "dingtalk", "wechat", "chaoxing", "attachments", "calendar", "push"]
         expected_labels = ["QQ 登录", "引擎托管", "钉钉", "微信", "学习通登录信息", "附件解析", "公网日历", "消息推送"]
         patches = (
@@ -2373,6 +2377,7 @@ class TaskApiTest(unittest.TestCase):
 
     def test_selfcheck_probes_run_concurrently_and_keep_row_order(self) -> None:
         """7 个外部探测并发跑：串行要 1.4 秒，并发应明显更短，且 8 行顺序/字段都不变。"""
+        self._use_shell_mode()
         def slow_payload(payload):
             def probe(_handler):
                 time.sleep(0.2)
@@ -2406,6 +2411,7 @@ class TaskApiTest(unittest.TestCase):
 
     def test_selfcheck_timeout_demotes_only_that_row(self) -> None:
         """单项超时只让它自己变 warn 并写明「检测超时」，其余项照常出结果。"""
+        self._use_shell_mode()
         def hang(_handler):
             time.sleep(1.5)
             return {"available": True, "running": True, "groups": 1}
@@ -2434,6 +2440,7 @@ class TaskApiTest(unittest.TestCase):
 
     def test_selfcheck_timeout_does_not_probe_twice(self) -> None:
         """超时之后总览不许重探：每个探测在整个请求里只能跑一次（冷检 37.89s 就是这么来的）。"""
+        self._use_shell_mode()
         calls = {key: 0 for key in ("doctor", "napcat", "hosting", "sync", "dingtalk", "wechat", "chaoxing")}
 
         def payload_of(key):
@@ -3442,6 +3449,11 @@ class TaskApiTest(unittest.TestCase):
                 time.sleep(0.2)
         raise error  # type: ignore[misc]
 
+    def _use_shell_mode(self) -> None:
+        # 托管 NapCat 的接口（/api/napcat/*、/api/hosting/* 和带 hosting 一行的自检）只在 shell
+        # 模式下存在。Settings 默认是 framework 模式，那些接口会直接回 409。
+        self.settings.napcat_mode = "shell"
+
     def _get(self, path: str, token: str = "") -> dict:
         headers = {"X-Token": token} if token else {}
         request = urllib.request.Request(self.base + path, headers=headers)
@@ -3664,6 +3676,7 @@ class TaskApiTest(unittest.TestCase):
         重启必须走 napcat_admin.restart（先停本安装的实例再拉一个干净的），
         并和别的写接口一样要求令牌。
         """
+        self._use_shell_mode()
         status, _, _ = self._raw_request("/api/napcat/restart", method="POST", payload={}, token="")
         self.assertEqual(status, 401)
         with mock.patch(
@@ -3692,6 +3705,7 @@ class TaskApiTest(unittest.TestCase):
         而那个接口本身依赖 OneBot API，API 起不来的根因（配置里没有 httpServers）
         它永远看不见。
         """
+        self._use_shell_mode()
         status, _, _ = self._raw_request("/api/napcat/doctor", method="GET", token="")
         self.assertEqual(status, 401)
         report = {
@@ -4613,6 +4627,7 @@ class TaskApiTest(unittest.TestCase):
         self.assertEqual(copy["duplicate_summary"], "提交实验报告")
 
     def test_napcat_status_unreachable_returns_error_json(self) -> None:
+        self._use_shell_mode()
         # running_pids 未打桩时会真去列进程（本机一次 ≈4.4 s），客户端 5 s 超时就会偶发变红。
         # 端口探测也打桩：不打桩时结果取决于本机有没有真的 NapCat 在跑，测试会跟机器走。
         with mock.patch("noticehub.web.webapp._Handler._napcat", return_value={"ok": False, "error": "connection refused"}), \
@@ -4640,6 +4655,7 @@ class TaskApiTest(unittest.TestCase):
 
     def test_napcat_status_marks_running_no_api_when_other_engine_runs(self) -> None:
         """引擎在跑、接口没通：不能再给「未安装」那条路，要给出「帮我连上它」。"""
+        self._use_shell_mode()
         boot = {"boot_exe": r"E:\NapCat\NapCatWinBootMain.exe", "data_dir": "E:\\NapCat"}
         with mock.patch("noticehub.web.webapp._Handler._napcat", return_value={"ok": False, "error": "连不上"}), \
              mock.patch("noticehub.web.webapp.napcat_admin.detect_boot", return_value=boot), \
@@ -4657,6 +4673,7 @@ class TaskApiTest(unittest.TestCase):
         self.assertIn("帮我连上它", data["error"])
 
     def test_napcat_connect_persists_discovered_url(self) -> None:
+        self._use_shell_mode()
         env_path = Path(self.tmp.name) / ".env"
         env_path.write_text("QQ_DIGEST_TOKEN=abc\n", encoding="utf-8")
         self.settings.env_file = str(env_path)
@@ -4680,6 +4697,7 @@ class TaskApiTest(unittest.TestCase):
 
     def test_napcat_connect_clears_the_port_probe_cache(self) -> None:
         """连上之后必须让端口探测缓存失效：否则下一次状态还是旧端口。"""
+        self._use_shell_mode()
         url = "http://127.0.0.1:4001"
         found = {"ok": True, "api_url": url, "tried": [{"url": url, "ok": True}], "error": None}
         env_path = Path(self.tmp.name) / ".env"
@@ -4698,6 +4716,7 @@ class TaskApiTest(unittest.TestCase):
 
     def test_napcat_connect_warns_when_env_cannot_be_written(self) -> None:
         """.env 不存在时地址只在本次运行有效：必须让前端看到 persist_error，并留一条 warning。"""
+        self._use_shell_mode()
         self.settings.env_file = str(Path(self.tmp.name) / "missing" / ".env")
         found = {"ok": True, "api_url": "http://127.0.0.1:4001",
                  "tried": [{"url": "http://127.0.0.1:4001", "ok": True}], "error": None}
@@ -4712,6 +4731,7 @@ class TaskApiTest(unittest.TestCase):
         self.assertTrue(any("写不回" in line for line in logs.output))
 
     def test_napcat_connect_failure_keeps_settings_and_offers_webui(self) -> None:
+        self._use_shell_mode()
         env_path = Path(self.tmp.name) / ".env"
         env_path.write_text("NOTICEHUB_NAPCAT_API_URL=http://127.0.0.1:3001\n", encoding="utf-8")
         self.settings.env_file = str(env_path)
@@ -4728,6 +4748,7 @@ class TaskApiTest(unittest.TestCase):
         self.assertIn("NOTICEHUB_NAPCAT_API_URL=http://127.0.0.1:3001", env_path.read_text(encoding="utf-8"))
 
     def test_napcat_status_carries_qr_stamp(self) -> None:
+        self._use_shell_mode()
         status = {"ok": True, "data": {"online": True, "good": True, "user_id": 7}}
         login = {"ok": True, "data": {"user_id": 7, "nickname": "me"}}
 
@@ -4754,6 +4775,7 @@ class TaskApiTest(unittest.TestCase):
 
     def test_napcat_status_qr_is_not_stale_right_after_a_new_code(self) -> None:
         """刚换的码（mtime 在 120 秒内）：qr_stale=False，qr_age_seconds 是正常小数。"""
+        self._use_shell_mode()
         with tempfile.TemporaryDirectory() as tmp:
             qr = Path(tmp) / "qrcode.png"
             qr.write_bytes(b"png")
@@ -4764,6 +4786,7 @@ class TaskApiTest(unittest.TestCase):
 
     def test_napcat_status_qr_is_stale_when_the_file_stops_changing(self) -> None:
         """同一张图超过换码周期没被重写：页面必须能看出它已经过期。"""
+        self._use_shell_mode()
         with tempfile.TemporaryDirectory() as tmp:
             qr = Path(tmp) / "qrcode.png"
             qr.write_bytes(b"png")
@@ -4775,6 +4798,7 @@ class TaskApiTest(unittest.TestCase):
 
     def test_napcat_status_qr_without_file_is_not_stale(self) -> None:
         """还没有二维码：不算过期（没码不等于旧码），age 为 None。"""
+        self._use_shell_mode()
         with tempfile.TemporaryDirectory() as tmp:
             data = self._napcat_status_with_qr_file(Path(tmp) / "missing.png")
         self.assertFalse(data["qr_stale"])
@@ -4786,6 +4810,7 @@ class TaskApiTest(unittest.TestCase):
         引擎进程还在时，状态里要带 napcat_running，页面才能说「正在等你扫码」，
         而不是让用户以为坏了、去反复点「启动并登录」（那正是二维码风暴的起因）。
         """
+        self._use_shell_mode()
         with mock.patch("noticehub.web.webapp._Handler._napcat", return_value={"ok": False, "error": "NapCat 没在运行（连不上 http://127.0.0.1:3001）"}), \
              mock.patch("noticehub.web.webapp.napcat_admin.qr_stamp", return_value="111-222"), \
              mock.patch("noticehub.web.webapp.napcat_admin.detect_boot", return_value=None), \
@@ -4802,6 +4827,7 @@ class TaskApiTest(unittest.TestCase):
         self.assertIn("先扫码登录 QQ，登录成功后会自动读取群列表。", PAGE_SOURCE)
 
     def test_napcat_status_reports_no_engine_when_none_is_running(self) -> None:
+        self._use_shell_mode()
         with mock.patch("noticehub.web.webapp._Handler._napcat", return_value={"ok": False, "error": "NapCat 没在运行"}), \
              mock.patch("noticehub.web.webapp.napcat_admin.qr_stamp", return_value=""), \
              mock.patch("noticehub.web.webapp.napcat_admin.detect_boot", return_value=None), \
@@ -4813,6 +4839,7 @@ class TaskApiTest(unittest.TestCase):
         self.assertEqual(data["stage"], "not_installed")
 
     def test_napcat_status_reports_stopped_when_engine_installed_but_not_running(self) -> None:
+        self._use_shell_mode()
         with mock.patch("noticehub.web.webapp._Handler._napcat", return_value={"ok": False, "error": "连不上"}), \
              mock.patch("noticehub.web.webapp.napcat_admin.qr_stamp", return_value=""), \
              mock.patch("noticehub.web.webapp.napcat_admin.detect_boot", return_value={"data_dir": "C:/napcat", "boot_exe": "C:/napcat/boot.exe"}), \
@@ -4831,6 +4858,7 @@ class TaskApiTest(unittest.TestCase):
         现在报 ``running_no_api``：主按钮换成「帮我连上它」，程序自己去读配置找端口；
         也不再让用户改 .env（beta.14 就是那句提示，普通用户看不懂）。
         """
+        self._use_shell_mode()
         with mock.patch("noticehub.web.webapp._Handler._napcat", return_value={"ok": False, "error": "连不上"}), \
              mock.patch("noticehub.web.webapp.napcat_admin.qr_stamp", return_value=""), \
              mock.patch("noticehub.web.webapp.napcat_admin.detect_boot", return_value={"data_dir": "C:/napcat", "boot_exe": "C:/napcat/boot.exe"}), \
@@ -4847,6 +4875,7 @@ class TaskApiTest(unittest.TestCase):
 
     def test_napcat_status_trusts_the_port_over_running_pids(self) -> None:
         """running_pids 有假阴性；端口有监听就说明引擎活着、接口还不通＝配置问题，不能判 stopped/waiting_qr。"""
+        self._use_shell_mode()
         with mock.patch("noticehub.web.webapp._Handler._napcat", return_value={"ok": False, "error": "连不上"}), \
              mock.patch("noticehub.web.webapp.napcat_admin.qr_stamp", return_value=""), \
              mock.patch("noticehub.web.webapp.napcat_admin.detect_boot", return_value={"data_dir": "C:/napcat", "boot_exe": "C:/napcat/boot.exe"}), \
@@ -4857,6 +4886,7 @@ class TaskApiTest(unittest.TestCase):
         self.assertFalse(data["napcat_running"])
 
     def test_napcat_status_reports_error_when_api_fails_despite_open_port(self) -> None:
+        self._use_shell_mode()
         with mock.patch("noticehub.web.webapp._Handler._napcat", return_value={"ok": False, "error": "token 无效"}), \
              mock.patch("noticehub.web.webapp.napcat_admin.qr_stamp", return_value=""), \
              mock.patch("noticehub.web.webapp.napcat_admin.detect_boot", return_value=None), \
@@ -4867,6 +4897,7 @@ class TaskApiTest(unittest.TestCase):
         self.assertIn("token 无效", data["error"])
 
     def test_napcat_status_online_stage_ignores_waiting_seconds(self) -> None:
+        self._use_shell_mode()
         status = {"ok": True, "data": {"online": True, "good": True, "user_id": 7}}
         login = {"ok": True, "data": {"user_id": 7, "nickname": "me"}}
 
@@ -4885,6 +4916,7 @@ class TaskApiTest(unittest.TestCase):
 
         两句都不能再说「用手机扫下面的二维码」：码可能根本不是这个原因不出来。
         """
+        self._use_shell_mode()
         base = {"ok": False, "error": "NapCat 没在运行"}
         cases = (
             ("111-222", "已经收到二维码"),
@@ -5167,6 +5199,7 @@ class TaskApiTest(unittest.TestCase):
         self.assertIn("document.getElementById('go').onclick=run", page)
 
     def test_napcat_launch_passes_uin_and_empty_as_none(self) -> None:
+        self._use_shell_mode()
         expected = {"ok": True, "already_running": False, "pid": 12, "command": [], "profile_dir": "x", "boot": {}, "error": None}
         fake = mock.Mock()
         fake.launch.return_value = expected
@@ -5185,6 +5218,7 @@ class TaskApiTest(unittest.TestCase):
         self.assertEqual(context.exception.code, 401)
 
     def test_napcat_launch_exception_returns_json(self) -> None:
+        self._use_shell_mode()
         fake = mock.Mock()
         fake.launch.side_effect = RuntimeError("not found")
         with mock.patch("noticehub.web.webapp.napcat_admin", fake):
@@ -5207,17 +5241,19 @@ class TaskApiTest(unittest.TestCase):
                 return error.code
 
     def test_oversized_body_is_rejected(self) -> None:
+        self._use_shell_mode()
         # 超过 MAX_BODY_BYTES(64KB) 的 body 必须被拒，且服务不崩（后续请求仍可用）。
         # 两种请求各配一个「同一份内容但没超限」的孪生体：差异只有长度，
         # 所以拒绝只可能来自上限，不能来自 payload 本身不合法。
         # /api/settings 的成功路径要写 .env，给它一份临时 .env（否则小 body 也返回 400，
-        # 就分不清 400 是「超限」还是「写不了 .env」）。
+        # 就分不清 400 是「超限」还是「写不了 .env」）。内容用接口还接受的键：
+        # 自动补采的设置现在一律回 400（补采改在收件箱手动选日期），拿它当孪生体测不出上限。
         env_path = Path(self.tmp.name) / ".env"
         env_path.write_text("QQ_DIGEST_CATCHUP_HOURS=24\n", encoding="utf-8")
         self.server.settings.env_file = env_path
         cases = (
-            ("/api/settings", ('{"catchup_enabled": true, "catchup_hours": 72, "padding": "%s"}' % ("a" * (64 * 1024))).encode(),
-             b'{"catchup_enabled": true, "catchup_hours": 72}'),
+            ("/api/settings", ('{"floatball_enabled": true, "padding": "%s"}' % ("a" * (64 * 1024))).encode(),
+             b'{"floatball_enabled": true}'),
             ("/api/hosting/start", ('{"uin":"%s"}' % ("1" * (64 * 1024))).encode(),
              b'{"uin":"123"}'),
         )
@@ -5275,6 +5311,7 @@ class TaskApiTest(unittest.TestCase):
         self.assertEqual(json.loads(raw.decode("utf-8"))["ok"], False)
 
     def test_oversized_declared_body_is_refused_and_connection_closed(self) -> None:
+        self._use_shell_mode()
         # 裸 socket 实测（不能用 urllib：它一定把 body 发全，那样测不出「未读完就回应」）。
         # 声称 200KB 但只发 256 字节：服务端若先回应再关连接，就不会有 RST/截断。
         host, port = self.base.split("//", 1)[1].split(":", 1)
@@ -5302,6 +5339,7 @@ class TaskApiTest(unittest.TestCase):
         self.assertEqual(self._post_raw("/api/hosting/start", b'{"uin":"123"}'), 200)
 
     def test_empty_body_keeps_existing_semantics(self) -> None:
+        self._use_shell_mode()
         # 补上限不能顺手改语义：空 body 在 /api/settings 仍是 400，在 hosting 仍是 {}。
         self.assertEqual(self._post_raw("/api/settings", b""), 400)
         self.assertEqual(self._post_raw("/api/hosting/start", b""), 200)
@@ -6353,6 +6391,7 @@ class TaskApiTest(unittest.TestCase):
         self.assertNotRegex(without_user_links, r'@import\s+(?:url\()?\s*["\']?https?://')
 
     def test_hosting_status_and_start_stop_bridge(self) -> None:
+        self._use_shell_mode()
         fake = mock.Mock()
         fake.hosting_status.return_value = {"ok": True, "hosting_active": False, "napcat_running": False, "napcat_online": False, "user_qq_running": False}
         fake.start.return_value = {"ok": True, "steps": [], "error": None}
@@ -6365,6 +6404,7 @@ class TaskApiTest(unittest.TestCase):
         fake.start.assert_called_once_with(self.server.settings, uin=None); fake.stop.assert_called_once_with(self.server.settings)
 
     def test_hosting_module_failure_returns_json(self) -> None:
+        self._use_shell_mode()
         with mock.patch("noticehub.web.webapp.hosting", None):
             data = self._get("/api/hosting/status", "secret")
         self.assertFalse(data["ok"])
@@ -6428,6 +6468,7 @@ class TaskApiTest(unittest.TestCase):
         self.assertEqual(context.exception.code, 401)
 
     def test_napcat_install_passes_through_result(self) -> None:
+        self._use_shell_mode()
         expected = {"ok": True, "installed": True, "already_installed": False, "root": "x", "version": "v4.18.33", "bytes": 12, "error": None}
         fake = mock.Mock(); fake.install.return_value = expected
         with mock.patch("noticehub.web.webapp.napcat_admin", fake):
@@ -6443,6 +6484,7 @@ class TaskApiTest(unittest.TestCase):
 
     def test_napcat_install_job_records_progress_and_status_route_exposes_it(self) -> None:
         """安装进行中的阶段/字节数要能从 /api/napcat/install/status 读出来。"""
+        self._use_shell_mode()
         expected = {"ok": True, "installed": True, "already_installed": False, "root": "x", "version": "v4.18.33", "bytes": 4096, "error": None}
 
         def fake_install(settings, *, accept_sha256="", on_progress=None):
@@ -6477,6 +6519,7 @@ class TaskApiTest(unittest.TestCase):
             self.assertIsNone(status[key], f"{key} 没数据时必须是 null")
 
     def test_napcat_autosetup_passes_through_admin_result(self) -> None:
+        self._use_shell_mode()
         expected = {
             "ok": True,
             "steps": [{"name": "找到 NapCat", "ok": True, "detail": "F:\\NapCat"}],
@@ -6500,6 +6543,7 @@ class TaskApiTest(unittest.TestCase):
         self.assertTrue(callable(fake.auto_setup.call_args.kwargs.get("on_progress")))
 
     def test_napcat_autosetup_exception_is_reported_in_chinese(self) -> None:
+        self._use_shell_mode()
         fake = mock.Mock()
         fake.auto_setup.side_effect = RuntimeError("boom")
         with mock.patch("noticehub.web.webapp.napcat_admin", fake):
@@ -6512,6 +6556,7 @@ class TaskApiTest(unittest.TestCase):
         self.assertEqual(data["stage"], "launch_failed")
 
     def test_napcat_autosetup_without_module_reports_error(self) -> None:
+        self._use_shell_mode()
         with mock.patch("noticehub.web.webapp.napcat_admin", None):
             request = urllib.request.Request(f"{self.base}/api/napcat/autosetup", data=b"{}", headers={"X-Token": "secret", "Content-Type": "application/json"}, method="POST")
             with urllib.request.urlopen(request, timeout=5) as response:
@@ -6520,6 +6565,7 @@ class TaskApiTest(unittest.TestCase):
         self.assertIn("不可用", data["error"])
 
     def test_napcat_qrcode_prefers_admin_bytes(self) -> None:
+        self._use_shell_mode()
         png = b"\x89PNG\r\n\x1a\nnot-a-real-png"
         fake = mock.Mock()
         fake.qrcode_bytes.return_value = png
@@ -8772,6 +8818,8 @@ class SetupAdviceTests(unittest.TestCase):
             web_port=0,
             web_token="secret",
             data_dir=Path(self.tmp.name) / "data",
+            # 不读这台机器上真实桌宠的运行文件：桌宠在跑时首屏接口会去探测它的系统服务。
+            desktop_pet_runtime=str(Path(self.tmp.name) / "pet" / "standalone-runtime.json"),
         )
         self.store = Store(Path(self.tmp.name) / "advice.sqlite3")
         self.server = TaskWebServer(self.settings, self.store)
@@ -8884,6 +8932,7 @@ class NapcatHonestWiringTests(unittest.TestCase):
             web_port=0,
             data_dir=root / "data",
             env_file=root / ".env",
+            napcat_mode="shell",  # 连接、二维码和状态接口属于托管 NapCat
             napcat_qr_path=root / "qr.png",
         )
         self.handler = object.__new__(webapp._Handler)
@@ -9131,6 +9180,7 @@ class NapcatBoundedReadTests(unittest.TestCase):
             web_port=0,
             data_dir=root / "data",
             env_file=root / ".env",
+            napcat_mode="shell",
             napcat_qr_path=root / "qr.png",
             napcat_api_url="http://127.0.0.1:3001",
             napcat_api_token="secret",

@@ -100,6 +100,9 @@ class FakeScheduleHost:
     def _catchup_engine_arrived(self) -> None:
         pass
 
+    def _maybe_framework_poll(self, stamp: dt.datetime) -> None:
+        pass
+
     def _maybe_deadline_reminders(self, stamp: dt.datetime) -> None:
         pass
 

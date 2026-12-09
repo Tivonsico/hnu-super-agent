@@ -96,6 +96,7 @@ class AuditSourceTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("QQ_DIGEST_NAPCAT_API_URL", None)
             settings = Settings.from_env(env_file=self.env_file)
+            settings.napcat_mode = "shell"  # 探测本机地址再写回，是托管 NapCat 才有的做法
             settings.napcat_api_url = "http://127.0.0.1:3002"  # 模拟探测后写回
             item = _by_key(audit_config(settings))["napcat_api_url"]
         self.assertEqual(item["source"], "auto")
@@ -161,7 +162,7 @@ class AuditSnapshotTests(unittest.TestCase):
             "wechat_storage": "D:/wechat/xwechat_files",
             "napcat_api_url": "http://127.0.0.1:3002",
         }
-        items = _by_key(audit_config(Settings(), snapshot))
+        items = _by_key(audit_config(Settings(napcat_mode="shell"), snapshot))
         for key, value in snapshot.items():
             with self.subTest(key=key):
                 self.assertEqual(items[key]["source"], "auto")
