@@ -58,6 +58,7 @@ function decidePair(code, approved, button) {
   });
 }
 function refreshPair() {
+  if (document.hidden) return;
   if (!document.getElementById('pair-pending')) return;
   api('/api/pair/pending', {cache: 'no-store'}).then(function (data) {
     var list = document.getElementById('pair-pending');
@@ -92,8 +93,8 @@ function pairCard() {
   var card = el('section', 'surface hosting-settings');
   card.dataset.settingAnchor = 'mobile';
   card.setAttribute('aria-labelledby', 'pair-title');
-  card.innerHTML = `<div class="section-head"><h2 id="pair-title" class="section-title">用手机 App 看工单</h2><span id="pair-state" class="count-pill" hidden></span></div>
-    <p class="setting-note">先在手机上安装 SuperDot App，并让电脑上的 SuperDot 保持运行。下面按手机当前用的网络选一种连接方式。</p>
+  card.innerHTML = `<div class="section-head"><h2 id="pair-title" class="section-title">用手机 App 看工单（测试功能）</h2><span id="pair-state" class="count-pill" hidden></span></div>
+    <p class="setting-note">测试功能：手机 App 连接与外网访问尚在试验阶段，不影响电脑端正常使用。先在手机上安装 SuperDot App，并让电脑上的 SuperDot 保持运行。下面按手机当前用的网络选一种连接方式。</p>
     <details class="settings-extra"><summary>同一 Wi-Fi（局域网）</summary>
       <p>手机和电脑连着同一个 Wi-Fi 时，用局域网地址直接连电脑。需要手动连接时，把下面的地址复制到 App。</p>
       <label for="pair-candidate">选择网络地址</label>

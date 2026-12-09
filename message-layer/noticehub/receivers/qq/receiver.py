@@ -50,16 +50,16 @@ class _Handler(BaseHTTPRequestHandler):
         header = self.headers.get("Authorization", "")
         query = urllib.parse.urlparse(self.path).query
         params = urllib.parse.parse_qs(query)
-        if any(hmac.compare_digest(str(item), token) for item in params.get("access_token", [])):
+        if any(hmac.compare_digest(str(item).encode(), token.encode()) for item in params.get("access_token", [])):
             return True
         candidate = header[7:].strip() if header.startswith("Bearer ") else header.strip()
-        if hmac.compare_digest(candidate, token):
+        if hmac.compare_digest(candidate.encode(), token.encode()):
             return True
         body = getattr(self, "_raw_body", b"")
         signature = self.headers.get("X-Signature", "").strip()
         if signature.lower().startswith("sha1="):
             expected = hmac.new(token.encode("utf-8"), body, hashlib.sha1).hexdigest()
-            if hmac.compare_digest(signature[5:].strip().lower(), expected):
+            if hmac.compare_digest(signature[5:].strip().lower().encode(), expected.encode()):
                 return True
         names = ",".join(sorted(str(key).lower() for key in self.headers.keys()))
         LOGGER.warning(
@@ -76,6 +76,10 @@ class _Handler(BaseHTTPRequestHandler):
         return False
 
     def _respond(self, status: int, payload: dict[str, Any]) -> None:
+        if status == 204:
+            self.send_response(status)
+            self.end_headers()
+            return
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -110,7 +114,7 @@ class _Handler(BaseHTTPRequestHandler):
                     raise ValueError("unexpected EOF while reading chunk")
                 chunks.append(chunk)
                 terminator = self.rfile.read(2)
-                if terminator not in (b"\r\n", b"\n"):
+                if terminator != b"\r\n":
                     raise ValueError("invalid chunk terminator")
             return b"".join(chunks)
         length = int(self.headers.get("Content-Length") or 0)

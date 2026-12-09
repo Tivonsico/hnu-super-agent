@@ -30,6 +30,7 @@ LOGGER = logging.getLogger(__name__)
 
 AUTOSTART_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 AUTOSTART_NAME = "notice-hub"
+PACKAGED_LAUNCHER_NAME = "QQ-Notice-Hub.exe"
 QQ_EXE_NAME = "QQ.exe"
 # 32 位视图与 64 位视图都试；QQ 的卸载信息在 WOW6432Node 下。
 QQ_UNINSTALL_KEYS = (
@@ -571,11 +572,32 @@ def set_autostart(enabled: bool, *, target: Path | str | None = None) -> dict[st
         winreg = _winreg()
     except ImportError as exc:
         return {"ok": False, "enabled": bool(enabled), "target": None, "error": str(exc)}
-    exe = str(Path(target or sys.executable))
+    if enabled and target is None:
+        if os.environ.get("SUPERDOT_SOURCE_LAUNCHER") == "1":
+            launcher = Path(__file__).resolve().parents[3] / "SuperDot.cmd"
+            profile = Path(os.environ.get("SUPERDOT_LAUNCHER_HOME", "")).resolve()
+            default_profile = (Path(os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData/Local"))) / "SuperDot").resolve()
+            if profile != default_profile or os.environ.get("NOTICEHUB_ENV"):
+                return {"ok": False, "enabled": False, "target": str(launcher),
+                        "error": "自定义源码配置无法登记开机启动，请使用默认配置启动后再开启。"}
+        else:
+            launcher = Path(sys.executable).with_name(PACKAGED_LAUNCHER_NAME)
+        if not launcher.is_file():
+            return {"ok": False, "enabled": False, "target": None,
+                    "error": "找不到 SuperDot 启动器，请从完整的安装目录启动后再开启开机自启。"}
+        target = launcher
+    exe = str(Path(target)) if target is not None else None
+    command = f'"{exe}"'
+    if enabled and exe and Path(exe).suffix.lower() == ".cmd":
+        if "%" in exe:
+            return {"ok": False, "enabled": False, "target": exe,
+                    "error": "启动脚本路径包含百分号。请把源码移到普通目录后再开启开机自启。"}
+        cmd = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "cmd.exe"
+        command = f'"{cmd}" /D /S /C ""{exe}""'
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, AUTOSTART_KEY, 0, winreg.KEY_SET_VALUE) as key:
             if enabled:
-                winreg.SetValueEx(key, AUTOSTART_NAME, 0, winreg.REG_SZ, '"' + exe + '"')
+                winreg.SetValueEx(key, AUTOSTART_NAME, 0, winreg.REG_SZ, command)
             else:
                 try:
                     winreg.DeleteValue(key, AUTOSTART_NAME)
@@ -614,9 +636,18 @@ def save_prefs(settings: Any, values: dict[str, Any]) -> dict[str, Any]:
     env_file = getattr(settings, "env_file", None)
     if not env_file:
         return {"ok": False, "error": "找不到 .env 路径", "env": None}
+    autostart_result = None
+    if "autostart" in wanted:
+        enabled = bool(wanted["autostart"])
+        if enabled != bool(getattr(settings, "autostart", False)) and (os.name == "nt" or enabled):
+            autostart_result = set_autostart(enabled)
+            if autostart_result is not None and not autostart_result.get("ok"):
+                return {"ok": False, "error": autostart_result.get("error"), "env": str(env_file)}
     updates = {HOSTING_ENV_KEYS[key]: ("1" if bool(value) else "0") for key, value in wanted.items()}
     result = update_env_file(env_file, updates)
     if not result.get("ok"):
+        if autostart_result is not None:
+            set_autostart(bool(getattr(settings, "autostart", False)))
         return {"ok": False, "error": result.get("error"), "env": str(env_file)}
     attrs = {
         "quit_qq": "hosting_quit_qq",
@@ -628,7 +659,6 @@ def save_prefs(settings: Any, values: dict[str, Any]) -> dict[str, Any]:
     }
     for key, value in wanted.items():
         setattr(settings, attrs[key], bool(value))
-    autostart_result = set_autostart(bool(wanted["autostart"])) if "autostart" in wanted else None
     return {
         "ok": True,
         "error": None,

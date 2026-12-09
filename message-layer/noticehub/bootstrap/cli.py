@@ -6,6 +6,7 @@ import argparse
 import json
 import logging
 import os
+import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -76,11 +77,12 @@ def _storage_binding(settings: Settings, profile: Path) -> tuple[Path, dict[str,
 
 
 def command_run(args: argparse.Namespace) -> int:
+    source_launch = os.environ.get("SUPERDOT_SOURCE_LAUNCHER") == "1"
+    launch_env = os.environ.copy() if source_launch else None
     settings = load_settings(args)
     ensure_dirs(settings)
     from main import acquire_lock
 
-    source_launch = os.environ.get("SUPERDOT_SOURCE_LAUNCHER") == "1"
     profile = Path(os.environ["SUPERDOT_LAUNCHER_HOME"]) if source_launch else _mac_profile()
     standard_profile = ((source_launch or sys.platform == "darwin") and settings.env_file is not None
                         and settings.env_file.resolve() == (profile / ".env").resolve())
@@ -100,6 +102,8 @@ def command_run(args: argparse.Namespace) -> int:
         if standard_profile:
             path, binding = _storage_binding(settings, profile)
         service = build_service(settings)
+        if source_launch:
+            service.enable_source_controls()
         if shared_execution:
             from noticehub.execution.runtime import ensure_execution_runtime
             from noticehub.web.webapp import TaskWebServer
@@ -107,31 +111,26 @@ def command_run(args: argparse.Namespace) -> int:
             message_url = f"http://127.0.0.1:{settings.web_port}"
             token = TaskWebServer.resolve_token(settings, service.store)
 
-            def start_host():
+            from noticehub.execution.managed import ManagedExecutionHost
+            from noticehub.execution.runtime import runtime_ready
+
+            runtime = runtime_directory()
+
+            def ready():
+                return runtime_ready(runtime, message_url, settings.env_file, port)
+
+            def prepare():
+                if source_launch and not ready():
+                    from node_runtime import prepare_node
+
+                    prepare_node(profile)
                 ensure_execution_runtime(message_url=message_url, port=port, model_env_file=settings.env_file,
                                          execution_token=settings.execution_token, web_token=token)
 
-            if source_launch:
-                from node_runtime import prepare_node
-                from noticehub.execution.managed import ManagedExecutionHost
-                from noticehub.execution.runtime import runtime_ready
-
-                runtime = runtime_directory()
-
-                def ready():
-                    return runtime_ready(runtime, message_url, settings.env_file, port)
-
-                def prepare():
-                    if not ready():
-                        prepare_node(profile)
-                    start_host()
-
-                Path(settings.execution_data_root).mkdir(parents=True, exist_ok=True)
-                managed = ManagedExecutionHost(settings.execution_url, settings.execution_token, prepare, ready)
-                service.execution = service.package_watchdog.execution = managed
-                managed.connect()
-            else:
-                start_host()
+            Path(settings.execution_data_root).mkdir(parents=True, exist_ok=True)
+            managed = ManagedExecutionHost(settings.execution_url, settings.execution_token, prepare, ready)
+            service.execution = service.package_watchdog.execution = managed
+            managed.connect()
         if standard_profile and not path.exists():
             pending = path.with_suffix(".tmp")
             pending.write_text(json.dumps(binding, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -142,6 +141,18 @@ def command_run(args: argparse.Namespace) -> int:
         service.run_forever(poll_seconds=args.poll)
     finally:
         lock.close()
+    if source_launch and service.source_action == "restart":
+        options = ({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt"
+                   else {"start_new_session": True})
+        command = [sys.executable, str(PROJECT_ROOT / "main.py"),
+                   "--env", str(settings.env_file.resolve()), "run"]
+        if args.poll is not None:
+            command.extend(["--poll", str(args.poll)])
+        try:
+            subprocess.Popen(command, env=launch_env, stdin=subprocess.DEVNULL, **options)
+        except OSError:
+            logging.getLogger("main").exception("无法重新启动 SuperDot，请重新打开启动器。")
+            return 1
     return 0
 
 

@@ -1,0 +1,8 @@
+{
+  "name": "superdot-desktop-pet",
+  "private": true,
+  "dependencies": {
+    "dsh-pet": "0.4.9",
+    "esbuild": "0.28.2"
+  }
+}

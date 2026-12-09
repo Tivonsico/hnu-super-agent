@@ -12,7 +12,10 @@ import tempfile
 import threading
 import zipfile
 from pathlib import Path
+from urllib.error import URLError
 from urllib.request import urlopen
+
+from noticehub.platform.npm import install_locked_dependencies
 
 VERSION = "24.21.0"
 # https://nodejs.org/dist/v24.21.0/SHASUMS256.txt
@@ -22,6 +25,7 @@ SHA256 = {
     ("win", "arm64"): "8779b1bde1d39f8d420e3b57aa657b39891af434d3de44a919044cec06785921",
     ("win", "x64"): "158f7685b44de51f6c0df1d153526cbcd3e1bc739a8dfc607721cef75de9e541",
 }
+NODE_DOWNLOADS = ("https://nodejs.org/dist", "https://cdn.npmmirror.com/binaries/node")
 INSTALL_LOCK = threading.Lock()
 DSH = Path(__file__).with_name("dsh")
 
@@ -59,11 +63,21 @@ def _download_node(profile: Path) -> Path:
     with tempfile.TemporaryDirectory(dir=cache) as name:
         stage = Path(name)
         archive = stage / filename
-        with urlopen(f"https://nodejs.org/dist/v{VERSION}/{filename}", timeout=60) as source, archive.open("wb") as output:
-            shutil.copyfileobj(source, output)
-        with archive.open("rb") as source:
-            if hashlib.file_digest(source, "sha256").hexdigest() != digest:
-                raise RuntimeError("Node 下载文件校验失败，请重新启动 SuperDot。")
+        failures = []
+        sources = NODE_DOWNLOADS[::-1] if os.environ.get("SUPERDOT_DOWNLOAD_MIRROR") == "cn" else NODE_DOWNLOADS
+        for base in sources:
+            try:
+                with urlopen(f"{base}/v{VERSION}/{filename}", timeout=20) as source, archive.open("wb") as output:
+                    shutil.copyfileobj(source, output)
+            except (URLError, TimeoutError, ConnectionError) as exc:
+                failures.append(f"{base}：{exc}")
+                continue
+            with archive.open("rb") as source:
+                if hashlib.file_digest(source, "sha256").hexdigest() == digest:
+                    break
+            failures.append(f"{base}：SHA-256 校验失败")
+        else:
+            raise RuntimeError("Node 下载失败，请检查网络后重新启动 SuperDot。\n" + "\n".join(failures))
         if system == "win":
             with zipfile.ZipFile(archive) as package:
                 package.extractall(stage)
@@ -108,8 +122,7 @@ def prepare_node(profile: Path) -> None:
                 staged.mkdir()
                 shutil.copy2(lockfile, staged)
                 shutil.copy2(DSH / "package.json", staged)
-                subprocess.run([str(node), str(_npm(node)), "ci", "--no-audit", "--no-fund"],
-                               cwd=staged, check=True)
+                install_locked_dependencies([str(node), str(_npm(node))], staged)
                 subprocess.run([str(node), str(staged / cli), "--version"], check=True)
                 if target.exists():
                     shutil.rmtree(target)

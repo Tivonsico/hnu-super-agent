@@ -27,6 +27,18 @@ LOGGER = logging.getLogger("noticehub.storage.sqlite.store")
 
 SCHEMA_VERSION = 3
 
+_SELECT_TASK = """
+SELECT tasks.*,
+       coalesce((SELECT detail FROM task_events
+                 WHERE task_id = tasks.id AND event = 'candidate_detected'
+                 ORDER BY id DESC LIMIT 1), '') AS candidate_detail,
+       (SELECT coalesce(nullif(source_text, ''), content, '') FROM messages
+        WHERE msg_id = tasks.task_key AND tasks.task_key <> '') AS source_text,
+       coalesce((SELECT summary FROM tasks AS duplicate
+                 WHERE duplicate.id = tasks.duplicate_of), '') AS duplicate_summary
+FROM tasks
+""".strip()
+
 TASK_STATUSES = frozenset({"candidate", "open", "done", "dismissed", "expired"})
 
 # 唯一一份「分类 → 重要度」定义：摘要侧也必须拿到这个对象本身，不能各存一份字面量。
@@ -38,6 +50,7 @@ MESSAGE_COLUMN_MIGRATIONS: tuple[str, ...] = (
     "account_id TEXT NOT NULL DEFAULT ''",
     "sender_role TEXT NOT NULL DEFAULT ''",
     "message_kind TEXT NOT NULL DEFAULT 'text'",
+    "capture_origin TEXT",
     "package_managed INTEGER NOT NULL DEFAULT 0",
     "history_only INTEGER NOT NULL DEFAULT 0",
 )
@@ -426,12 +439,13 @@ class Store(WorkOrderRepository):
     # -------------------------------------------------------- 连接与初始化
 
     @contextmanager
-    def _connect(self) -> Iterator[sqlite3.Connection]:
+    def _connect(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
         connection = sqlite3.connect(self.path, timeout=15)
         connection.row_factory = sqlite3.Row
         try:
-            connection.execute("PRAGMA journal_mode=WAL")
             connection.execute("PRAGMA foreign_keys=ON")
+            if write:
+                connection.execute("BEGIN IMMEDIATE")
             yield connection
             connection.commit()
         except BaseException:
@@ -454,6 +468,7 @@ class Store(WorkOrderRepository):
         if version < SCHEMA_VERSION and self.path.is_file() and self.path.stat().st_size:
             self._backup_before_schema_upgrade(version)
         with self._connect() as connection:
+            connection.execute("PRAGMA journal_mode=WAL")
             connection.executescript(
                 SCHEMA + message_packages.SCHEMA + package_delivery.SCHEMA
                 + raw_records.SCHEMA + frontend_attachments.SCHEMA
@@ -636,6 +651,7 @@ class Store(WorkOrderRepository):
         raw_metadata: dict[str, Any] | None = None,
         subscribed_qq: bool = False,
         history_only: bool = False,
+        capture_origin: str = "live",
         _catchup_transaction: tuple[sqlite3.Connection, list[dict]] | None = None,
     ) -> bool:
         key = str(msg_id or "").strip()
@@ -663,14 +679,14 @@ class Store(WorkOrderRepository):
             "sender_role": str(sender_role or ""),
             "message_kind": str(message_kind or "text"),
         }
-        transaction = nullcontext(_catchup_transaction[0]) if _catchup_transaction else self._connect()
+        transaction = nullcontext(_catchup_transaction[0]) if _catchup_transaction else self._connect(write=True)
         with transaction as connection:
             cursor = connection.execute(
                 "INSERT OR IGNORE INTO messages"
                 " (msg_id, source, event, group_id, group_name, sender_id, sender_name,"
-                " ts, received_at, content, source_text, account_id, sender_role, message_kind, router_eligible, history_only)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (*record.values(), int(route_to_router), int(history_only)),
+                " ts, received_at, content, source_text, account_id, sender_role, message_kind, capture_origin, router_eligible, history_only)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (*record.values(), capture_origin, int(route_to_router), int(history_only)),
             )
             inserted = cursor.rowcount > 0
             if inserted:
@@ -758,8 +774,7 @@ class Store(WorkOrderRepository):
         if not records:
             return set()
         inserted: list[dict] = []
-        with self._connect() as connection:
-            connection.execute("BEGIN IMMEDIATE")
+        with self._connect(write=True) as connection:
             group_id = records[0]["group_id"]
             account_id = records[0].get("account_id", "")
             source = records[0].get("source") or "onebot"
@@ -825,15 +840,13 @@ class Store(WorkOrderRepository):
             values[KEYWORD_LIBRARY_EXPANDED] = True
         if qq_rule is not None:
             values[RULE_KEY] = parse_rule(qq_rule)
-        with self._connect() as connection:
-            connection.execute("BEGIN IMMEDIATE")
+        with self._connect(write=True) as connection:
             connection.executemany("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
                                    [(key, json.dumps(value, ensure_ascii=False)) for key, value in values.items()])
         return screening
 
     def seal_message_packages(self, now: Any) -> int:
-        with self._connect() as connection:
-            connection.execute("BEGIN IMMEDIATE")
+        with self._connect(write=True) as connection:
             return message_packages.seal_due(connection, iso(now))
 
     def next_package_delivery(self, now: Any = None) -> str | None:
@@ -841,11 +854,11 @@ class Store(WorkOrderRepository):
             return package_delivery.next_pending(connection, iso(now if now is not None else now_local()))
 
     def acknowledge_package_delivery(self, package_id: str, receipt: dict, now: Any) -> bool:
-        with self._connect() as connection:
+        with self._connect(write=True) as connection:
             return package_delivery.acknowledge(connection, package_id, receipt, iso(now))
 
     def record_package_delivery_failure(self, package_id: str, error: str, now: Any) -> None:
-        with self._connect() as connection:
+        with self._connect(write=True) as connection:
             package_delivery.record_failure(connection, package_id, error, iso(now))
 
     def package_delivery_status(self) -> dict:
@@ -871,9 +884,11 @@ class Store(WorkOrderRepository):
         with self._connect() as connection:
             return raw_records.read_package(connection, package_id, confirmed_user_senders=self.confirmed_user_senders)
 
-    def read_raw_in_batch(self, raw_ids: list[str]) -> dict:
+    def read_raw_in_batch(self, raw_ids: list[str], *, packaged_only: bool = False) -> dict:
         with self._connect() as connection:
-            return raw_records.read_raw_in_batch(connection, raw_ids, confirmed_user_senders=self.confirmed_user_senders)
+            return raw_records.read_raw_in_batch(
+                connection, raw_ids, confirmed_user_senders=self.confirmed_user_senders, packaged_only=packaged_only,
+            )
 
     def package_conversations(self, package_ids: list[str]) -> dict[str, dict[str, str]]:
         ids = list(dict.fromkeys(package_ids))
@@ -908,11 +923,11 @@ class Store(WorkOrderRepository):
         with self._connect() as connection:
             return message_packages.list_sealed(connection)
 
-    def archive_inbox_entries(self, entries: list[tuple[int, str]]) -> None:
-        with self._connect() as connection:
-            connection.executemany(
-                "INSERT OR IGNORE INTO inbox_archive(entry_kind,entry_id) VALUES (?,?)", entries
-            )
+    def archive_inbox_entries(self, entries: list[tuple[int, str]], *, archived: bool = True) -> None:
+        sql = ("INSERT OR IGNORE INTO inbox_archive(entry_kind,entry_id) VALUES (?,?)" if archived else
+               "DELETE FROM inbox_archive WHERE entry_kind=? AND entry_id=?")
+        with self._connect(write=True) as connection:
+            connection.executemany(sql, entries)
 
     def inbox_feed(self, *, source: str, q: str, limit: int, offset: int, day: str = "", package_id: str = "", msg_id: str = "", archived: bool = False) -> list[dict]:
         source_sql, source_params = self._inbox_source_filter(source) if source else ("1", [])
@@ -956,6 +971,7 @@ class Store(WorkOrderRepository):
 
                 )
                 SELECT e.entry_id,e.stamp,e.is_package,a.entry_id AS archived_id,p.payload,p.sealed_at,p.trigger_msg_id,
+                    COALESCE(trigger.capture_origin,m.capture_origin) AS capture_origin,
                     COALESCE(p.group_id,m.group_id) AS group_id,
                     COALESCE(p.group_name, NULLIF(NULLIF(m.group_name, ''), m.group_id),
                              CASE WHEN substr(m.group_id, 1, 8) = 'private:' THEN m.sender_name END, '') AS group_name,
@@ -971,6 +987,7 @@ class Store(WorkOrderRepository):
                 LEFT JOIN package_delivery AS d ON e.is_package IN (1,2) AND d.package_id=e.entry_id
                 LEFT JOIN package_delivery_retry AS dr ON dr.package_id=d.package_id
                 LEFT JOIN messages AS m ON e.is_package=0 AND m.msg_id=e.entry_id
+                LEFT JOIN messages AS trigger ON trigger.msg_id=p.trigger_msg_id
                 LEFT JOIN inbox_marks AS k ON k.msg_id=m.msg_id
                 LEFT JOIN router_inbox AS r ON r.msg_id=m.msg_id
                 WHERE (? OR (a.entry_id IS NOT NULL)=?)
@@ -1028,6 +1045,7 @@ class Store(WorkOrderRepository):
             items.append({
                 "package_id": row["entry_id"] if sealed else None,
                 "trigger_msg_id": row["trigger_msg_id"],
+                "capture_origin": row["capture_origin"],
                 "msg_id": row["msg_id"],
                 "title": content.strip().split("\n", 1)[0].strip()[:180],
                 "source": platform,
@@ -1064,7 +1082,7 @@ class Store(WorkOrderRepository):
         if not keys:
             return 0
         stamp = iso(now_local())
-        with self._connect() as connection:
+        with self._connect(write=True) as connection:
             connection.executemany(
                 "INSERT OR IGNORE INTO processed (msg_id, digest_id, processed_at)"
                 " SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM messages WHERE msg_id = ?)",
@@ -1096,7 +1114,7 @@ class Store(WorkOrderRepository):
     ) -> int:
         items = list(payload) if isinstance(payload, (list, tuple)) else []
         created = iso(now_local())
-        with self._connect() as connection:
+        with self._connect(write=True) as connection:
             cursor = connection.execute(
                 "INSERT INTO digests"
                 " (kind, window_start, window_end, item_count, message_count, llm_used,"
@@ -1205,7 +1223,7 @@ class Store(WorkOrderRepository):
         limit = _as_int(max_attempts, 1)
         cooldown = _as_float(retry_seconds, 0.0)
         stamp = iso(now_local())
-        with self._connect() as connection:
+        with self._connect(write=True) as connection:
             row = connection.execute(
                 "SELECT id, status, attempts, updated_at FROM deliveries"
                 " WHERE dedupe_key = ? AND channel = ? AND target = ?",
@@ -1238,7 +1256,7 @@ class Store(WorkOrderRepository):
     def mark_delivery(self, delivery_id: Any, *, ok: Any, error: str = "") -> int:
         """按 id 更新投递状态，返回实际改动行数（0 表示这个 id 不存在）。"""
         status = "sent" if ok else "failed"
-        with self._connect() as connection:
+        with self._connect(write=True) as connection:
             changed = connection.execute(
                 "UPDATE deliveries SET status = ?, last_error = ?, updated_at = ? WHERE id = ?",
                 (status, str(error or "")[:500], iso(now_local()), _as_int(delivery_id)),
@@ -1252,7 +1270,7 @@ class Store(WorkOrderRepository):
     def increment_delivery_attempt(self, delivery_id: Any) -> int:
         key = _as_int(delivery_id)
         stamp = iso(now_local())
-        with self._connect() as connection:
+        with self._connect(write=True) as connection:
             row = connection.execute(
                 "SELECT attempts FROM deliveries WHERE id = ?", (key,)
             ).fetchone()
@@ -1330,12 +1348,45 @@ class Store(WorkOrderRepository):
         payload = {}
         for key in ("salt_1", "salt_2", "frame_index", "last_created_at"):
             payload[key] = max(0, _as_int(source.get(key)))
-        with self._connect() as connection:
+        with self._connect(write=True) as connection:
             connection.execute(
                 "INSERT OR REPLACE INTO dingtalk_sync (key, value, updated_at)"
                 " VALUES ('wal_state', ?, ?)",
                 (_json_text(payload), iso(now_local())),
             )
+
+    def latest_chaoxing_work(self, course_id: str, work_id: str) -> dict | None:
+        revision = work_id + ":revision:"
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT msg_id, content FROM messages WHERE source='chaoxing' AND event='WORK_DUE'"
+                " AND group_id=? AND (msg_id=? OR substr(msg_id,1,?)=?) ORDER BY rowid DESC LIMIT 1",
+                (course_id, work_id, len(revision), revision),
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def complete_chaoxing_work(self, msg_id: str, previous: str, content: str) -> None:
+        with self._connect(write=True) as connection:
+            changed = connection.execute(
+                "UPDATE messages SET content=? WHERE msg_id=? AND source='chaoxing'"
+                " AND event='WORK_DUE' AND content=?", (content, msg_id, previous),
+            ).rowcount
+            if changed:
+                connection.execute(
+                    "UPDATE raw_records SET content=? WHERE raw_id=? AND parent_msg_id=?"
+                    " AND kind='text' AND source='chaoxing' AND content=?",
+                    (content, msg_id, msg_id, previous),
+                )
+
+    def packaged_chaoxing_notices(self, course_id: str) -> list[dict]:
+        """返回实际触发消息包的旧通知，供升级时核对作业来源。"""
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT m.msg_id, m.content FROM message_packages p JOIN messages m ON m.msg_id=p.trigger_msg_id"
+                " WHERE p.source='chaoxing' AND p.group_id=? AND m.event='NOTICE_CREATE'",
+                (course_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     def chaoxing_sync_state(self) -> dict[str, Any]:
         with self._connect() as connection:
@@ -1362,7 +1413,7 @@ class Store(WorkOrderRepository):
                 truncated += dropped
                 LOGGER.warning("超星同步状态 %s 共 %d 条，只保存最近 1000 条，截掉 %d 条", key, len(items), dropped)
             payload[key] = items[-1000:]
-        with self._connect() as connection:
+        with self._connect(write=True) as connection:
             connection.execute(
                 "INSERT OR REPLACE INTO dingtalk_sync (key, value, updated_at)"
                 " VALUES ('chaoxing_state', ?, ?)",
@@ -1380,7 +1431,7 @@ class Store(WorkOrderRepository):
         method: str = "",
         task_id: Any = None,
     ) -> None:
-        with self._connect() as connection:
+        with self._connect(write=True) as connection:
             connection.execute(
                 "INSERT OR REPLACE INTO inbox_marks"
                 " (msg_id, verdict, reason, method, classified_at, task_id)"
@@ -1518,7 +1569,7 @@ class Store(WorkOrderRepository):
     def save_digest_match(
         self, msg_id: str, *, verdict: str, reason: str, task_defaults: dict[str, Any],
     ) -> bool:
-        with self._connect() as connection:
+        with self._connect(write=True) as connection:
             result = connection.execute(
                 "INSERT INTO inbox_marks (msg_id, verdict, reason, method, classified_at, task_defaults, task_id)"
                 " SELECT m.msg_id, ?, ?, 'digest', ?, ?, t.id FROM messages AS m"
@@ -1611,10 +1662,8 @@ class Store(WorkOrderRepository):
             state = "open"
         stamp = iso(now_local())
         score = _as_float(confidence)
-        with (self._connect() if _connection is None else nullcontext(_connection)) as connection:
+        with (self._connect(write=True) if _connection is None else nullcontext(_connection)) as connection:
             if inbox_msg_id:
-                if _connection is None:
-                    connection.execute("BEGIN IMMEDIATE")
                 mark = connection.execute(
                     "SELECT task_id FROM inbox_marks WHERE msg_id = ?", (inbox_msg_id,)
                 ).fetchone()
@@ -1702,10 +1751,8 @@ class Store(WorkOrderRepository):
             list(fields.values()) + [_as_int(task_id)],
         )
 
-    def _task_row(self, connection: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
+    def _task_row(self, row: sqlite3.Row) -> dict[str, Any]:
         data = dict(row)
-        task_id = _as_int(data.get("id"))
-        key = str(data.get("task_key") or "")
         data["groups"] = _json_list(data.get("groups"))
         data["details"] = _json_list(data.get("details"))
         data["condition"] = data.pop("condition_text", "")
@@ -1716,49 +1763,17 @@ class Store(WorkOrderRepository):
         data["importance"] = _as_int(data.get("importance"), 3)
         data["digest_id"] = _as_int(data.get("digest_id"))
         data["confidence"] = _as_float(data.get("confidence"))
-        data["candidate_detail"] = self._candidate_detail(connection, task_id)
-        data["source_text"] = self._task_source_text(connection, key)
-        data["duplicate_summary"] = self._duplicate_summary(connection, data["duplicate_of"])
         return data
-
-    @staticmethod
-    def _candidate_detail(connection: sqlite3.Connection, task_id: int) -> str:
-        row = connection.execute(
-            "SELECT detail FROM task_events WHERE task_id = ? AND event = 'candidate_detected'"
-            " ORDER BY id DESC LIMIT 1",
-            (task_id,),
-        ).fetchone()
-        return str(row["detail"] or "") if row is not None else ""
-
-    @staticmethod
-    def _task_source_text(connection: sqlite3.Connection, task_key: str) -> str | None:
-        if not task_key:
-            return None
-        row = connection.execute(
-            "SELECT source_text, content FROM messages WHERE msg_id = ? LIMIT 1", (task_key,)
-        ).fetchone()
-        if row is None:
-            return None
-        return str(row["source_text"] or row["content"] or "")
-
-    @staticmethod
-    def _duplicate_summary(connection: sqlite3.Connection, duplicate_of: int) -> str:
-        if not duplicate_of:
-            return ""
-        row = connection.execute(
-            "SELECT summary FROM tasks WHERE id = ?", (duplicate_of,)
-        ).fetchone()
-        return str(row["summary"] or "") if row is not None else ""
 
     # -------------------------------------------------------- 待办：读取
 
     def get_task(self, task_id: Any) -> dict[str, Any] | None:
         key = _as_int(task_id)
         with self._connect() as connection:
-            row = connection.execute("SELECT * FROM tasks WHERE id = ?", (key,)).fetchone()
+            row = connection.execute(_SELECT_TASK + " WHERE id = ?", (key,)).fetchone()
             if row is None:
                 return None
-            return self._task_row(connection, row)
+            return self._task_row(row)
 
     def list_tasks(
         self,
@@ -1775,7 +1790,7 @@ class Store(WorkOrderRepository):
             params.extend(filters)
         elif not include_done:
             clauses.append("status = 'open'")
-        sql = "SELECT * FROM tasks"
+        sql = _SELECT_TASK
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
         sql += (
@@ -1785,7 +1800,7 @@ class Store(WorkOrderRepository):
         params.append(-1 if limit is None else _as_int(limit))
         with self._connect() as connection:
             rows = connection.execute(sql, params).fetchall()
-            return [self._task_row(connection, row) for row in rows]
+            return [self._task_row(row) for row in rows]
 
     def list_open_tasks(self, *, limit: int = 800) -> list[dict[str, Any]]:
         return self.list_tasks(statuses=("open",), limit=limit)
@@ -1871,7 +1886,7 @@ class Store(WorkOrderRepository):
             raise ValueError("紧急覆盖值必须是 true、false 或 null")
         stored = None if value is None else (1 if value else 0)
         key = _as_int(task_id)
-        with self._connect() as connection:
+        with self._connect(write=True) as connection:
             row = connection.execute("SELECT * FROM tasks WHERE id = ?", (key,)).fetchone()
             if row is None:
                 return {"ok": False, "error": "任务不存在"}
@@ -1879,14 +1894,14 @@ class Store(WorkOrderRepository):
                 "UPDATE tasks SET urgent_override = ?, updated_at = ? WHERE id = ?",
                 (stored, iso(now_local()), key),
             )
-            fresh = connection.execute("SELECT * FROM tasks WHERE id = ?", (key,)).fetchone()
-            return {**self._task_row(connection, fresh), "ok": True}
+            fresh = connection.execute(_SELECT_TASK + " WHERE id = ?", (key,)).fetchone()
+            return {**self._task_row(fresh), "ok": True}
 
     def set_task_pinned(self, task_id: Any, value: Any) -> dict[str, Any]:
         if type(value) is not bool:
             raise ValueError("置顶值必须是 true 或 false")
         key = _as_int(task_id)
-        with self._connect() as connection:
+        with self._connect(write=True) as connection:
             row = connection.execute("SELECT * FROM tasks WHERE id = ?", (key,)).fetchone()
             if row is None:
                 return {"ok": False, "error": "任务不存在"}
@@ -1896,8 +1911,8 @@ class Store(WorkOrderRepository):
                 "UPDATE tasks SET pinned = ?, updated_at = ? WHERE id = ?",
                 (1 if value else 0, iso(now_local()), key),
             )
-            fresh = connection.execute("SELECT * FROM tasks WHERE id = ?", (key,)).fetchone()
-            return {**self._task_row(connection, fresh), "ok": True}
+            fresh = connection.execute(_SELECT_TASK + " WHERE id = ?", (key,)).fetchone()
+            return {**self._task_row(fresh), "ok": True}
 
     def apply_task_action(self, task_id: Any, action: str, *, detail: Any = "") -> bool:
         name = str(action or "").strip().lower()
@@ -1905,7 +1920,7 @@ class Store(WorkOrderRepository):
             raise ValueError("不支持的任务动作: %s" % name)
         key = _as_int(task_id)
         stamp = iso(now_local())
-        with self._connect() as connection:
+        with self._connect(write=True) as connection:
             row = connection.execute("SELECT * FROM tasks WHERE id = ?", (key,)).fetchone()
             if row is None:
                 return False
@@ -1977,7 +1992,7 @@ class Store(WorkOrderRepository):
         stamp = iso(when) if when is not None else ""
         if not stamp:
             stamp = iso(now_local())
-        with self._connect() as connection:
+        with self._connect(write=True) as connection:
             row = connection.execute(
                 "SELECT status FROM tasks WHERE id = ?", (key,)
             ).fetchone()
@@ -2032,7 +2047,7 @@ class Store(WorkOrderRepository):
             raise ValueError("不支持的纠错类型: %s" % correction)
         key = _as_int(task_id)
         stamp = iso(now_local())
-        with self._connect() as connection:
+        with self._connect(write=True) as connection:
             row = connection.execute("SELECT * FROM tasks WHERE id = ?", (key,)).fetchone()
             if row is None:
                 return False
@@ -2236,7 +2251,7 @@ class Store(WorkOrderRepository):
         if not cleaned:
             return 0
         stamp = iso(now_local())
-        with self._connect() as connection:
+        with self._connect(write=True) as connection:
             connection.executemany(
                 "INSERT INTO group_names (group_id, name, updated_at) VALUES (?, ?, ?)"
                 " ON CONFLICT(group_id) DO UPDATE SET"
@@ -2267,7 +2282,7 @@ class Store(WorkOrderRepository):
     def mark_notice_read(self, notice_id: str) -> None:
         if not isinstance(notice_id, str) or not notice_id.strip() or len(notice_id) > 512:
             raise ValueError("无效的通知编号")
-        with self._connect() as connection:
+        with self._connect(write=True) as connection:
             connection.execute("INSERT OR IGNORE INTO read_workbench_notices(id) VALUES (?)", (notice_id,))
 
     def unread_notices(self, items: list[dict]) -> list[dict]:
@@ -2304,7 +2319,7 @@ class Store(WorkOrderRepository):
         return str(row["value"])
 
     def meta_set(self, key: str, value: Any) -> None:
-        with self._connect() as connection:
+        with self._connect(write=True) as connection:
             connection.execute(
                 "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
                 (str(key or ""), str(value)),
@@ -2313,7 +2328,7 @@ class Store(WorkOrderRepository):
     def prune(self, *, retention_days: int | None = None) -> int:
         days = _as_int(retention_days) if retention_days else self.retention_days
         cutoff = iso(now_local() - dt.timedelta(days=days))
-        with self._connect() as connection:
+        with self._connect(write=True) as connection:
             expired = (
                 "received_at < ? AND history_only=0 AND NOT EXISTS (SELECT 1 FROM router_inbox AS r"
                 " WHERE r.msg_id=messages.msg_id AND (r.decision='pending'"

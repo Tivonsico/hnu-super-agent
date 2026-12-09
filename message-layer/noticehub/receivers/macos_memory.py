@@ -555,30 +555,31 @@ def _bundle_files() -> dict[str, str]:
     }
 
 
-def ensure_child_bundle() -> Path:
-    """把扫描端落成临时目录里的三个纯标准库文件，返回入口脚本路径。
+_CHILD_BUNDLE_LOCK = threading.Lock()
+_child_bundle: Path | None = None
 
-    放在临时目录而不是项目目录，是为了绕开 TCC：root 子进程读 ~/Desktop 会被拒，
-    读临时目录不会。文件内容变过就重写，保证跑的是当前这份逻辑。
-    这个目录里的脚本会以管理员身份运行，所以只允许本机当前用户读写。
-    """
-    target = Path(tempfile.gettempdir()) / BUNDLE_DIR_NAME
-    if target.is_symlink():
-        target.unlink()  # 被人换成链接就删掉重建，绝不往链接指向的地方写
-    target.mkdir(parents=True, exist_ok=True)
-    os.chmod(target, 0o700)
-    for name, source in _bundle_files().items():
-        path = target / name
-        if path.is_symlink():
-            path.unlink()
-        try:
-            if path.is_file() and path.read_text(encoding="utf-8") == source:
+
+def ensure_child_bundle() -> Path:
+    """Keep the privileged entry point in a private, randomly named directory."""
+    global _child_bundle
+    parent = Path(tempfile.gettempdir())
+    with _CHILD_BUNDLE_LOCK:
+        target = _child_bundle
+        if target is None or target.parent != parent or target.is_symlink() or not target.is_dir():
+            target = _child_bundle = Path(tempfile.mkdtemp(prefix=BUNDLE_DIR_NAME + "-", dir=parent))
+        for name, source in _bundle_files().items():
+            path = target / name
+            if not path.is_symlink() and path.is_file() and path.read_text(encoding="utf-8") == source:
                 continue
-        except OSError:
-            pass
-        path.write_text(source, encoding="utf-8")
-        os.chmod(path, 0o600)
-    return target / "run.py"
+            fd, temporary = tempfile.mkstemp(prefix="bundle-", dir=target)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    handle.write(source)
+                os.replace(temporary, path)
+            finally:
+                if os.path.exists(temporary):
+                    os.unlink(temporary)
+        return target / "run.py"
 
 
 def _child_python() -> str:
@@ -595,7 +596,7 @@ def _child_python() -> str:
 def scan_command(pids: Sequence[int], max_bytes: int = DEFAULT_MAX_BYTES) -> str:
     """管理员子进程要跑的那条 shell 命令（一条命令扫完所有 PID，只弹一次授权框）。"""
     args = "".join(" --pid %d" % int(pid) for pid in pids)
-    return "%s %s%s --max-bytes %d" % (
+    return "%s -I %s%s --max-bytes %d" % (
         shlex.quote(_child_python()),
         shlex.quote(str(ensure_child_bundle())),
         args,
@@ -646,9 +647,9 @@ def scan_process_elevated(
         raise MemoryAccessDenied(
             "%s：上一次授权还在等系统响应，先等那个弹窗（或关掉它）再点一次" % ELEVATION_MESSAGE
         )
-    command = scan_command(pids, int(max_bytes))
     started = time.monotonic()
     try:
+        command = scan_command(pids, int(max_bytes))
         if progress is not None:
             progress("等待 macOS 管理员授权读取微信进程内存")
         try:

@@ -16,6 +16,8 @@ from urllib.error import URLError
 from urllib.request import ProxyHandler, build_opener
 from urllib.parse import urlsplit
 
+from noticehub.platform.npm import install_locked_dependencies
+
 PROJECT = Path(__file__).resolve().parents[2]
 BUILD = PROJECT / "packaging" / "execution"
 DEFAULT_PORT = 18765
@@ -78,7 +80,7 @@ def _prepare(root, message_url):
             shutil.copyfile(BUILD / file, tools / file)
         npm_js = os.environ.get("SUPERDOT_NPM_CLI")
         npm = ["node", npm_js] if npm_js else [shutil.which("npm") or "npm"]
-        subprocess.run([*npm, "ci", "--no-fund", "--no-audit"], cwd=tools, check=True)
+        install_locked_dependencies(npm, tools)
         marker.write_text(digest)
     # Keep installed package paths stable for existing DSH profiles across source moves.
     destinations = {package: tools / "hnu-execution", dssa: tools / dssa.name}
@@ -87,7 +89,7 @@ def _prepare(root, message_url):
         output = destinations[source] / "lib/plugin.mjs"
         output.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(["node", str(BUILD / "build-plugin.mjs"), str(tools), str(source / entry),
-                        str(output), str(package), str(PROJECT.parent / "storage-layer/src")], check=True)
+                        str(output)], check=True)
         for name in ("prompts", "skills", "locale"):
             if (source / name).is_dir():
                 shutil.copytree(source / name, output.parent.parent / name, dirs_exist_ok=True)
@@ -234,7 +236,7 @@ def ensure_execution_runtime(runtime_dir=None, *, message_url, port=DEFAULT_PORT
             env_names = {name.upper() for name in env_names} | {"COMSPEC", "PATHEXT", "LOCALAPPDATA", "APPDATA"}
         env = {k: v for k, v in os.environ.items() if k in env_names}
         env.update(DSH_HOME=str(root / "dsh"), SUPERDOT_RUNTIME_ID=expected["id"],
-                   SUPERDOT_CALLBACK_TOKEN_FILE=str(root / "callback.token"))
+                   SUPERDOT_CALLBACK_TOKEN_FILE=str(root / "callback.token"), DSH_PERMISSION_MODE="workspace-write")
         if model_path:
             env["SUPERDOT_MODEL_ENV_FILE"] = str(model_path)
         endpoint_file = root / "model-endpoint.txt"
@@ -255,7 +257,8 @@ def ensure_execution_runtime(runtime_dir=None, *, message_url, port=DEFAULT_PORT
         with open(os.open(log, os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o600), "ab") as output:
             process = subprocess.Popen([*cli, "web", "--patch", str(patch), "--host", "127.0.0.1",
                                         "--port", str(port), "--no-open"], cwd=root, env=env,
-                                       stdin=subprocess.DEVNULL, stdout=output, stderr=output, start_new_session=os.name != "nt")
+                                       stdin=subprocess.DEVNULL, stdout=output, stderr=output, start_new_session=os.name != "nt",
+                                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         for _ in range(180):
             if _identity(url, expected):
                 (root / "host.pid").write_text(str(process.pid))

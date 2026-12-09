@@ -81,12 +81,14 @@ class ProductRequestMixin:
         if self._product_host_allowed():
             self._json(200, self.server.desktop_pet.status())
 
-    def _desktop_pet_local(self) -> bool:
+    def _is_local_workbench(self) -> bool:
         try:
             host = urllib.parse.urlsplit("//" + self.headers.get("Host", "")).hostname
         except ValueError:
             host = None
-        return self.client_address[0] in {"127.0.0.1", "::1"} and host in {"127.0.0.1", "localhost", "::1"}
+        peer = getattr(self, "client_address", ())
+        return bool(peer and peer[0] in {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
+                    and host in {"127.0.0.1", "localhost", "::1"})
 
     def _route_post_desktop_pet(self, path: str) -> None:
         if not self._product_host_allowed():
@@ -96,7 +98,7 @@ class ProductRequestMixin:
             payload = self._product_body()
             action = payload.get("action")
             if action in ("launch", "quit", "native", "preview", "open-settings", "appearance"):
-                if not self._desktop_pet_local():
+                if not self._is_local_workbench():
                     self._json(403, {"ok": False, "error": "请在桌宠所在电脑打开 SuperDot。"})
                     return
                 if action == "appearance":
@@ -134,7 +136,7 @@ class ProductRequestMixin:
 
     def _desktop_pet_bridge_allowed(self) -> bool:
         supplied = self.headers.get("X-SuperDot-Desktop-Pet", "")
-        if (self._desktop_pet_local() and supplied.isascii() and
+        if (self._is_local_workbench() and supplied.isascii() and
                 hmac.compare_digest(supplied, self.server.desktop_pet.bridge_key)):
             return True
         self._json(403, {"ok": False, "message": "桌宠连接已失效，请重新打开 SuperDot。"})

@@ -28,6 +28,7 @@ from pathlib import Path
 
 from noticehub.remote import host_actions, hosting
 from noticehub.platform.config import Settings, parse_env_file
+from noticehub.bootstrap.settings import env_value
 try:  # 浮球走林感那版：Edge 以 app 模式开 /floatball 页面；缺模块时托盘仍要能起来
     from noticehub.floatball.floatball_host import FloatBallHost, ensure_dpi_aware
 except Exception:  # pragma: no cover - 只影响浮球，不影响主程序
@@ -57,7 +58,7 @@ def _open_browser(url: str, force: bool = False) -> bool:
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 SERVICE_EXE = "noticehub.exe"
-LAUNCHER_EXE = "QQ-Notice-Hub.exe"
+LAUNCHER_EXE = hosting.PACKAGED_LAUNCHER_NAME
 SHORTCUT_NAME = "SuperDot.lnk"
 WATCHDOG_POLL_SECONDS = 2.0
 WATCHDOG_BACKOFF_SECONDS = (5.0, 15.0, 45.0)
@@ -129,7 +130,7 @@ ENV_TEMPLATE = (
 
 def _read_env_value(env_file: Path, key: str) -> str:
     # 与主程序共用同一个 .env 解析（noticehub.platform.config.parse_env_file），避免两套规则漂移
-    return parse_env_file(env_file).get(key, "")
+    return env_value(parse_env_file(env_file), key.removeprefix("QQ_DIGEST_").removeprefix("NOTICEHUB_"))
 
 
 def _ensure_env_file(root: Path, env_file: Path) -> None:
@@ -389,7 +390,7 @@ def _console_window_open() -> bool:
             return True
         title = ctypes.create_unicode_buffer(256)
         user32.GetWindowTextW(hwnd, title, 256)
-        if any(word in title.value for word in ("\u7fa4\u52a1\u53f0", "\u7fa4\u6d88\u606f\u5f85\u529e")):
+        if re.match(r"^SuperDot(?:$| [–—-] )", title.value) or any(word in title.value for word in ("\u7fa4\u52a1\u53f0", "\u7fa4\u6d88\u606f\u5f85\u529e")):
             found.append(1)
         return True
 
@@ -774,7 +775,7 @@ def _launch_service(root: Path, env_file: Path, port: int | None = None) -> subp
     child_env = os.environ.copy()
     if port is not None:
         # 仅给本次子进程覆盖端口，绝不改用户 .env。
-        child_env["QQ_DIGEST_WEB_PORT"] = str(port)
+        child_env["NOTICEHUB_WEB_PORT"] = str(port)
     return subprocess.Popen(
         [str(root / SERVICE_EXE), "--env", str(env_file), "run"],
         cwd=root,
@@ -1299,6 +1300,8 @@ class TrayHost:
                 return
             if result.get("ok") is True:
                 self._notify("学习通已连接，课程可供选择")
+            elif result.get("category") == "browser_locked":
+                self._notify("浏览器还在运行：请完全退出 Edge/Chrome（含托盘图标和后台进程）后再点一次")
             else:
                 self._notify("学习通连接失败：%s" % str(result.get("error") or "请稍后重试"))
         finally:
@@ -1560,10 +1563,6 @@ class TrayHost:
         if stamp != self._floatball_env_mtime:
             self._floatball_env_mtime = stamp
             raw = _read_env_value(self.env_file, "NOTICEHUB_FLOATBALL_ENABLED").strip().lower()
-            if not raw:
-                # 有人照旧前缀手写 .env 时也要认：启动时 settings 已按它读成 True，
-                # 这里读不到就会把开关翻回关闭、球永远起不来，网页却还显示开。
-                raw = _read_env_value(self.env_file, "QQ_DIGEST_FLOATBALL_ENABLED").strip().lower()
             enabled = raw in {"1", "true", "yes", "on"}
             if enabled != self._floatball_allowed():
                 self.settings.floatball_enabled = enabled
@@ -1763,17 +1762,13 @@ def main() -> int:
         _open_browser(url)
     host = TrayHost(root, env_file, settings, process, url, selected_port)
     if host.run():
-        process.terminate()
-        try:
-            process.wait(timeout=15)
-        except subprocess.TimeoutExpired:
-            process.kill()
+        host._stop_service_child()
         return 0
     # 没有托盘（远程会话 / 缺依赖）时降级成老行为：等子进程结束。
     try:
-        return process.wait()
+        return host.process.wait()
     except KeyboardInterrupt:
-        process.terminate()
+        host._stop_service_child()
         return 0
 
 

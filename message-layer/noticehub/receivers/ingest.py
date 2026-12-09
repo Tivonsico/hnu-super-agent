@@ -38,7 +38,7 @@ def accept_message(
     elif source == "wechat":
         accepted = bool(settings.wechat_enabled and settings.wechat_group_whitelist) and group_id in settings.wechat_group_whitelist
     else:
-        accepted = not group_id or settings.accepts_group(group_id)
+        accepted = bool(group_id) and settings.accepts_group(group_id)
     if not accepted:
         logger.debug("忽略未监听的对话：%s", group_id)
         return False

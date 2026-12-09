@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from contextlib import contextmanager
@@ -39,6 +40,14 @@ def open_office_preview(file: BinaryIO, suffix: str, size: int) -> Iterator[tupl
     converter = shutil.which("soffice") or shutil.which("libreoffice")
     if not converter and mac_office.is_file():
         converter = str(mac_office)
+    if not converter and os.name == "nt":
+        for prefix in ("ProgramFiles", "ProgramFiles(x86)"):
+            install = os.environ.get(prefix)
+            if install:
+                path = Path(install) / "LibreOffice/program/soffice.exe"
+                if path.is_file():
+                    converter = str(path)
+                    break
     if not converter:
         raise OfficePreviewError(503, "本机暂时无法转换 Office 文件，请下载原件。")
     if not _CONVERTERS.acquire(blocking=False):
@@ -68,6 +77,7 @@ def open_office_preview(file: BinaryIO, suffix: str, size: int) -> Iterator[tupl
                 subprocess.run(
                     command, check=True, timeout=60, stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
                 destination = root / "artifact.pdf"
                 with destination.open("rb") as preview:

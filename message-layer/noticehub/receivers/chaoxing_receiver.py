@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import html
+from html.parser import HTMLParser
 import json
 import logging
 import os
@@ -15,9 +16,10 @@ from typing import Callable
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode, urljoin, unquote, urlparse
+from urllib.parse import parse_qsl, urlencode, urljoin, unquote, urlparse
 from urllib.request import Request, urlopen
 
+from noticehub.platform.timeutil import now_local, parse_iso, to_naive_local
 from noticehub.receivers.qq.messages import CHAOXING_COOKIE_EXPIRED
 
 POLL_INTERVAL_SECONDS = 1800
@@ -83,6 +85,47 @@ class ChaoxingAuthError(ChaoxingError):
     """Cookie is absent or the server returned a login page."""
 
 
+class _CourseLinks(HTMLParser):
+    """Match each course name to its enclosing course link."""
+    def __init__(self):
+        super().__init__()
+        self.active = None
+        self.courses = {}
+        self.ended = set()
+        self.status_text = None
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "a":
+            self.active = None
+            self.status_text = [] if "not-open-tip" in (attrs.get("class") or "").split() else None
+            link = urlparse(attrs.get("href") or "")
+            if link.path.endswith("/visit/stucoursemiddle"):
+                params = dict(parse_qsl(link.query))
+                cid, clazz, cpi = (params.get(key, "") for key in ("courseid", "clazzid", "cpi"))
+                if all(x.isdigit() for x in (cid, clazz, cpi)):
+                    self.active = self.courses.setdefault((cid, clazz), {
+                        "course_id": cid, "clazz_id": clazz, "cpi": cpi, "course_name": cid,
+                    })
+        if self.active is not None and "course-name" in (attrs.get("class") or "").split():
+            name = (attrs.get("title") or "").strip()
+            if name:
+                self.active["course_name"] = name
+
+    def handle_data(self, data):
+        if self.status_text is not None:
+            self.status_text.append(data)
+
+    def handle_endtag(self, tag):
+        if tag == "a":
+            if self.active is not None and self.status_text is not None:
+                status = "".join("".join(self.status_text).split())
+                if status in {"课程已结束", "课程已结课", "已结课"}:
+                    self.ended.add((self.active["course_id"], self.active["clazz_id"]))
+            self.active = None
+            self.status_text = None
+
+
 class ChaoxingClient:
     def __init__(self, cookie: str, *, timeout: float = 15.0, logger=None) -> None:
         self.cookie = str(cookie or "").strip()
@@ -140,18 +183,15 @@ class ChaoxingClient:
             return text
 
     @staticmethod
-    def _courses_from_html(text: str) -> list[dict[str, str]]:
-        links = re.findall(r"/visit/stucoursemiddle\?courseid=(\d+)&clazzid=(\d+)&cpi=(\d+)", text)
-        names = re.findall(r'class="course-name[^\"]*"[^>]*?title="([^\"]*)"', text)
-        result: list[dict[str, str]] = []
-        seen: set[str] = set()
-        for index, (course_id, clazz_id, cpi) in enumerate(links):
-            if course_id in seen:
-                continue
-            seen.add(course_id)
-            name = html.unescape(names[len(result)]).strip() if len(result) < len(names) else course_id
-            result.append({"course_id": course_id, "course_name": name, "clazz_id": clazz_id, "cpi": cpi})
-        return result
+    def _courses_from_html(text: str, *, active_only: bool = False) -> list[dict[str, str]]:
+        parser = _CourseLinks()
+        parser.feed(text)
+        parser.close()
+        by_course = {}
+        for key, course in parser.courses.items():
+            if not active_only or key not in parser.ended:
+                by_course.setdefault(course["course_id"], course)
+        return list(by_course.values())
 
     def validate_login(self) -> None:
         """判断 Cookie 是否还有效：SSO 的 result 字段最权威，拿不到结论时才退回首页探测。
@@ -193,7 +233,7 @@ class ChaoxingClient:
         except (TypeError, ValueError):
             return None
 
-    def my_courses(self) -> list[dict[str, str]]:
+    def my_courses(self, *, active_only: bool = False) -> list[dict[str, str]]:
         fid_match = re.search(r"(?:^|;\s*)fid=([^;]+)", self.cookie, re.I)
         fid = fid_match.group(1).strip() if fid_match else ""
         if fid:
@@ -204,9 +244,11 @@ class ChaoxingClient:
             if not fid_match:
                 raise ChaoxingError("Chaoxing course family id (fid) is unavailable")
             text = self._get(self.endpoints["course_list"], {"courseType": "1", "courseFid": fid_match.group(1)})[2]
-        result = self._courses_from_html(text)
+        result = self._courses_from_html(text, active_only=active_only)
         if not result and "暂无课程" not in text:
-            raise ChaoxingError("Chaoxing course response shape is not recognized")
+            # An account with only completed classes is a valid empty subscription list.
+            if not active_only or not self._courses_from_html(text):
+                raise ChaoxingError("Chaoxing course response shape is not recognized")
         return result
 
     def notices(self, course_id: str | None = None) -> Any:
@@ -232,15 +274,30 @@ class ChaoxingClient:
         if "没有此页面访问权限" in text or "无权限" in text:
             raise ChaoxingError("Chaoxing work list access denied; course signatures are missing")
         rows = []
-        pattern = r'<li[^>]*onclick=["\']goTask\(this\);["\'][^>]*data=["\']([^"\']+)["\'][\s\S]*?<p class=["\']overHidden2 fl["\'][^>]*>([^<]+)</p>[\s\S]*?<p class=["\']status fl["\'][^>]*>([^<]*)</p>'
-        for url, title, status in re.findall(pattern, text, re.I):
-            rows.append({"url": html.unescape(unquote(url)), "title": html.unescape(title).strip(), "status": html.unescape(status).strip()})
+        for attributes, body in re.findall(r"<li\b([^>]*)>(.*?)(?=</li>|<li\b|$)", text, re.I | re.S):
+            if not re.search(r"""\bonclick=["']goTask\(this\);?["']""", attributes, re.I):
+                continue
+            url = re.search(r"""\bdata=["']([^"']+)["']""", attributes, re.I)
+            if not url:
+                continue
+            fields = {}
+            for classes, fragment in re.findall(r"""<p\b[^>]*?\bclass=["']([^"']*)["'][^>]*>(.*?)</p>""",
+                                                 body, re.I | re.S):
+                names = classes.split()
+                value = html.unescape(re.sub(r"<[^>]+>", "", fragment)).strip()
+                if "overHidden2" in names:
+                    fields["title"] = value
+                if "status" in names:
+                    fields["status"] = value
+            if fields.get("title") and "status" in fields:
+                rows.append({"url": html.unescape(unquote(url[1])), **fields})
         return rows
 
     @staticmethod
     def parse_work_window(text: str) -> tuple[str, str] | None:
         plain = re.sub(r"<[^>]+>", " ", html.unescape(text))
-        match = re.search(r"作答时间[:：]\s*(\d{1,2}-\d{1,2}\s+\d{1,2}:\d{2})\s*至\s*(\d{1,2}-\d{1,2}\s+\d{1,2}:\d{2})", plain)
+        date = r"(?:\d{4}[-/.年])?\d{1,2}[-/.月]\d{1,2}日?\s+\d{1,2}:\d{2}"
+        match = re.search(rf"作答时间[:：]\s*({date})\s*至\s*({date})", plain)
         return match.groups() if match else None
 
     def work_list(self, course_id: str | None = None, *, clazz_id: str | None = None, cpi: str | None = None, signatures: dict[str, str] | None = None) -> Any:
@@ -287,19 +344,49 @@ def parse_deadline(fragment: str, *, year: int | None = None, now: dt.datetime |
     if not match:
         return None
     text_year, month, day, hour, minute = match.groups()
-    reference = now or dt.datetime.now()
+    reference = to_naive_local(now) if now is not None else now_local()
     resolved = int(text_year) if text_year else int(year or reference.year)
-    if not text_year and not year:
-        candidate = dt.datetime(resolved, int(month), int(day), int(hour), int(minute))
-        if (reference - candidate) > dt.timedelta(days=YEAR_UNKNOWN_ROLLFORWARD_DAYS):
-            resolved += 1
-    return f"{resolved:04d}-{int(month):02d}-{int(day):02d} {int(hour):02d}:{int(minute):02d}"
+    fields = tuple(map(int, (month, day, hour, minute)))
+    try:
+        candidate = dt.datetime(resolved, *fields)
+        if not text_year and year is None and reference - candidate > dt.timedelta(days=YEAR_UNKNOWN_ROLLFORWARD_DAYS):
+            candidate = candidate.replace(year=resolved + 1)
+    except ValueError:
+        return None
+    return candidate.isoformat(sep=" ", timespec="minutes")
+
+
+def current_work_deadline(client, url, *, now=None, fresh_notice=False):
+    window = client.parse_work_window(client.work_detail(url))
+    if not window:
+        return None
+    now = now or now_local()
+    end = window[1]
+    # A month/day from an old course could belong to any academic year.
+    if not fresh_notice and not re.match(r"\d{4}\s*[年./-]", end):
+        return None
+    deadline = parse_deadline(end, now=now)
+    stamp = parse_iso(deadline)
+    return deadline if stamp is not None and stamp >= to_naive_local(now) else None
 
 
 def to_record(course_id: str, course_name: str, notice_id: str, title: str, content: str, *, sender_id: str = "", sender_name: str = "超星", ts: str | None = None, received_at: str | None = None, event: str = "NOTICE_CREATE") -> dict[str, str]:
     now = received_at or dt.datetime.now().astimezone().isoformat()
     msg_id = f"chaoxing:{notice_id}" if notice_id.startswith("work:") else f"chaoxing:{course_id}:{notice_id}"
     return {"msg_id": msg_id, "source": "chaoxing", "event": event, "group_id": str(course_id), "group_name": str(course_name), "sender_id": str(sender_id), "sender_name": str(sender_name), "ts": ts or now, "received_at": now, "content": "\n".join(part for part in (title.strip(), content.strip()) if part)}
+
+
+def _labelled_notice_deadline(content, now):
+    match = re.search(r"(?:截止时间|结束时间|截止至|截至|deadline)\s*[:：]?\s*" + DEADLINE_PATTERN.pattern,
+                      content, re.I)
+    return parse_iso(parse_deadline(match.group(), now=now)) if match else None
+
+
+def notice_deadline_passed(content, now=None):
+    """Only an explicitly labelled deadline can expire an ordinary notice."""
+    now = to_naive_local(now) if now is not None else now_local()
+    until = _labelled_notice_deadline(content, now)
+    return until is not None and until <= now
 
 
 def notice_records(notices, courses):
@@ -319,6 +406,8 @@ def notice_records(notices, courses):
         if not notice_id:
             continue
         content = str(item.get("content") or "")
+        if notice_deadline_passed(content):
+            continue
         attachments = _notice_json(item.get("attachment"))
         if isinstance(attachments, dict):
             attachments = [attachments]
@@ -349,6 +438,55 @@ def notice_records(notices, courses):
         if detail_url:
             record["content"] += "\n详情：" + detail_url
         yield notice_id, record, deadline
+
+
+def work_ids_from_url(url: str) -> set[str]:
+    return {value for key, value in parse_qsl(urlparse(html.unescape(url)).query)
+            if key.casefold() == "workid" and value}
+
+
+def is_assignment_notice(record: dict) -> bool:
+    content = str(record.get("content") or "")
+    title = content.split("\n", 1)[0]
+    if re.search(r"作业(?:$|\s*[：:（(]|通知|提醒|催交|发布)", title):
+        return True
+    if re.search(r"作业(?:名称\s*[：:]|已发布)|(?:布置|发布|提交|完成)(?:了|新|本次|本周|的|以下|这项)*作业", content):
+        return True
+    for url in re.findall(r"^详情[：:]\s*(\S+)", content, re.M):
+        try:
+            if work_ids_from_url(url):
+                return True
+        except ValueError:
+            continue
+    return bool(re.search(r"/(?:examApi/intoexamorwork|(?:mooc2/)?work/(?:task|dowork|view))", content, re.I))
+
+
+def is_pending_work_status(status: str | None) -> bool:
+    text = str(status or "").strip()
+    if re.search(r"已(?:提交|交|完成|批阅|批改|评分|截止|过期)|不可提交|禁止提交|待(?:批阅|批改|评分)|待教师批", text):
+        return False
+    return bool(re.search(r"未提交|待提交|未交|未完成|待完成|待重交|待补交|待补做", text))
+
+
+def work_item_id(item: dict) -> str:
+    url = str(item.get("url") or "")
+    ids = work_ids_from_url(url)
+    return ids.pop() if len(ids) == 1 else url
+
+
+def work_message_id(cid: str, url: str) -> str:
+    return f"chaoxing:work:{cid}:{work_item_id({'url': url})}"
+
+
+def work_list_for_course(client: ChaoxingClient, cid: str, clazz: str, cpi: str) -> list[dict]:
+    page = client._get(f"{client.endpoints['course_page']}?courseid={cid}&clazzid={clazz}&cpi={cpi}&ismooc2=1&v=2")[2]
+    sig = client.extract_work_signatures(page)
+    if set(sig) != {"workEnc", "openc", "enc"}:
+        raise ChaoxingError("Chaoxing work signatures are missing")
+    rows = client.work_list(cid, clazz_id=clazz, cpi=cpi, signatures=sig)
+    if not isinstance(rows, list):
+        raise ChaoxingError("无法识别学习通作业列表")
+    return [row for row in rows if isinstance(row, dict)]
 
 
 def _notice_json(value):
@@ -390,6 +528,7 @@ class ChaoxingReader:
     def __init__(self, settings, on_message: Callable[[dict[str, Any]], bool], logger=None, store=None) -> None:
         self.settings, self.on_message, self.logger, self.store = settings, on_message, logger or logging.getLogger(__name__), store
         self.stop_event = threading.Event()
+        self._sync_requested = threading.Event()
         self.thread: threading.Thread | None = None
         if not hasattr(settings, "chaoxing_status_lock"):
             settings.chaoxing_status_lock = threading.Lock()
@@ -400,6 +539,8 @@ class ChaoxingReader:
                 except (ValueError, TypeError): pass
             settings.chaoxing_status = {"ok": False, "expired": False, "last_sync_at": "", "last_error": "", **(saved if isinstance(saved, dict) else {})}
         self._last_logged_error = None
+        self._seen_work: dict[str, None] = {}
+        self._cycle_incomplete = False
 
     def _set_status(self, *, ok: bool, expired: bool = False, error: str = "", synced_at: str | None = None) -> None:
         lock = self.settings.chaoxing_status_lock
@@ -456,32 +597,83 @@ class ChaoxingReader:
 
     def start(self) -> bool:
         if self.thread and self.thread.is_alive(): return True
-        self.stop_event.clear(); self.thread = threading.Thread(target=self._run, name="chaoxing-reader", daemon=True); self.thread.start(); return True
+        self.stop_event.clear(); self._sync_requested.clear(); self.thread = threading.Thread(target=self._run, name="chaoxing-reader", daemon=True); self.thread.start(); return True
+
+    def request_sync(self) -> bool:
+        if self.stop_event.is_set() or self.thread is None or not self.thread.is_alive():
+            return False
+        self._sync_requested.set()
+        return True
 
     def stop(self, timeout: float = 5.0) -> None:
         self.stop_event.set()
+        self._sync_requested.set()
         if self.thread and self.thread.is_alive(): self.thread.join(timeout=max(0.0, timeout))
 
-    def _course_work_records(self, client: ChaoxingClient, course: dict[str, str], cid: str, clazz: str, cpi: str, detail_delay: float) -> list[dict[str, Any]]:
-        records: list[dict[str, Any]] = []
-        page = client._get(f"{client.endpoints['course_page']}?courseid={cid}&clazzid={clazz}&cpi={cpi}&ismooc2=1&v=2")[2]
-        sig = client.extract_work_signatures(page)
-        if set(sig) != {"workEnc", "openc", "enc"}:
-            raise ChaoxingError("Chaoxing work signatures are missing")
-        for item in client.work_list(cid, clazz_id=clazz, cpi=cpi, signatures=sig):
-            status = item["status"]
-            if not any(word in status for word in ("未提交", "待提交", "未交", "进行中")):
+    def _course_work_records(
+        self, client: ChaoxingClient, course: dict[str, str], cid: str, clazz: str, cpi: str,
+        detail_delay: float, notices=(),
+    ) -> list[dict[str, Any]]:
+        works = work_list_for_course(client, cid, clazz, cpi)
+        pending = {}
+        ineligible = set()
+        for row in works:
+            if not row.get("url") or not row.get("title"):
                 continue
-            if detail_delay > 0: time.sleep(detail_delay)
-            window = client.parse_work_window(client.work_detail(item["url"]))
-            if not window: continue
-            deadline = parse_deadline(window[1], now=dt.datetime.now())
-            if not deadline or dt.datetime.strptime(deadline, "%Y-%m-%d %H:%M") <= dt.datetime.now(): continue
-            work_id = (re.search(r"[?&]workId=([^&]+)", item["url"]) or ["", item["url"]])[1]
-            records.append(to_record(cid, course.get("course_name") or cid, f"work:{cid}:{work_id}", item["title"], f"未提交作业\n截止时间：{deadline}\n详情：{urljoin(client.endpoints['course_page'], item['url'])}", event="WORK_DUE"))
-        return records
+            msg_id = work_message_id(cid, row["url"])
+            if is_pending_work_status(row.get("status")):
+                pending[msg_id] = row
+            else:
+                ineligible.add(msg_id)
+        for msg_id in ineligible:
+            pending.pop(msg_id, None)
+        if not pending:
+            return []
+        processed = set(self._seen_work)
+        if self.store is not None and hasattr(self.store, "known_message_ids"):
+            processed.update(self.store.known_message_ids(list(pending), package_managed_only=True))
+            if pending.keys() - processed:
+                from noticehub.receivers.chaoxing_history import packaged_work_ids
+                processed.update(packaged_work_ids(self.store, cid, works, notices=notices))
+        from noticehub.receivers.chaoxing_history import match_notice_work
+        fresh_ids = set()
+        for notice in notices:
+            published = parse_iso(notice.get("ts"))
+            if published and dt.timedelta(0) <= now_local() - published <= dt.timedelta(days=7):
+                work = match_notice_work(notice, works)
+                if work:
+                    fresh_ids.add(work_message_id(cid, work["url"]))
+        records = []
+        for msg_id, item in pending.items():
+            previous = None
+            if msg_id in processed:
+                lookup = getattr(self.store, "latest_chaoxing_work", None)
+                previous = lookup(cid, msg_id) if callable(lookup) else None
+                if not isinstance(previous, dict) and msg_id not in fresh_ids:
+                    continue
+            if detail_delay > 0:
+                time.sleep(detail_delay)
+            try:
+                deadline = current_work_deadline(client, item["url"], fresh_notice=msg_id in fresh_ids or isinstance(previous, dict))
+            except ChaoxingAuthError:
+                raise
+            except (ChaoxingError, OSError, ValueError):
+                self._cycle_incomplete = True
+                self.logger.debug("学习通作业时间暂未读取：%s", msg_id)
+                deadline = None
+            if not deadline:
+                continue
+            lines = [f"作业状态：{item['status']}", f"截止时间：{deadline}"]
+            lines.append(f"详情：{urljoin(client.endpoints['course_page'], item['url'])}")
+            records.append(to_record(cid, course.get("course_name") or cid, msg_id.removeprefix("chaoxing:"),
+                                     item["title"], "\n".join(lines), event="WORK_DUE"))
+        from noticehub.receivers.chaoxing_work import assignment_revision, with_assignment_details
 
-    def _work_records(self, client: ChaoxingClient, courses: list[dict[str, str]], baseline: bool) -> list[dict[str, Any]]:
+        for record in records:
+            with_assignment_details({"records": [record]}, self.settings)
+        return [record for record in records if assignment_revision(record, self.store)]
+
+    def _work_records(self, client: ChaoxingClient, courses: list[dict[str, str]], baseline: bool, notices_by_course=None) -> list[dict[str, Any]]:
         eligible: list[tuple[dict[str, str], str, str, str]] = []
         for course in courses:
             cid, clazz, cpi = (str(course.get(k) or "") for k in ("course_id", "clazz_id", "cpi"))
@@ -492,7 +684,11 @@ class ChaoxingReader:
         records: list[dict[str, Any]] = []
         auth_error: ChaoxingAuthError | None = None
         with ThreadPoolExecutor(max_workers=max(1, WORK_WORKERS), thread_name_prefix="chaoxing-work") as pool:
-            futures = [(cid, pool.submit(self._course_work_records, client, course, cid, clazz, cpi, delay)) for course, cid, clazz, cpi in eligible]
+            futures = [
+                (cid, pool.submit(self._course_work_records, client, course, cid, clazz, cpi, delay,
+                                  (notices_by_course or {}).get(cid, ())))
+                for course, cid, clazz, cpi in eligible
+            ]
             # 按提交顺序取结果（= 课程顺序），与串行版的拼接顺序一致
             for cid, future in futures:
                 try:
@@ -500,6 +696,7 @@ class ChaoxingReader:
                 except ChaoxingAuthError as exc:
                     auth_error = auth_error or exc
                 except Exception as exc:
+                    self._cycle_incomplete = True
                     self.logger.warning("学习通作业读取失败，跳过课程 %s：%s", cid, exc)
         if auth_error is not None:
             raise auth_error
@@ -507,8 +704,16 @@ class ChaoxingReader:
 
     def _run(self) -> None:
         state = self.store.chaoxing_sync_state() if self.store else {"notice_ids": []}
-        baseline = not (state.get("initialized") or state.get("notice_ids"))
+        self._seen_work = dict.fromkeys(state.get("work_ids", ()))
+        started_at = now_local()
+        subscriptions = set(self.settings.chaoxing_group_whitelist)
+        subscribed_since = {cid: started_at for cid in subscriptions}
+        baseline = True
+        consecutive_failures = 0
         while not self.stop_event.is_set():
+            self._sync_requested.clear()
+            self._cycle_incomplete = False
+            interval = max(1800, int(self.settings.chaoxing_scan_interval_seconds))
             try:
                 client = ChaoxingClient(self.settings.chaoxing_cookie, timeout=self.settings.http_timeout, logger=self.logger)
                 notices = client.notices()
@@ -517,40 +722,62 @@ class ChaoxingReader:
                 except ChaoxingAuthError:
                     raise
                 except Exception as exc:
+                    self._cycle_incomplete = True
                     self.logger.warning("学习通课程列表读取失败，通知按正文尝试匹配：%s", exc)
                     course_rows = []
                 course_rows = [row for row in course_rows if isinstance(row, dict)]
                 if self.store and course_rows and hasattr(self.store, "remember_chaoxing_courses"):
                     self.store.remember_chaoxing_courses(course_rows)
-                seen = set(str(x) for x in state.get("notice_ids", []))
-                baseline_pushed = 0
-                for notice_id, record, deadline in notice_records(notices, course_rows):
-                    record["ts"] = record["ts"] or record["received_at"]
-                    if notice_id in seen: continue
-                    if self.settings.chaoxing_group_whitelist and record["group_id"] not in self.settings.chaoxing_group_whitelist: continue
-                    should_push = not baseline
-                    if baseline and deadline:
-                        try:
-                            should_push = dt.datetime.strptime(deadline, "%Y-%m-%d %H:%M") > dt.datetime.now()
-                        except ValueError:
-                            should_push = False
-                    if should_push and (not baseline or baseline_pushed < 10):
-                        self.on_message(record)
-                        if baseline: baseline_pushed += 1
-                    seen.add(notice_id)
-                for record in self._work_records(client, course_rows, baseline):
+                selected = set(self.settings.chaoxing_group_whitelist)
+                new_courses = selected - subscriptions
+                for cid in new_courses:
+                    subscribed_since[cid] = now_local()
+                subscriptions = selected
+                seen = dict.fromkeys(state.get("notice_ids", ()))
+                assignments = {}
+                for notice_id, record, _ in notice_records(notices, course_rows):
+                    cid = record["group_id"]
+                    if is_assignment_notice(record):
+                        assignments.setdefault(cid, []).append(record)
+                    elif notice_id not in seen and (not selected or cid in selected):
+                        published = parse_iso(record["ts"])
+                        if published is not None:
+                            live = published >= subscribed_since.get(cid, started_at)
+                        else:
+                            live = not baseline and cid not in new_courses
+                        if baseline and not state.get("initialized") and not live:
+                            now = now_local()
+                            deadline = _labelled_notice_deadline(record["content"], now)
+                            live = deadline is not None and deadline > now
+                        if live:
+                            record["ts"] = record["ts"] or record["received_at"]
+                            self.on_message(record)
+                    seen[notice_id] = None
+                for record in self._work_records(client, course_rows, baseline, assignments):
                     self.on_message(record)
+                    self._seen_work[record["msg_id"]] = None
                 if baseline:
                     self.logger.info("学习通通知已建立基线：%d 条", len(seen))
                 state["initialized"] = True
                 state["notice_ids"] = list(seen)[-1000:]
+                state["work_ids"] = list(self._seen_work)[-1000:]
                 if self.store: self.store.save_chaoxing_sync_state(state)
                 baseline = False
                 self._set_status(ok=True, expired=False, error="", synced_at=dt.datetime.now().astimezone().isoformat(timespec="seconds"))
                 self._last_logged_error = None
             except Exception as exc:
+                self._cycle_incomplete = True
                 self._record_failure(exc)
-            self.stop_event.wait(max(1800, int(self.settings.chaoxing_scan_interval_seconds)))
+            if self._cycle_incomplete:
+                consecutive_failures = min(consecutive_failures + 1, 5)
+                with self.settings.chaoxing_status_lock:
+                    expired = self.settings.chaoxing_status.get("expired")
+                if not expired:
+                    interval = min(interval, 300, 30 * 2 ** (consecutive_failures - 1))
+            else:
+                consecutive_failures = 0
+            if not self.stop_event.is_set():
+                self._sync_requested.wait(interval)
 
 
 def _probe(cookie: str, out_dir: Path, logger: logging.Logger) -> None:

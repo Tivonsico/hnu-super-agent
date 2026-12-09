@@ -356,8 +356,20 @@ def _xml_text(data: bytes) -> str:
     return _XML_TRAILING_BLANKS.sub("\n\n", "".join(pieces)).strip()
 
 
+def _read_zip_entry(archive, entry, remaining):
+    with archive.open(entry) as member:
+        buffer = bytearray()
+        while len(buffer) <= remaining:
+            block = member.read(min(64 * 1024, remaining + 1 - len(buffer)))
+            if not block:
+                return bytes(buffer)
+            buffer.extend(block)
+    raise AttachmentError("压缩文件解压后超过大小上限")
+
+
 def extract_docx(path: Path) -> str:
     chunks: list[str] = []
+    remaining = MAX_ZIP_TOTAL_BYTES
     with zipfile.ZipFile(path) as archive:
         names = sorted(
             info.filename
@@ -367,10 +379,17 @@ def extract_docx(path: Path) -> str:
             and info.filename.endswith(".xml")
             and any(word in info.filename for word in ("document", "header", "footer"))
         )
+        if "word/document.xml" in names:
+            names.remove("word/document.xml")
+            names.insert(0, "word/document.xml")
         for name in names:
+            if archive.getinfo(name).file_size > remaining:
+                continue
             try:
-                text = _xml_text(archive.read(name))
-            except (ElementTree.ParseError, KeyError, zipfile.BadZipFile):
+                data = _read_zip_entry(archive, name, remaining)
+                remaining -= len(data)
+                text = _xml_text(data)
+            except (AttachmentError, ElementTree.ParseError, KeyError, zipfile.BadZipFile):
                 continue
             if text:
                 chunks.append(text)
@@ -379,6 +398,7 @@ def extract_docx(path: Path) -> str:
 
 def extract_pptx(path: Path) -> str:
     slides: list[tuple[int, str]] = []
+    remaining = MAX_ZIP_TOTAL_BYTES
     with zipfile.ZipFile(path) as archive:
         for info in archive.infolist():
             if info.is_dir():
@@ -387,8 +407,10 @@ def extract_pptx(path: Path) -> str:
             if not match:
                 continue
             try:
-                text = _xml_text(archive.read(info.filename))
-            except (ElementTree.ParseError, KeyError, zipfile.BadZipFile):
+                data = _read_zip_entry(archive, info, remaining)
+                remaining -= len(data)
+                text = _xml_text(data)
+            except (AttachmentError, ElementTree.ParseError, KeyError, zipfile.BadZipFile):
                 continue
             if text:
                 slides.append((int(match.group(1)), text))
@@ -478,6 +500,7 @@ def extract_zip(path: Path, depth: int = 0) -> str:
             picked = infos[:MAX_ZIP_ENTRIES]
             blocks: list[str] = []
             produced = 0
+            remaining = MAX_ZIP_TOTAL_BYTES
             budget = DOC_CHUNK_CHARS * DOC_MAX_CHUNKS
             for info in picked:
                 name = info.filename.replace("\\", "/")
@@ -486,14 +509,13 @@ def extract_zip(path: Path, depth: int = 0) -> str:
                 suffix = Path(name).suffix.lower()
                 if suffix not in (TEXT_EXTS | DOC_EXTS):
                     continue
-                if info.file_size > MAX_ZIP_TOTAL_BYTES:
+                if info.file_size > remaining:
                     continue
                 try:
-                    data = archive.read(info)
+                    data = _read_zip_entry(archive, info, remaining)
                 except (zipfile.BadZipFile, KeyError, RuntimeError):
                     continue
-                if len(data) > MAX_ZIP_TOTAL_BYTES:
-                    continue
+                remaining -= len(data)
                 text = _extract_bytes_depth(data, suffix, depth + 1)
                 if not text:
                     continue
@@ -672,6 +694,14 @@ def _http_transport(target: _Target, timeout: int) -> Any:
     import http.client  # noqa: PLC0415 - 只在真正下载时需要
 
     connection = http.client.HTTPConnection(target.ip, target.port, timeout=timeout)
+    try:
+        return _request_download(connection, target)
+    except BaseException:
+        connection.close()
+        raise
+
+
+def _request_download(connection: Any, target: _Target) -> Any:
     connection.request(
         "GET",
         target.request_path,
@@ -689,21 +719,19 @@ def _https_transport(target: _Target, timeout: int) -> Any:
     import http.client  # noqa: PLC0415
 
     context = ssl.create_default_context()
+    connection = http.client.HTTPSConnection(target.host, target.port, timeout=timeout, context=context)
+    # Connect only to the address already validated by _prepare_target.
     raw = socket.create_connection((target.ip, target.port), timeout=timeout)
     try:
-        tls = context.wrap_socket(raw, server_hostname=target.host)
-    except Exception:
+        connection.sock = context.wrap_socket(raw, server_hostname=target.host)
+    except BaseException:
         raw.close()
         raise
-    connection = http.client.HTTPSConnection.__new__(http.client.HTTPSConnection)
-    connection.sock = tls
-    response = http.client.HTTPResponse(tls)
     try:
-        response.begin()
-    except Exception:
-        tls.close()
+        return _request_download(connection, target)
+    except BaseException:
+        connection.close()
         raise
-    return response
 
 
 def _default_transport(target: _Target, timeout: int) -> Any:
@@ -717,6 +745,8 @@ def sanitize_name(name: str, fallback: str = "attachment") -> str:
     cleaned = cleaned.strip().strip(".")
     if not cleaned:
         return fallback
+    if re.fullmatch(r"CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³]", cleaned.split(".")[0].rstrip(), re.I):
+        cleaned = "_" + cleaned
     if len(cleaned) > 60:
         stem = Path(cleaned).stem
         suffix = Path(cleaned).suffix[:4]

@@ -60,14 +60,17 @@ class Beta11PageBehaviourTests(unittest.TestCase):
     def test_chaoxing_card_uses_connection_status_instead_of_step_badges(self) -> None:
         self.assertNotIn("cx-step-login-state", PAGE_SOURCE)
         self.assertIn('id="cx-status" class="cx-state-text" role="status"', PAGE_SOURCE)
-        self.assertIn("connection.official_login_supported !== true", PAGE_SOURCE)
+        self.assertIn("officialLoginSupported = connection.official_login_supported === true", PAGE_SOURCE)
+        self.assertIn("if (!officialLoginSupported) throw Error(chaoxingDetectionHint({}));", PAGE_SOURCE)
 
     def test_cx_auto_cookie_resets_button_when_it_fails(self) -> None:
         start = PAGE_SOURCE.index("function bindChaoxingSettings")
         end = PAGE_SOURCE.index("function loadSettings", start)
         handler = PAGE_SOURCE[start:end]
-        self.assertIn("auto.onclick = () => run(auto", handler)
-        self.assertIn("throw Error(data.error || '登录未完成，请重试。')", handler)
+        self.assertIn("detect.onclick = () => run(detect", handler)
+        self.assertIn("await connectChaoxing(send, officialLoginSupported", handler)
+        connection = PAGE_SOURCE.split("async function connectChaoxing(", 1)[1].split("function extractCookieFromCurl", 1)[0]
+        self.assertIn("throw Error(data.error || '登录未完成，请重试。')", connection)
         self.assertIn("report.textContent = error.message", handler)
         self.assertIn("finally {", handler)
         self.assertIn("buttons.forEach((item) => { item.disabled = false; })", handler)

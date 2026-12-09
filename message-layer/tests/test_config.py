@@ -408,6 +408,15 @@ class ConfigTest(unittest.TestCase):
             self.assertEqual(env_path.read_text(encoding="utf-8"), "KEEP=yes\nQQ_DIGEST_GROUPS=a,b\n")
             self.assertEqual(list(Path(tmp).glob(".env.tmp-*")), [])
 
+    def test_env_update_rejects_all_unicode_line_separators(self):
+        original = "KEEP=yes\n"
+        with _env_file(original) as (_, env_path):
+            for character in ("\v", "\f", "\x1c", "\x85", "\u2028", "\u2029"):
+                with self.subTest(character=repr(character)):
+                    result = config.update_env_file(env_path, {"KEEP": "yes" + character + "ADDED=bad"})
+                    self.assertFalse(result["ok"])
+                    self.assertEqual(env_path.read_text(encoding="utf-8"), original)
+
     def test_model_save_replaces_duplicate_and_legacy_keys_in_bom_file(self) -> None:
         original = ("\ufeffNOTICEHUB_LLM_API_KEY=first\n# keep\n"
                     "QQ_DIGEST_LLM_API_KEY=legacy\nNOTICEHUB_LLM_API_KEY=last\n")

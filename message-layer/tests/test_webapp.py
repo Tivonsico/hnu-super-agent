@@ -1287,12 +1287,13 @@ class DashboardThemeTest(unittest.TestCase):
         self.assertIn("前往 QQ 接入", PAGE_SOURCE)
 
     def test_chaoxing_card_orders_connection_before_subscriptions(self) -> None:
-        start = PAGE_SOURCE.index('id="cx-auto-cred"')
+        start = PAGE_SOURCE.index('id="cx-detect"')
         manual = PAGE_SOURCE.index('id="cx-manual-option"', start)
         subscriptions = PAGE_SOURCE.index('id="cx-subscriptions"', manual)
         self.assertLess(start, manual)
         self.assertLess(manual, subscriptions)
-        self.assertIn("auto.hidden = connection.official_login_supported !== true", PAGE_SOURCE)
+        self.assertIn("officialLoginSupported = connection.official_login_supported === true", PAGE_SOURCE)
+        self.assertIn("if (!officialLoginSupported) throw Error(chaoxingDetectionHint({}));", PAGE_SOURCE)
         self.assertIn("subscriptions.hidden = !hasCookie", PAGE_SOURCE)
         self.assertNotIn("cx-step-login-state", PAGE_SOURCE)
         self.assertNotIn("cx-auto-attempts", PAGE_SOURCE)
@@ -1312,9 +1313,11 @@ class DashboardThemeTest(unittest.TestCase):
         self.assertIn("buttons.forEach((item) => { item.disabled = false; })", PAGE_SOURCE)
 
     def test_chaoxing_auto_cookie_success_enables_and_shows_courses(self) -> None:
-        handler = PAGE_SOURCE.split("auto.onclick = () => run(auto", 1)[1].split("importButton.onclick", 1)[0]
-        self.assertIn("enabled.checked = true", handler)
-        self.assertIn("coursesReady(data.course_items || [], data.source || '')", handler)
+        handler = PAGE_SOURCE.split("detect.onclick = () => run(detect", 1)[1].split("importButton.onclick", 1)[0]
+        self.assertIn("await connectChaoxing(send, officialLoginSupported", handler)
+        self.assertIn("if (data.authorized) enabled.checked = true", handler)
+        self.assertIn("coursesReady(data.courses)", handler)
+        self.assertIn("authorized: true", PAGE_SOURCE)
         self.assertNotIn("chaoxing_cookie:", handler)
 
     def test_wechat_dingtalk_subscription_ui_shows_recommendations(self) -> None:
@@ -3608,7 +3611,8 @@ class TaskApiTest(unittest.TestCase):
         self.assertEqual(path.read_text(encoding="utf-8"), "sid=existing-fixture")
         self.assertEqual(self.settings.chaoxing_cookie, "sid=existing-fixture")
         courses = [{"course_id": "c1", "course_name": "项目课程"}]
-        def refresh_courses():
+        def refresh_courses(*, active_only):
+            self.assertTrue(active_only)
             self.settings.chaoxing_group_whitelist = ("c1",)
             self.settings.chaoxing_enabled = True
             return courses
@@ -4322,7 +4326,7 @@ class TaskApiTest(unittest.TestCase):
             self.assertEqual(webapp._tailscale_calendar_url(8766), "https://demo-machine.demo-tailnet.ts.net/notice.ics")
             self.assertEqual(webapp._tailscale_calendar_url(9999), "")
             for call in run.call_args_list:
-                self.assertTrue(call.kwargs["creationflags"] & 0x08000000)
+                self.assertEqual(call.kwargs["creationflags"], getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
     def test_sync_info_reports_unavailable_lan_address_as_json(self) -> None:
         with mock.patch("noticehub.web.webapp._lan_hosts", return_value=[]), mock.patch("noticehub.web.webapp._tailscale_calendar_url", return_value=""):
@@ -5307,6 +5311,11 @@ class TaskApiTest(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as context:
             urllib.request.urlopen(request, timeout=5)
         self.assertEqual(context.exception.code, 401)
+
+    def test_default_settings_returns_channel_and_hosting_preferences(self) -> None:
+        data = self._get("/api/settings", "secret")
+        self.assertTrue(data["ok"])
+        self.assertTrue({"wechat_enabled", "dingtalk_enabled", "chaoxing_status", "quit_qq", "lab_rules"} <= data.keys())
 
     def test_hosting_settings_round_trip(self) -> None:
         env_path = Path(self.tmp.name) / ".env"

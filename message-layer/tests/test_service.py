@@ -317,6 +317,22 @@ class ServiceTest(unittest.TestCase):
         )
 
     # ------------------------------------------------------------ 窗口与推送
+    def test_external_pushers_load_at_start_and_reload_after_setting_change(self):
+        self.settings.webhook_urls = ("https://example.test/first",)
+        service = DigestService(self.settings, store=self.store)
+        self.assertEqual([p.url for p in service.push_manager().pushers], ["https://example.test/first"])
+        self.settings.webhook_urls = ("https://example.test/second",)
+        service.reload_pushers()
+        self.assertEqual([p.url for p in service.push_manager().pushers], ["https://example.test/second"])
+        self.settings.webhook_urls = ()
+        service.reload_pushers()
+        self.assertFalse(service.push_manager().has_channels)
+
+    def test_reminder_preserves_group_name(self):
+        digest = self.svc._reminder_digest("morning", [{"summary": "任务", "groups": ["学院通知群"]}],
+                                           dt.datetime(2026, 12, 9, 9))
+        self.assertEqual(digest.groups, ["学院通知群"])
+
     def test_window_flush_pushes_focus_items_once(self) -> None:
         self.assertTrue(
             self.svc.on_message(

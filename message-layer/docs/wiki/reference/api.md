@@ -344,6 +344,7 @@ curl.exe -s -X POST "http://127.0.0.1:8766/api/wechat/scan?token=<token>"
 | 方法 | 路径 | 鉴权 | 参数 | 返回 |
 |---|---|---|---|---|
 | `GET` | `/api/chaoxing/status` | 需要 | — | `{ok, has_cookie, expired, last_sync_at, last_error, auto_cookie_supported, auto_cookie_reason, …}` |
+| `POST` | `/api/chaoxing/sync` | 需要 | `{}` | `202 {ok:true}` 表示已请求同步，未开启接收时返回 409 |
 | `GET` | `/api/chaoxing/courses` | 需要 | — | `{ok, courses}`；没填凭据 400，登录失效 502 |
 | `GET` | `/api/chaoxing/cookie/status` | 需要 | — | `{ok, has_cookie, result, last_checked_at, error}` |
 | `POST` | `/api/chaoxing/cookie/validate` | 需要 | — | `{ok, result, has_cookie, last_checked_at, error}` |
@@ -461,6 +462,8 @@ curl.exe -s -X POST "http://127.0.0.1:8766/api/firewall/allow?token=<token>" -H 
 | 方法 | 路径 | 鉴权 | 参数 | 返回 |
 |---|---|---|---|---|
 | `GET` | `/api/hosting/status` | 需要 | — | `{ok, user_qq_path, user_qq_pids[], user_qq_running, napcat_running, napcat_online, napcat_login_error, hosting_active, hosting_uin, hosting_since, groups_selected, error}` |
+| `GET` | `/api/source/lifecycle` | 需要 | — | 本机源码模式返回 `{ok,run_id}`，其它场景的 `run_id` 为空 |
+| `POST` | `/api/source/lifecycle` | 需要且限本机 | `action` 为 `restart` 或 `quit` | `202 {ok:true}` 表示已受理，重启后会出现新的 `run_id` |
 | `POST` | `/api/hosting/start` | 需要 | `uin`（可选） | `{ok, …}` |
 | `POST` | `/api/hosting/stop` | 需要 | — | `{ok, …}` |
 | `GET` | `/api/onboarding` | **公开** | — | `{required, accepted_at}` |

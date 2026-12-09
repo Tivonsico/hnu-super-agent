@@ -84,6 +84,7 @@ html[data-studio=magnets] body:has(#tab-tasks:not([hidden])){--base:#e9eae2;--sh
 html[data-studio=magnets] .concept-heading h1{color:#262b20}
 html[data-studio=magnets] .concept-new{background:#252d25;color:#fff;border-color:#252d25}
 .mag-controls{display:flex;gap:5px;flex-wrap:wrap;border-block:1px solid #a3aa94;padding:9px 0;margin:0 0 22px}
+.concept-workspace > .wb-search{padding:0;margin:0 0 16px;max-width:480px}
 .mag-controls button{background:transparent;border:0;color:#343d33;border-radius:24px;padding:6px 16px;font-size:14px}.mag-controls button[aria-pressed=true]{background:#283527;color:white}
 .mag-grid{display:grid;grid-template-columns:1.15fr 1fr 1fr;grid-auto-rows:minmax(172px,auto);gap:16px;align-items:stretch}
 .mag-note{position:relative;isolation:isolate;min-width:0;background:#e9dff5;color:#21231e;border:1px solid #2a2a252e;border-radius:4px;box-shadow:0 3px 0 #bcbfb2,0 9px 12px -9px #38423680;display:flex;flex-direction:column;padding:17px 22px 13px}
@@ -161,7 +162,7 @@ html[data-studio=magnets] #tab-inbox .inbox-channel-panel{
  background:#ffe998;color:#283021;border-radius:4px;box-shadow:var(--sheet-shadow)
 }
 html[data-studio=magnets] #tab-inbox .inbox-channel-panel::before{
- content:'';position:absolute;right:18px;top:19px;width:15px;height:15px;border-radius:50%;corner-shape:round;
+ content:'';position:absolute;right:18px;top:19px;width:15px;height:15px;border-radius:50%;
  background:radial-gradient(circle at 30% 25%,#ffcc96,#df7f4f 64%,#ae5332);box-shadow:1px 2px 0 #9f5134,2px 4px 4px #94512a40
 }
 html[data-studio=magnets] #tab-inbox .inbox-channel-panel>h2{position:static;clip-path:none;width:auto;height:auto;margin:0 0 14px;font-size:19px;color:#283021}
@@ -301,10 +302,10 @@ html[data-studio=magnets] #tab-settings.mag-searching .settings-group:has(.mag-f
 .mag-period :is(select,button):hover{background:#edece5}
 .mag-week{font-size:11px;background:#fff5;border:1px solid #38372b35;border-radius:4px;padding:2px 8px}
 .mag-chart-view{display:grid;grid-template-columns:minmax(0,1fr);align-items:center;min-width:0;flex:1;overflow-x:auto;padding:12px 0}
-.mag-chart{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(50px,1fr);gap:var(--cell-gap);width:100%}
+.mag-chart{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:var(--cell-gap);width:100%}
 .mag-month-group{min-width:0}
 .mag-month-label{display:block;color:#58584f;margin-bottom:7px;font-size:11px;font-weight:600}
-.mag-days{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));grid-template-rows:repeat(7,auto);grid-auto-flow:column;gap:var(--cell-gap)}
+.mag-days{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));grid-template-rows:repeat(8,auto);grid-auto-flow:column;gap:var(--cell-gap)}
 .mag-days :is(.mag-day,.mag-blank){aspect-ratio:1;min-width:0;min-height:0;display:block;width:100%;padding:0;border:0;border-radius:2px;background:var(--level);font:500 11px/1 ui-monospace,monospace}
 .mag-days .mag-blank{background:transparent;box-shadow:inset 0 0 0 1px #42565a1c}
 .mag-chart[data-range=month]{width:135px;justify-self:center}
@@ -403,7 +404,7 @@ html[data-studio=magnets] :is(#tab-inbox,#tab-settings,.wb-dialog) :is(input:not
 .mag-grid:has(.mag-expanded-ticket){grid-auto-flow:row}
 .mag-grid .mag-note.mag-expanded-ticket{grid-column:1/-1;grid-row:auto;padding:18px 22px;min-width:0}
 .mag-note.mag-expanded-ticket::after,.mag-expanded-ticket>.mag-copy,.mag-expanded-ticket>.mag-foot,.mag-expanded-ticket>h2{display:none}
-.mag-expanded-ticket .mag-collapse{align-self:flex-start;border:0;background:transparent;color:#35392f;margin:8px 0;padding:5px 0;font-size:13px}
+.mag-expanded-ticket .mag-collapse{align-self:flex-start;border:0;background:transparent;color:var(--fg);margin:8px 0;padding:5px 0;font-size:13px}
 html[data-studio=magnets] #workbench .mag-expanded-ticket>.wb-detail{width:100%;max-height:none;height:auto;overflow:visible;box-shadow:none}
 html[data-studio=magnets] #workbench .mag-expanded-ticket .wb-detail-head{background:transparent}
 
@@ -493,7 +494,6 @@ html[data-studio=magnets] #tab-settings{
  --scope-paper:color-mix(in srgb,var(--sheet) 86%,#eabb7b);
  --rules-paper:color-mix(in srgb,var(--sheet) 89%,#98acbf)
 }
-html[data-studio=magnets] #tab-settings .settings-card[open]:has(>.mag-subscription)::details-content{align-items:stretch}
 html[data-studio=magnets] #tab-settings [data-group=channels] .mag-subscription{background:var(--scope-paper)}
 html[data-studio=magnets] #tab-settings [data-group=channels] .mag-subscription~[data-screening-channel]{background:var(--rules-paper)}
 html[data-studio=magnets] #tab-settings .settings-group-body{
@@ -508,7 +508,6 @@ html[data-studio=magnets] #tab-settings .settings-card .editor-footer{margin-top
 html[data-studio=magnets] body .brand #brand-mark{display:block;width:36px;height:36px}
 html[data-studio=magnets] #brand-mark .brand-mark{width:100%;height:100%}
 .mag-note .mag-load-more{align-self:flex-end;margin-top:7px;padding:5px 9px;background:#fff7;border:1px solid #3335;border-radius:4px;font-size:13px}
-html[data-studio=magnets] #tab-settings .settings-card[open]:has(>.mag-subscription)::details-content{align-items:start}
 html[data-studio=magnets] #tab-settings [data-group=channels] :is(.mag-subscription,.mag-subscription~[data-screening-channel]){
  height:clamp(330px,56dvh,560px);box-sizing:border-box;overflow-y:auto;scrollbar-gutter:stable;overscroll-behavior:contain
 }
@@ -528,9 +527,9 @@ html[data-theme=cream][data-studio=magnets]{--accent-strong:#774a38;--edit-ink:#
 html[data-theme=sage][data-studio=magnets]{--accent-strong:#365646;--edit-ink:#365646;--edit-tint:#dce9df}
 html[data-theme=dark][data-studio=magnets]{--accent-strong:#b9cbea;--edit-ink:#344965;--edit-tint:#dee6f2}
 html[data-studio=magnets][data-theme=sage] body:has(#tab-tasks:not([hidden])){--base:#e4ebe2;--sheet:#f6f9f2;--key:#365646;background-color:var(--base)}
-html[data-studio=magnets][data-theme=dark] body:has(#tab-tasks:not([hidden])){--base:#272c31;--sheet:#e9e6dc;--fg:#f4eddf;--sub:#c9c8bf;background-color:var(--base)}
+html[data-studio=magnets][data-theme=dark] body:has(#tab-tasks:not([hidden])){--base:#272c31;--sheet:#353b42;--fg:#f4eddf;--sub:#c9c8bf;--key:#d8e1f1;--on-key:#272c31;background-color:var(--base)}
 html[data-studio=magnets][data-theme=dark] :is(.concept-heading h1,.mag-date,.mag-dateline time,.mag-epigraph,.mag-controls button:not([aria-pressed=true])){color:#efeada}
-html[data-studio=magnets][data-theme=dark] .mag-expanded-ticket>.wb-detail{color:#292b26}
+html[data-studio=magnets][data-theme=dark] .mag-expanded-ticket>.wb-detail{color:var(--fg)}
 html[data-studio=magnets] #onboarding{max-height:90dvh}
 
 /* Paper, ink and pressure are shared by the board, folders and message list. */
@@ -840,3 +839,27 @@ html[data-studio=magnets] .inbox-content[open]>summary::before {transform:rotate
 
 html[data-studio=magnets] #tab-inbox .inbox-content[open]>summary {background:var(--card-paper)}
 html[data-studio=magnets] #tab-inbox .inbox-item:has(.inbox-select:checked) {--card-paper:color-mix(in srgb,var(--sheet) 91%,var(--edit-edge)); background:var(--card-paper)}
+
+html[data-studio=magnets] #onboarding #guide-chaoxing-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 12px;
+}
+html[data-studio=magnets] #onboarding #guide-chaoxing-list > label {
+  display: flex;
+  flex-flow: row-reverse nowrap;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 43px;
+  padding: 6px 9px;
+  gap: 10px;
+  background: var(--paper-raise);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  line-height: 1.35;
+}
+html[data-studio=magnets] #onboarding #guide-chaoxing-list > label:has(:checked) { background: var(--selection-bg); }
+html[data-studio=magnets] #onboarding #guide-chaoxing-list > :is(p, button) { grid-column: 1 / -1; }
+@media (max-width: 640px) {
+  html[data-studio=magnets] #onboarding #guide-chaoxing-list { grid-template-columns: 1fr; }
+}

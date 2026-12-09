@@ -16,7 +16,10 @@ from noticehub.web import routes, webapp
 
 # 产品路由的精确清单。增删入口时同步检查公开权限和客户端依赖。
 EXPECTED_GET = {
+    "/api/source/lifecycle",
     "/api/desktop-pet/state",
+    "/api/desktop-pet/session",
+    "/studio/studio.css",
     "/api/settings/reminders",
     "/api/settings/desktop-pet",
     "/api/settings/screening",
@@ -39,6 +42,7 @@ EXPECTED_GET = {
     "/api/history/groups",
     "/api/hosting/status",
     "/api/inbox",
+    "/api/inbox/arrivals",
     "/api/inbox/image",
     "/api/lab/rules",
     "/api/memory",
@@ -103,6 +107,9 @@ EXPECTED_GET = {
     "/workbench.css",
 }
 EXPECTED_POST = {
+    "/api/source/lifecycle",
+    "/api/chaoxing/sync",
+    "/api/execution/reconnect",
     "/api/desktop-pet/action",
     "/api/settings/reminders",
     "/api/settings/desktop-pet",
@@ -125,6 +132,7 @@ EXPECTED_POST = {
     "/api/memory/abilities/<id>/entries/<id>",
     "/api/napcat/autosetup",
     "/api/napcat/connect",
+    "/api/napcat/framework/restart",
     "/api/napcat/install",
     "/api/napcat/framework/restart",
     "/api/napcat/launch",
@@ -163,6 +171,8 @@ EXPECTED_POST = {
 # 桌宠桥接在分派后检查独立的本机令牌，其余路由按网页会话鉴权。
 PUBLIC_GET = {
     "/api/desktop-pet/state",
+    "/api/desktop-pet/session",
+    "/studio/studio.css",
     "/health", "/api/health", "/manifest.webmanifest", "/icon.svg", "/sw.js",
     "/api/onboarding", "/api/pair/status", "/api/ping", "/workbench.css", "/whale/hello.png", "/whale/done.png",
     "/whale/inbox.png", "/whale/settings.png", "/whale/pat.gif",

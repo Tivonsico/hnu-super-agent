@@ -374,6 +374,7 @@ class DingTalkLocalReader:
         self._snapshot_main_signature: tuple[int, int] | None = None
         self._snapshot_salt: tuple[int, int] | None = None
         self._snapshot_frame_index = 0
+        self._listen_since_ms = time.time_ns() // 1_000_000
         self._set_status_defaults()
 
     def _set_status_defaults(self) -> None:
@@ -469,6 +470,7 @@ class DingTalkLocalReader:
             self._note_missing_db_dir()
         self.stopped.clear()
         self._closing = False
+        self._listen_since_ms = time.time_ns() // 1_000_000
         self.thread = threading.Thread(target=self._run_loop, name="dingtalk-reader", daemon=True)
         self.thread.start()
         return True
@@ -645,9 +647,30 @@ class DingTalkLocalReader:
         except Exception as exc:
             raise RuntimeError("钉钉本地数据库解密或读取失败") from exc
 
+    @staticmethod
+    def _message_tables(connection: sqlite3.Connection, changed_pages: set[int] | None) -> list[str]:
+        pattern = "tbmsg_[0-9][0-9][0-9]"
+        if changed_pages is not None:
+            # A committed write to a message B-tree changes at least one page
+            # owned by that table in the rebuilt snapshot.
+            try:
+                rows = connection.execute(
+                    "SELECT DISTINCT name FROM dbstat WHERE name GLOB ? "
+                    "AND pageno IN (SELECT value FROM json_each(?)) ORDER BY name",
+                    (pattern, json.dumps(sorted(changed_pages))),
+                )
+                return [row[0] for row in rows]
+            except sqlite3.OperationalError as error:
+                if not any(f"no such table: {name}" in str(error).lower() for name in ("dbstat", "json_each")):
+                    raise
+        return [row[0] for row in connection.execute(
+            "SELECT name FROM sqlite_schema WHERE type='table' AND name GLOB ? ORDER BY name",
+            (pattern,),
+        )]
+
     def _read_messages(
         self, db_bytes: bytes, since_ms: int, progress: Callable[[str], None] | None = None,
-        *, groups: list[str] | None = None,
+        *, groups: list[str] | None = None, changed_pages: set[int] | None = None,
     ) -> tuple[list[dict[str, Any]], int]:
         fd, name = tempfile.mkstemp(prefix="qq-digest-dt-", suffix=".db")
         db_path = Path(name)
@@ -664,25 +687,18 @@ class DingTalkLocalReader:
                     str(row["cid"]): str(row["title"] or "")
                     for row in connection.execute("SELECT cid,title FROM tbconversation")
                 }
-                names: dict[str, str] = {}
                 group_filter = " AND cid IN ({})".format(",".join("?" for _ in groups)) if groups else ""
-                for shard in range(128):
-                    if progress and shard % 8 == 0:
-                        progress(f"读取消息表 {shard + 1}/128")
-                    table = f"tbmsg_{shard:03d}"
-                    try:
-                        rows = connection.execute(
-                            f"SELECT cid,mid,senderId,createdAt,contentType,content FROM {table} WHERE createdAt >= ?"
-                            f"{group_filter} ORDER BY createdAt,mid",
-                            (max(0, int(since_ms)), *(groups or ())),
-                        ).fetchall()
-                    except sqlite3.OperationalError as error:
-                        if "no such table" in str(error).lower():
-                            continue
-                        raise
+                tables = self._message_tables(connection, changed_pages)
+                for index, table in enumerate(tables):
+                    if progress and index % 8 == 0:
+                        progress(f"读取消息表 {index + 1}/{len(tables)}")
+                    rows = connection.execute(
+                        f"SELECT cid,mid,senderId,createdAt,contentType,content FROM {table} WHERE createdAt >= ?"
+                        f"{group_filter} ORDER BY createdAt,mid",
+                        (max(0, int(since_ms)), *(groups or ())),
+                    )
                     for row in rows:
                         created = int(row["createdAt"] or 0)
-                        names[str(row["cid"])] = conversations.get(str(row["cid"]), "")
                         text = parse_dingtalk_content(row["content"], row["contentType"])
                         if not text:
                             continue
@@ -778,6 +794,7 @@ class DingTalkLocalReader:
         )
         self._set_scan_stage("回放钉钉 WAL 新帧")
         replay_count = 0
+        changed_pages = None
         if can_increment:
             committed_end = max((index + 1 for index, frame in enumerate(frames) if frame[1]), default=0)
             new_frames = frames[start_frame:committed_end] if committed_end > start_frame else []
@@ -786,11 +803,13 @@ class DingTalkLocalReader:
             replay_count = applied
             if applied:
                 snapshot = candidate_snapshot
+                changed_pages = {frame[0] for frame in new_frames[:applied]}
             else:
                 snapshot = self._snapshot_db
         else:
             self._set_scan_stage("重建钉钉数据库快照（状态重置或 checkpoint）")
             main_db = _read_shared(main_path)
+            wal_data = _read_shared(wal_path) if wal_stat else b""
             rebuilt, salt, replay_count = self._rebuild_db(main_db, wal_data)
             next_frame = replay_count
             snapshot = rebuilt
@@ -799,11 +818,11 @@ class DingTalkLocalReader:
             self._set_scan_stage("数据库未变化，跳过")
             records, newest = [], int(state.get("last_created_at") or 0)
         else:
-            since = int(state.get("last_created_at") or 0)
-            if not since:
-                since = int((now_local() - dt.timedelta(minutes=2)).timestamp() * 1000)
+            last_created = int(state.get("last_created_at") or 0)
+            since = max(0, last_created - 1000) if last_created and offset else self._listen_since_ms
             records, newest = self._read_messages(
-                snapshot, max(0, since - 1000), progress=self._set_scan_stage
+                snapshot, since, progress=self._set_scan_stage,
+                groups=list(self.settings.dingtalk_group_whitelist), changed_pages=changed_pages,
             )
         current_stat = main_path.stat()
         current_main_signature = (current_stat.st_mtime_ns, current_stat.st_size)

@@ -9,6 +9,9 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
+import time
+from collections import OrderedDict
 import urllib.error
 import urllib.request
 from datetime import datetime
@@ -24,6 +27,8 @@ LOGGER = logging.getLogger(__name__)
 
 # 错误正文截断长度：够看清服务端说了什么，又不至于把日志刷爆。
 _DETAIL_LIMIT = 200
+_MEMBER_ROLE_TTL = 60
+_MEMBER_CACHE_LIMIT = 2048
 
 
 class NapCatError(RuntimeError):
@@ -42,6 +47,8 @@ class NapCatClient:
         self.token = str(token or "")
         self.timeout = max(5, int(timeout or 15))
         self.framework_mode = framework_mode
+        self._member_roles: OrderedDict[tuple[str, str], tuple[float, str]] = OrderedDict()
+        self._member_roles_lock = threading.Lock()
 
     def _endpoint(self, action: str) -> str:
         return "%s/%s" % (self.base_url, str(action).lstrip("/"))
@@ -143,6 +150,12 @@ class NapCatClient:
     def member_role(self, group_id: str, sender_id: str, fallback: str) -> str:
         if not group_id or not sender_id or not self.base_url:
             return fallback
+        key = (group_id, sender_id)
+        with self._member_roles_lock:
+            cached = self._member_roles.get(key)
+            if cached and cached[0] > time.monotonic():
+                self._member_roles.move_to_end(key)
+                return cached[1]
         try:
             detail = self.call("get_group_member_info", {
                 "group_id": group_id, "user_id": sender_id, "no_cache": True,
@@ -151,7 +164,13 @@ class NapCatClient:
             return fallback
         if (isinstance(detail, dict) and str(detail.get("user_id")) == sender_id
                 and str(detail.get("group_id")) == group_id and detail.get("role") in ("admin", "owner", "member")):
-            return detail["role"]
+            role = detail["role"]
+            with self._member_roles_lock:
+                self._member_roles[key] = (time.monotonic() + _MEMBER_ROLE_TTL, role)
+                self._member_roles.move_to_end(key)
+                if len(self._member_roles) > _MEMBER_CACHE_LIMIT:
+                    self._member_roles.popitem(last=False)
+            return role
         return fallback
 
     def login_info(self) -> dict:

@@ -12,7 +12,7 @@ from unittest import TestCase
 from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.parse import quote
-from urllib.request import Request, urlopen
+from urllib.request import ProxyHandler, Request, build_opener, urlopen
 
 from noticehub.queue.watchdog import deliver_next_package
 from noticehub.runtime.service import DigestService
@@ -160,6 +160,8 @@ class Day2HttpTest(TestCase):
                         return
                     self.respond(200, {"code": "REPLAYED", "package_ref": ref})
                     test.replayed.set()
+                elif self.path == "/api/router/package-status":
+                    self.respond(404, {"code": "REF_NOT_FOUND"})
                 elif self.path == "/api/memory":
                     if payload["expected_markdown"] != test.memory_markdown:
                         self.respond(409, {"code": "CONFLICT"})
@@ -219,13 +221,51 @@ class Day2HttpTest(TestCase):
             Settings(
                 web_host="127.0.0.1", web_port=0, web_token="web-secret", data_dir=Path(directory.name),
                 execution_url="http://127.0.0.1:" + str(host.server_address[1]),
-                execution_token="execution-secret", execution_data_root=directory.name,
+                execution_token="execution-secret", execution_data_root=directory.name, llm_enabled=True,
             ),
             self.store,
         )
         self.assertTrue(self.web.start())
         self.addCleanup(self.web.stop)
         self.base_url = "http://127.0.0.1:" + str(self.web.server.server_address[1])
+        self.http = build_opener(ProxyHandler({}))
+
+    def test_proxy_rejects_outdated_result_without_forwarding_confirm(self):
+        self.tickets["package"] = {
+            "ticket_id": "B", "title": "实验报告", "package_refs": [],
+            "nodes": [{"node_id": "B/1", "kind": "result", "refs": []},
+                      {"node_id": "B/2", "kind": "input", "refs": []}],
+        }
+        status, response = self.request("/api/tickets/actions", {
+            "operation": "confirm", "operation_id": "old", "ticket_id": "B", "node_id": "B/1",
+        })
+        self.assertEqual((status, response["code"]), (409, "CONFLICT"))
+        self.assertEqual(self.execution_posts, [])
+
+    def test_execution_lists_are_copied_cached_and_invalidated_after_write(self):
+        from noticehub.execution.client import ExecutionHost
+
+        execution = ExecutionHost("http://127.0.0.1:1")
+        with patch.object(execution, "_request", side_effect=[
+            (200, {"items": [{"id": "old"}]}), (404, {}), (202, {}), (200, {"items": [{"id": "new"}]}),
+        ]) as request:
+            execution.request("/api/tickets")[1]["items"].clear()
+            execution.request("/api/router/package-status", {"ids": ["p"]})
+            self.assertEqual(execution.request("/api/tickets"), (200, {"items": [{"id": "old"}]}))
+            execution.request("/api/tickets/actions", {"operation": "stop"})
+            self.assertEqual(execution.request("/api/tickets"), (200, {"items": [{"id": "new"}]}))
+            self.assertEqual(request.call_count, 4)
+
+    def test_disabled_model_rejects_new_work_and_worker_feedback(self):
+        self.web.settings.llm_enabled = False
+        status, body = self.request("/api/packages", {"kind": "new_task", "operation_id": "off", "text": "任务"})
+        self.assertEqual((status, body["code"]), (409, "MODEL_DISABLED"))
+        status, body = self.request("/api/tickets/actions", {
+            "operation": "feedback", "operation_id": "off-1", "ticket_id": "B", "node_id": "B/1", "text": "重做",
+        })
+        self.assertEqual((status, body["code"]), (409, "MODEL_DISABLED"))
+        self.assertEqual(self.execution_posts, [])
+        self.assertIsNone(self.store.next_package_delivery())
 
     def test_read_notification_is_local_persistent_and_idempotent(self):
         error = {"id": "notice-1", "code": "ERROR", "origin": "router", "package_ref": {"id": "p1"}}
@@ -250,7 +290,7 @@ class Day2HttpTest(TestCase):
         data = None if payload is None else json.dumps(payload).encode()
         request = Request(self.base_url + path, data=data, headers=headers)
         try:
-            response = urlopen(request, timeout=3)
+            response = self.http.open(request, timeout=3)
         except HTTPError as error:
             response = error
         with response:
@@ -331,12 +371,17 @@ class Day2HttpTest(TestCase):
 
         dt_dir = self.store.path.parent / "DBFiles"
         dt_dir.mkdir()
+        listen_since_ms = int(stamp.timestamp()) * 1000 + 500
+        self.store.save_dingtalk_sync_state({"last_created_at": listen_since_ms - 60000})
         with sqlite3.connect(dt_dir / "dingtalk.db") as conn:
             conn.executescript("CREATE TABLE tbconversation(cid,title); CREATE TABLE tbmsg_000(cid,mid,senderId,createdAt INTEGER,contentType INTEGER,content);")
             conn.execute("INSERT INTO tbconversation VALUES ('dt-course','钉钉测试群')")
+            conn.execute("INSERT INTO tbmsg_000 VALUES ('dt-course','offline','staff',?,1,?)",
+                         (listen_since_ms - 1, json.dumps({"text": "监听前的通知"})))
             conn.execute("INSERT INTO tbmsg_000 VALUES ('dt-course','m1','staff',?,1,?)",
-                         (int(stamp.timestamp() * 1000), json.dumps({"text": text})))
-        with patch.object(dt.DingTalkLocalReader, "start", return_value=True):
+                         (listen_since_ms, json.dumps({"text": text})))
+        with patch.object(dt.time, "time_ns", return_value=listen_since_ms * 1_000_000), \
+             patch.object(dt.DingTalkLocalReader, "start", return_value=True):
             service._start_dingtalk_reader()
         reader = service._dingtalk_reader
         with patch.object(reader, "_locate_db_dir", return_value=dt_dir.parent), \
@@ -352,13 +397,18 @@ class Day2HttpTest(TestCase):
                 return [{"course_id": "cx-course", "course_name": "学习通测试课"}]
 
             def notices(self):
-                service._chaoxing_reader.stop_event.set()
-                return notices
+                rows, last = next(notice_pages)
+                if last:
+                    service._chaoxing_reader.stop_event.set()
+                return rows
 
-        notes = [{"uuid": "m1", "courseId": "cx-course", "content": text, "sendTime": stamp.isoformat()}]
+        notice_text = "下周课程调整到三教 201"
+        notes = [{"uuid": "m1", "courseId": "cx-course", "content": notice_text,
+                  "sendTime": (stamp + timedelta(seconds=1)).isoformat()}]
+        notice_pages = iter([([], False), (notes, False), (notes, True)])
         with patch.object(cx.ChaoxingReader, "start", return_value=True), patch.object(cx, "ChaoxingClient", Client):
-            for notices in ([], notes, notes):
-                service._start_chaoxing_reader()
+            service._start_chaoxing_reader()
+            with patch.object(service._chaoxing_reader._sync_requested, "wait"):
                 service._chaoxing_reader._run()
 
         self.assertEqual(self.store.seal_message_packages(stamp + timedelta(minutes=6)), 3)
@@ -375,7 +425,8 @@ class Day2HttpTest(TestCase):
             self.assertEqual(status, 200)
             source = package["records"][0]["source"]
             seen[source] = package_id
-            self.assertEqual([record["content"] for record in package["records"]], [text])
+            self.assertEqual([record["content"] for record in package["records"]],
+                             [notice_text if source == "chaoxing" else text])
             self.assertEqual(ticket["ticket"]["package_refs"], [{"id": package_id}])
             self.tickets.pop(package_id)
         self.assertEqual(set(seen), {"wechat", "dingtalk", "chaoxing"})
@@ -550,6 +601,47 @@ class Day2HttpTest(TestCase):
         self.assertEqual(self.request("/api/memory/abilities/%2E%2E%2Fnotes"), (400, {"code": "INVALID_INPUT"}))
         self.assertEqual(self.request("/api/notifications?state=handled"),
                          (200, {"code": "OK", "items": self.handled_notices}))
+
+    def test_archive_can_restore_a_package_without_changing_delivery(self):
+        original = self.request("/api/packages", {"kind": "new_task", "operation_id": "archive", "text": "任务"})
+        self.assertEqual(original[0], 202)
+        package_id = original[1]["package_ref"]["id"]
+        entries = [[2, package_id]]
+        path = "/api/inbox?feed=packages"
+        self.assertEqual(self.request("/api/inbox/archive", {"entries": entries})[0], 200)
+        self.assertEqual(self.request(path)[1]["items"], [])
+        self.assertEqual(self.request(path + "&archived=1")[1]["items"][0]["package_id"], package_id)
+        self.assertEqual(self.request("/api/inbox/archive", {"entries": entries, "archived": False})[0], 200)
+        self.assertEqual(self.request(path)[1]["items"][0]["package_id"], package_id)
+        self.assertEqual(self.store.next_package_delivery(), package_id)
+
+    def test_desktop_pet_session_is_local_and_single_use(self):
+        from http.client import HTTPConnection
+        from urllib.parse import urlsplit
+
+        pet = self.web.server.desktop_pet
+        with patch("noticehub.web.desktop_pet.webbrowser.open", return_value=True) as launch:
+            self.assertTrue(pet._open_workbench("#tasks"))
+        url = urlsplit(launch.call_args.args[0])
+        self.assertEqual(url.path, "/api/desktop-pet/session")
+        self.assertEqual(url.fragment, "tasks")
+
+        def request(host):
+            connection = HTTPConnection(url.hostname, url.port, timeout=3)
+            try:
+                connection.request("GET", url.path + "?" + url.query, headers={"Host": host})
+                response = connection.getresponse()
+                response.read()
+                return response.status, dict(response.getheaders())
+            finally:
+                connection.close()
+
+        self.assertEqual(request("example.test")[0], 403)
+        status, headers = request(url.netloc)
+        self.assertEqual(status, 303)
+        self.assertEqual(headers["Location"], "/")
+        self.assertTrue(headers["Set-Cookie"])
+        self.assertEqual(request(url.netloc)[0], 401)
 
     def test_tokenless_loopback_rejects_an_unrecognized_host_header(self):
         self.web.server.token = ""

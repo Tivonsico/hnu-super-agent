@@ -969,6 +969,10 @@ html[data-theme=dark] .settings-subnav button:hover{background:var(--paper-sink)
   margin:0;padding:var(--space-2) var(--settings-card-inset) var(--space-1);
   font-size:var(--fs-5);line-height:1.35;color:var(--ink);
 }
+#tab-settings .settings-group-note{
+  margin:0;padding:0 var(--settings-card-inset) var(--space-2);
+  font-size:var(--fs-2);line-height:1.45;color:var(--dim);
+}
 #tab-settings .settings-group-body{padding-inline:var(--settings-card-inset)}
 #tab-settings .settings-group-body>[data-setting-anchor]{
   border:0;box-shadow:none;margin:0;padding:0;background:transparent;border-radius:0;
@@ -1972,12 +1976,12 @@ html[data-theme=cream] #pref-accent{display:none}
         </section>
       </li>
       <li>
-        <h3>配置工单模型</h3>
-        <p>填写 DeepSeek API Key。未填写时，工单无法阅读消息，也无法写出结果。</p>
+        <h3>填写 API Key</h3>
+        <p>默认使用 DeepSeek，直接粘贴 DeepSeek API Key 即可。使用其他模型，可前往设置更改。</p>
         <div class="start-guide-model">
-          <label class="sr-only" for="guide-api-key">工单模型 API Key</label>
-          <input id="guide-api-key" type="password" autocomplete="new-password" spellcheck="false" placeholder="DeepSeek API Key" aria-describedby="guide-model-hint guide-model-status">
-          <p id="guide-model-hint"><a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener noreferrer">申请 API Key</a></p>
+          <label class="sr-only" for="guide-api-key">API Key</label>
+          <input id="guide-api-key" type="password" autocomplete="new-password" spellcheck="false" placeholder="粘贴 DeepSeek API Key" aria-describedby="guide-model-hint guide-model-status">
+          <p id="guide-model-hint"><a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener noreferrer">打开 DeepSeek API Key 页面 ↗</a></p>
           <small id="guide-model-status" hidden>已保存 API Key，留空保留现有配置。</small>
         </div>
       </li>
@@ -2031,9 +2035,18 @@ html[data-theme=cream] #pref-accent{display:none}
             <button id="wb-new" class="btn primary" type="button">＋ 添加消息</button>
           </div></header>
           <p class="wb-status" role="status"></p>
+          <button id="wb-reconnect" class="btn" type="button" hidden>重新连接执行服务</button>
           <section id="wb-notices" class="wb-notices" aria-label="待处理通知" hidden></section>
           <div class="wb-grid">
             <aside class="wb-queue" aria-label="工单列表">
+              <div class="wb-search">
+                <input id="wb-search" class="input" type="search" aria-label="搜索工单" placeholder="搜索标题、来源或工单编号">
+                <select id="wb-channel" class="input" aria-label="按渠道筛选">
+                  <option value="">全部渠道</option>
+                  <option>QQ</option><option>微信</option><option>学习通</option><option>钉钉</option>
+                  <option value="manual">手动添加</option>
+                </select>
+              </div>
               <nav class="wb-filters" aria-label="工单筛选"></nav>
               <div class="wb-list"></div>
             </aside>
@@ -2177,10 +2190,10 @@ html[data-theme=cream] #pref-accent{display:none}
           <div class="settings-nav-group"><h2 class="settings-nav-heading">
             <button class="grp" type="button" data-goto="memory">记忆管理</button>
           </h2></div>
-          <div class="settings-nav-group"><h2 class="settings-nav-heading"><button type="button" class="grp" data-settings-group="push" aria-controls="settings-nav-push" aria-expanded="false">手机通知设置</button></h2><nav id="settings-nav-push" hidden>
-            <button type="button" data-goto="push">手机接收工单提醒</button>
-            <button type="button" data-goto="calendar">用 iPhone 日历看截止时间</button>
-            <button type="button" data-goto="mobile">用手机 App 看工单</button>
+          <div class="settings-nav-group"><h2 class="settings-nav-heading"><button type="button" class="grp" data-settings-group="push" aria-controls="settings-nav-push" aria-expanded="false">手机通知设置（测试）</button></h2><nav id="settings-nav-push" hidden>
+            <button type="button" data-goto="push">手机接收工单提醒（测试）</button>
+            <button type="button" data-goto="calendar">用 iPhone 日历看截止时间（测试）</button>
+            <button type="button" data-goto="mobile">用手机 App 看工单（测试）</button>
           </nav></div>
           <div class="settings-nav-group"><h2 class="settings-nav-heading">
             <button class="grp" type="button" data-goto="appearance">主题与动效</button>
@@ -2211,9 +2224,9 @@ html[data-theme=cream] #pref-accent{display:none}
                   </label>
                   <label class="field">Dreamer 整理策略
                     <select name="review_strategy">
-                      <option value="either">达到天数或条数时提醒</option>
-                      <option value="time">仅按等待天数提醒</option>
-                      <option value="count">仅按累计条数提醒</option>
+                      <option value="either">达到天数或条数时自动整理</option>
+                      <option value="time">仅按等待天数自动整理</option>
+                      <option value="count">仅按累计条数自动整理</option>
                     </select>
                   </label>
                   <label class="field" data-memory-threshold="time">最早待整理 Note 的等待天数
@@ -2223,7 +2236,7 @@ html[data-theme=cream] #pref-accent{display:none}
                     <input name="review_count" type="number" min="1" max="100" step="1" required>
                   </label>
                 </div>
-                <p class="connect-hint">达到条件后，Dreamer 会发出整理邀请。你同意后，它会整理本批尚未处理的 Note。</p>
+                <p class="connect-hint">达到条件后，Dreamer 会自动整理尚未处理的 Note。</p>
               </fieldset>
               <div class="memory-setting-actions">
                 <button class="btn primary" type="submit" disabled>保存整理规则</button>
@@ -2343,7 +2356,7 @@ function scrollTargetIntoView(target, behavior) {
     {key: "ai", title: "AI API Key 配置", anchors: ["llm"]},
     {key: "channels", title: "渠道与规则", anchors: ["rules","qq","groups","wechat","wechat-subscriptions","dingtalk","dingtalk-subscriptions","chaoxing","chaoxing-subscriptions","setup"]},
     {key: "memory", title: "记忆管理", anchors: ["memory"]},
-    {key: "push", title: "手机通知设置", anchors: ["push","calendar","mobile"]},
+    {key: "push", title: "手机通知设置（测试功能）", note: "连接手机、外部推送与日历订阅目前均为测试功能，尚在试验阶段，不影响电脑端正常使用。", anchors: ["push","calendar","mobile"]},
     {key: "appearance", title: "外观设置", anchors: ["appearance"]},
     {key: "system", title: "系统设置", anchors: ["onboarding","health","backup","hosting"]},
   ];
@@ -2434,6 +2447,12 @@ function scrollTargetIntoView(target, behavior) {
         heading.className = 'settings-category-title';
         heading.textContent = spec.title;
         group.appendChild(heading);
+        if (spec.note) {
+          var note = document.createElement('p');
+          note.className = 'settings-group-note';
+          note.textContent = spec.note;
+          group.appendChild(note);
+        }
       }
       var box = document.createElement('div');
       box.className = 'settings-group-body';
@@ -2914,6 +2933,10 @@ var setupToken = nhUrlToken;
 function setupApi(path, options) {
   options = options || {};
   options.headers = Object.assign({}, options.headers || {});
+  if ((options.method || '').toUpperCase() === 'POST' &&
+      !Object.keys(options.headers).some(function (name) { return name.toLowerCase() === 'content-type'; })) {
+    options.headers['Content-Type'] = 'application/json';
+  }
   if (setupToken) options.headers['X-Token'] = setupToken;
   // A1 兜底：本地请求默认 30 秒超时；长任务传更大的 timeoutMs（0 = 不限时）；外部传 signal 可随时取消。
   var timeoutMs = options.timeoutMs === undefined ? 30000 : Number(options.timeoutMs);
@@ -2946,7 +2969,7 @@ document.getElementById('group-search').addEventListener('input',function(event)
 document.getElementById('save').onclick=function(){var save=document.getElementById('save');var ids=Array.from(document.querySelectorAll('#groups input:checked'),function(input){return input.value;});var selection={groups:ids.filter(function(id){return !id.startsWith('private:');})};if(document.getElementById('groups').dataset.privateReady==='true')selection.private_ids=ids.filter(function(id){return id.startsWith('private:');}).map(function(id){return id.slice(8);});if(!ids.length&&!window.confirm('未选择任何会话，将清空当前列表的订阅。确认继续？'))return;save.disabled=true;document.getElementById('result').textContent='正在保存…';setupApi('/api/subscriptions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(selection)}).then(function(result){if(!result.applied)throw Error(result.error||'服务端未保存订阅');document.getElementById('result').textContent='订阅已保存并生效';}).catch(function(e){document.getElementById('result').textContent='保存失败：'+e.message;}).then(function(){save.disabled=false;});}; refreshQr(); checkSetup();
 // 未连接时每 5 秒复查登录态；二维码只在 NapCat 换了新图（qr_stamp 变了）时才重取。
 // 连上后 #qrbox 会被隐藏，轮询自动停止，避免反复重载群列表覆盖用户已勾选的订阅。
-window.setInterval(function () { if (window.nhInstallInProgress) return; var box = document.getElementById('qrbox'); if (document.body.dataset.qqMode === 'framework' || (box && !box.hidden)) { checkSetup(); } }, 5000);
+window.setInterval(function () { if (window.nhInstallInProgress) return; if (document.hidden) return; var box = document.getElementById('qrbox'); if (document.body.dataset.qqMode === 'framework' || (box && !box.hidden)) { checkSetup(); } }, 5000);
 // NapCat 目录输入：用户从资源管理器「复制为路径」拿到的值常带引号，也会混用正反斜杠。
 // 统一在这里洗干净再交给后端，别让用户为了一个斜杠去改 .env。
 function normalizeNapcatDir(raw) {
@@ -3015,6 +3038,10 @@ function api(path, options) {
     if (externalSignal) externalSignal.removeEventListener('abort', relayAbort);
   };
   options.headers = Object.assign({}, options.headers || {});
+  if ((options.method || '').toUpperCase() === 'POST' &&
+      !Object.keys(options.headers).some(function (name) { return name.toLowerCase() === 'content-type'; })) {
+    options.headers['Content-Type'] = 'application/json';
+  }
   // 主凭据是 HttpOnly 会话 Cookie（同源请求自动带）；只有 URL 里还带令牌时才补 X-Token 兼容。
   if (token) options.headers['X-Token'] = token;
   return fetch(path, Object.assign({}, options, {signal: controller.signal})).then(function (response) {
@@ -3529,6 +3556,7 @@ function inboxField(fields, label, value, extra) {
 
 function renderInboxTicketLinks(host, fallback) {
   var linked = window.superdotWorkbench.ticketIdsForPackage(host.dataset.packageLink);
+  if (!linked.length && host.dataset.tickets) linked = JSON.parse(host.dataset.tickets);
   if (!linked.length && fallback && !window.superdotWorkbench.isExecutionConfigured()) {
     linked = [{id: fallback, title: '查看工单'}];
   }
@@ -3544,7 +3572,7 @@ function renderInboxTicketLinks(host, fallback) {
   });
   if (linked.length) {
     const status = host.closest('.inbox-item')?.querySelector('.inbox-state');
-    if (status) renderInboxState(status, 'linked');
+    if (status && !status.dataset.state) renderInboxState(status, 'linked');
   }
 }
 
@@ -3586,18 +3614,19 @@ allInbox.onchange = async function () {
     syncInboxSelection();
   }
 };
-async function archiveInbox(entries) {
+async function archiveInbox(entries, archived = true) {
   if (inboxArchiveBusy || !entries.length) return;
+  const action = archived ? '归档' : '恢复';
   inboxArchiveBusy = true;
   syncInboxSelection();
   try {
     for (let i = 0; i < entries.length; i += 100) {
-      await api('/api/inbox/archive', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({entries:entries.slice(i,i+100)})});
+      await api('/api/inbox/archive', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({entries:entries.slice(i,i+100), archived: archived})});
     }
     await loadInbox(false);
-    showFeedback('已归档 '+entries.length+' 条消息');
+    showFeedback('已'+action+' '+entries.length+' 条消息');
   } catch (error) {
-    showFeedback('归档失败：'+error.message, 'error');
+    showFeedback(action+'失败：'+error.message, 'error');
     await loadInbox(false);
   } finally {
     inboxArchiveBusy = false;
@@ -3636,8 +3665,8 @@ function renderInboxItem(item) {
   var status = el('span', 'inbox-state');
   renderInboxState(status, state);
   heading.appendChild(status);
+  const key = [item.archive_kind, item.package_id || item.msg_id];
   if (!item.archived) {
-    const key = [item.archive_kind, item.package_id || item.msg_id];
     const box = document.createElement('input');
     box.className = 'inbox-select';
     box.type = 'checkbox';
@@ -3649,6 +3678,11 @@ function renderInboxItem(item) {
     archive.type = 'button';
     archive.onclick = () => archiveInbox([key]);
     heading.appendChild(archive);
+  } else {
+    const restore = el('button', 'btn sm', '恢复显示');
+    restore.type = 'button';
+    restore.onclick = () => archiveInbox([key], false);
+    heading.appendChild(restore);
   }
   row.appendChild(heading);
   if (state === 'failed' && item.delivery_last_error) {
@@ -3671,6 +3705,10 @@ function renderInboxItem(item) {
   var recorded = (item.started_at || '').replace('T', ' ');
   var recordedClock = (recorded.match(/(\d{2}:\d{2})/) || [])[1] || recorded;
   inboxField(fields, '来源', source);
+  if (item.source !== 'manual' && item.package_id) {
+    var capture = {live:'正常捕获', backfill:'手动补采'};
+    inboxField(fields, '采集方式', capture[item.capture_origin] || '采集方式未记录');
+  }
   inboxField(fields, '会话', conversation, item.group_name || item.group_id ? '' : 'inbox-context-unknown');
   var sender = inboxHitSender(item);
   var systemSender = item.source === 'manual' && sender === 'user';
@@ -3680,6 +3718,7 @@ function renderInboxItem(item) {
   if (item.package_id || item.task_id) {
     workOrder = el('div', 'inbox-ticket-links');
     if (item.package_id) workOrder.dataset.packageLink = item.package_id;
+    if (item.tickets) workOrder.dataset.tickets = JSON.stringify(item.tickets);
     if (item.task_id) workOrder.dataset.fallbackTicket = item.task_id;
   }
 
@@ -4295,7 +4334,7 @@ function initBrandMark() {
       window.dispatchEvent(new CustomEvent('superdot-desktop-pet', {detail:data}));
     }).catch(function () {});
   }
-  window.setInterval(reviewPetConnection, 15000);
+  window.setInterval(function () { if (!document.hidden) reviewPetConnection(); }, 15000);
 }
 
 /* ---- 右栏三块面板：本周小结（P2）/ 快捷操作（P3）/ 服务自检（P4）----
@@ -4441,7 +4480,7 @@ initRailPanels();
 setupAnnounceBell();
 fetchHostingStatus();
 window.setInterval(fetchHostingStatus, 10000);
-setInterval(loadTasks, 60000);
+setInterval(function () { if (!document.hidden) loadTasks(); }, 60000);
 </script>
 <script>(function(){
 function tok(){return token;}
@@ -4610,7 +4649,7 @@ document.addEventListener('click',function(e){if(e.target&&e.target.closest&&e.t
 document.getElementById('announce-bell').addEventListener('click',refreshSetupCheckup);
 refreshSetupCheckup();
 refreshGroupPull();
-window.setInterval(refreshGroupPull, 15000);
+window.setInterval(function () { if (!document.hidden) refreshGroupPull(); }, 15000);
 
 
 })();

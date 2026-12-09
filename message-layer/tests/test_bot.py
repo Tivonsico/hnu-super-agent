@@ -162,6 +162,21 @@ class RunnerLifecycleTests(unittest.TestCase):
         runner = self._runner()
         runner.stop()  # 不抛即可
 
+    def test_wait_ready_waits_for_client_creation(self) -> None:
+        runner = self._runner()
+        ready = threading.Event()
+        ready.set()
+        client = mock.Mock(ready=ready)
+
+        def create(_timeout):
+            runner.client = client
+            return True
+
+        with mock.patch.object(bot_module.BotRunner, "is_alive", new_callable=mock.PropertyMock, return_value=True), \
+                mock.patch.object(runner._client_created, "wait", side_effect=create) as wait:
+            self.assertTrue(runner.wait_ready(1))
+        wait.assert_called_once_with(1)
+
     def test_ready_semantics_need_a_client(self) -> None:
         runner = self._runner()
         self.assertFalse(runner.is_ready)

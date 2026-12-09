@@ -14,6 +14,7 @@ import datetime as dt
 import html as html_module
 import logging
 import sqlite3
+import secrets
 import threading
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -128,23 +129,30 @@ class DigestService:
         self._pushers = list(pushers or ())
         self._pushers_locked = pushers is not None
         self._push_manager: PushManager | None = None
+        self._push_lock = threading.RLock()
         self._web: TaskWebServer | None = None
         self.execution = ExecutionHost(settings.execution_url, settings.execution_token)
         self._napcat_restart_after = 0.0
         self.channel_health = ChannelHealth(self.store)
-        self.package_watchdog = PackageWatchdog(self.store, self.execution)
+        self.package_watchdog = PackageWatchdog(self.store, self.execution, dispatch_enabled=lambda: self.settings.llm_enabled)
 
         self._dingtalk_reader: DingTalkLocalReader | None = None
         self._wechat_reader: WeChatLocalReader | None = None
         self._chaoxing_reader: ChaoxingReader | None = None
 
         self._stop_event = threading.Event()
+        self._source_lock = threading.Lock()
+        self.source_run_id = ""
+        self.source_action = ""
         self._raw_prefetch: threading.Thread | None = None
         self._supervisor: threading.Thread | None = None
         self._framework_thread: threading.Thread | None = None
         self._last_framework_poll_at: dt.datetime | None = None
         self._framework_caught_up_at: dt.datetime | None = None
         self._framework_lock = threading.Lock()
+        self._napcat_client_lock = threading.Lock()
+        self._napcat_connection = None
+        self._napcat_http: NapCatClient | None = None
         self._warned: dict[str, tuple[str, dt.datetime]] = {}
 
         # 公开状态：测试与健康检查直接读，必须是能 JSON 序列化的原样值。
@@ -205,11 +213,20 @@ class DigestService:
 
     def push_manager(self) -> PushManager:
         """与投递流程同一个实例；诊断页与「发送测试」共用同一张去重表。"""
-        if self._push_manager is None:
+        with self._push_lock:
+            if self._push_manager is None:
+                self.reload_pushers()
+            elif not self._pushers_locked and self.settings.push_c2c_openids:
+                self._upgrade_qq_channel()
+            return self._push_manager
+
+    def reload_pushers(self) -> None:
+        with self._push_lock:
+            if not self._pushers_locked:
+                self._pushers = build_pushers(
+                    self.settings, api=getattr(self._bot, "api", None), loop=getattr(self._bot, "loop", None),
+                )
             self._push_manager = self._build_push_manager()
-        elif not self._pushers_locked:
-            self._upgrade_qq_channel()
-        return self._push_manager
 
     def _build_push_manager(self) -> PushManager:
         return PushManager(self.store, self.settings, list(self._pushers), logger=self.logger)
@@ -260,12 +277,14 @@ class DigestService:
         return self._napcat_client().call(action, dict(payload or {}))
 
     def _napcat_client(self) -> NapCatClient:
-        return NapCatClient(
-            self.settings.napcat_api_url,
-            self.settings.napcat_api_token,
-            self.settings.http_timeout,
-            framework_mode=self.settings.napcat_mode == "framework",
-        )
+        with self._napcat_client_lock:
+            connection = (self.settings.napcat_api_url, self.settings.napcat_api_token,
+                          self.settings.http_timeout, self.settings.napcat_mode)
+            if self._napcat_http is None or self._napcat_connection != connection:
+                url, token, timeout, mode = connection
+                self._napcat_http = NapCatClient(url, token, timeout, framework_mode=mode == "framework")
+                self._napcat_connection = connection
+            return self._napcat_http
 
     # ---------------------------------------------------------------- 扫描状态
 
@@ -450,6 +469,7 @@ class DigestService:
             web.dingtalk_reader_provider = lambda: self._dingtalk_reader
             web.wechat_reader_provider = lambda: self._wechat_reader
             web.start_scan = self.start_scan
+            web.service = self
             web.start()
             self._web = web
         except Exception:  # noqa: BLE001 - 待办台起不来不影响收消息
@@ -559,6 +579,10 @@ class DigestService:
         )
         self._start_dingtalk_reader()
 
+    def request_chaoxing_sync(self) -> bool:
+        reader = self._chaoxing_reader
+        return reader is not None and reader.request_sync()
+
     def reload_chaoxing_reader(self) -> None:
         if self.started_at is None:
             return
@@ -578,6 +602,17 @@ class DigestService:
         self._start_wechat_reader()
 
     # ---------------------------------------------------------------- 主循环
+
+    def enable_source_controls(self) -> None:
+        self.source_run_id = secrets.token_hex(16)
+
+    def request_source_action(self, action: str) -> bool:
+        with self._source_lock:
+            if not self.source_run_id or self.source_action or self._stop_event.is_set():
+                return False
+            self.source_action = action
+            self._stop_event.set()
+            return True
 
     def run_forever(self, poll_seconds: int | None = None) -> None:
         interval = max(5, int(poll_seconds or self.settings.poll_seconds))
@@ -826,7 +861,7 @@ class DigestService:
             body=body,
             summary=title,
             message_count=len(items),
-            groups=[str(task.get("groups") or [""])[0] if isinstance(task.get("groups"), list) and task.get("groups") else "" for task in tasks],
+            groups=[str(task["groups"][0]) if isinstance(task.get("groups"), list) and task.get("groups") else "" for task in tasks],
         )
 
     def _deliver_digest(self, digest: Digest, *, dedupe_key: str, now: dt.datetime) -> bool:

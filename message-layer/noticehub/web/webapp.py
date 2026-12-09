@@ -1591,6 +1591,12 @@ class _Handler(
         # it verbatim writes the token into the log file. Redact before it ever lands there.
         LOGGER.debug("web %s", _redact_secrets(format % args))
 
+    def end_headers(self) -> None:
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Content-Security-Policy", "object-src 'none'; base-uri 'self'; frame-ancestors 'none'")
+        super().end_headers()
+
     def _reply(self, status: int, raw: bytes, content_type: str, cache: str | None = None, extra_headers: list[tuple[str, str]] | None = None) -> None:
         """发一个响应体。
 
@@ -1677,19 +1683,15 @@ class _Handler(
             except (IndexError, TypeError, ValueError):
                 peer = ""
             return peer in {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
-        # WEB-1: `in` / `==` on secrets leaks their prefix through timing (an attacker can
-        # recover a token byte by byte by measuring how long the comparison takes).
-        # hmac.compare_digest is constant-time. Both sides go through str() because
-        # compare_digest rejects str containing non-ASCII characters.
-        # 红队 S1：判定顺序 = 会话 Cookie → X-Token → ?token=（并顺手换成 Cookie）。
         cookie = self._session_cookie_token()
-        if cookie and hmac.compare_digest(cookie, _session_cookie_value(token)):
+        if cookie and hmac.compare_digest(cookie.encode(), _session_cookie_value(token).encode()):
+            self._using_cookie_auth = True
             return True
-        if hmac.compare_digest(str(self.headers.get("X-Token", "")), token):
+        if hmac.compare_digest(str(self.headers.get("X-Token", "")).encode(), token.encode()):
             return True
         params = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query, max_num_fields=8)
         for candidate in params.get("token", []):
-            if hmac.compare_digest(str(candidate), token):
+            if hmac.compare_digest(str(candidate).encode(), token.encode()):
                 self._issue_session_cookie = True
                 return True
         _record_auth_failure(self._client_address())
@@ -1847,7 +1849,7 @@ class _Handler(
                 "error": "" if connected else (status.get("error") or login.get("error") or framework.CONNECTION_HELP),
                 "repair_required": bool(status.get("repair_required") or login.get("repair_required")),
                 "restart_available": bool(not connected and framework.desktop_restart_launcher()
-                                          and self._is_local_framework_request(settings)),
+                                          and self._is_local_framework_request()),
             }
         stamp = napcat_admin.qr_stamp(settings) if napcat_admin is not None else ""
         qr_age = napcat_admin.qr_age_seconds(settings) if napcat_admin is not None else None
@@ -2601,6 +2603,25 @@ class _Handler(
             return
         self._json(200, {"ok": True, "preferences": saved})
 
+    def _route_get_desktop_pet_session(self, path: str) -> None:
+        if not self._is_local_framework_request() or not self.server.token:
+            self._json(403, {"code": "AUTHORIZATION_REQUIRED"})
+            return
+        try:
+            params = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query, max_num_fields=8)
+        except ValueError:
+            self._json(400, {"code": "INVALID_INPUT"})
+            return
+        offered = params.get("token", [])
+        if len(offered) != 1 or not self.server.desktop_pet.consume_browser_ticket(offered[0]):
+            self._json(401, {"code": "AUTHORIZATION_REQUIRED"})
+            return
+        self._issue_session_cookie = True
+        self._reply(303, b"", "text/plain", "no-store", [("Location", "/")])
+
+    def _route_get_studio_css(self, path: str) -> None:
+        self._reply(200, (_WEB_STATIC / "studio" / "studio.css").read_bytes(), "text/css; charset=utf-8", "no-cache")
+
     # GET / / /index.html
     def _route_get_(self, path: str) -> None:  # noqa: N802 - 路由处理
         preferences = json.dumps(self.store.ui_preferences(), ensure_ascii=True).replace("<", "\\u003c")
@@ -2628,6 +2649,9 @@ class _Handler(
         # 第二次请求等正在跑的那次算完、直接复用结果，不再另起一遍。
         with _SELFCHECK_LOCK:
             running = _SELFCHECK_RUNNING
+            if not running:
+                _SELFCHECK_RUNNING = True
+                _SELFCHECK_DONE = threading.Event()
             done_event = _SELFCHECK_DONE
         if running:
             finished = done_event.wait(SELFCHECK_WAIT_SECONDS)
@@ -2642,10 +2666,6 @@ class _Handler(
                 return
             self._json(200, {"ok": False, "checking": True, "cached": False, "items": [], "error": "正在检测…" if not finished else "自检没有返回结果，请再点一次「重新检测」"})
             return
-        with _SELFCHECK_LOCK:
-            _SELFCHECK_RUNNING = True
-            _SELFCHECK_DONE = threading.Event()
-            done_event = _SELFCHECK_DONE
         try:
             report = self._compute_selfcheck_report()
         except Exception:
@@ -3021,16 +3041,20 @@ class _Handler(
                                           package_id=package_id, msg_id=msg_id, archived=query.get("archived") == ["1"])
             ids = [item["package_id"] for item in items[:limit] if item.get("delivery_state") == "accepted"]
             states = {}
+            linked = {}
             if ids and self.server.execution.configured:
                 status, result = self.server.execution.request("/api/router/package-status", {"ids": ids})
                 if status == 200 and isinstance(result.get("states"), dict):
                     states = result["states"]
+                states, linked = self._inbox_package_outcomes(ids, states)
             names = self.store.group_names([item["group_id"] for item in items[:limit] if item.get("group_id")])
             settings = self.server.settings
             for item in items[:limit]:
                 outcome = states.get(item.get("package_id"))
                 if outcome in ("linked", "ignored", "failed"):
                     item["state"] = outcome
+                if item.get("package_id") in linked:
+                    item["tickets"] = linked[item["package_id"]]
                 group_id = item.get("group_id")
                 if group_id:
                     aliases = {"qq": settings.group_aliases, "wechat": settings.wechat_group_aliases}.get(item["source"], {})
@@ -3236,13 +3260,47 @@ class _Handler(
             self._json(400, {"ok": False, "error": "请先填学习通登录信息"})
             return
         try:
-            courses = ChaoxingClient(cookie, timeout=self.server.settings.http_timeout, logger=LOGGER).my_courses()  # type: ignore[attr-defined]
+            courses = ChaoxingClient(cookie, timeout=self.server.settings.http_timeout, logger=LOGGER).my_courses(active_only=True)  # type: ignore[attr-defined]
             self._json(200, {"ok": True, "courses": courses})
         except ChaoxingAuthError:
             self._json(502, {"ok": False, "error": "学习通登录已失效。请重新登录学习通，然后更新凭证。"})
         except ChaoxingError as error:
             self._json(502, {"ok": False, "error": str(error)})
         return
+
+    def _route_get_api_source_lifecycle(self, path: str) -> None:
+        service = getattr(self.server, "service", None)
+        run_id = getattr(service, "source_run_id", "") if self._is_local_workbench() else ""
+        self._json(200, {"ok": True, "run_id": run_id})
+
+    def _route_post_api_source_lifecycle(self, path: str) -> None:
+        if not self._is_local_workbench():
+            self._json(403, {"ok": False, "error": "请在本机工作台操作。"})
+            return
+        try:
+            action = self._product_body(max_bytes=1024).get("action")
+        except ValueError:
+            action = None
+        if action not in ("restart", "quit"):
+            self._json(400, {"ok": False, "error": "请选择重启或退出。"})
+            return
+        service = getattr(self.server, "service", None)
+        if service is None or not service.request_source_action(action):
+            self._json(409, {"ok": False, "error": "当前实例不支持此操作，或已在关闭。"})
+            return
+        self._json(202, {"ok": True})
+
+    def _route_post_api_chaoxing_sync(self, path: str) -> None:
+        try:
+            self._product_body(max_bytes=1024)
+        except ValueError:
+            self._json(400, {"ok": False, "error": "同步请求格式无效。"})
+            return
+        service = getattr(self.server, "service", None)
+        if service is None or not service.request_chaoxing_sync():
+            self._json(409, {"ok": False, "error": "请先连接学习通并开启接收。"})
+            return
+        self._json(202, {"ok": True})
 
     # GET /api/chaoxing/status
     def _route_get_api_chaoxing_status(self, path: str) -> None:  # noqa: N802 - 路由处理
@@ -3259,7 +3317,7 @@ class _Handler(
             cookie = str(settings.chaoxing_cookie or "")
             cx_status = self._chaoxing_status_payload()
             prefs.update({"dingtalk_enabled": bool(settings.dingtalk_enabled), "dingtalk_group_whitelist": list(settings.dingtalk_group_whitelist), "chaoxing_enabled": bool(settings.chaoxing_enabled), "chaoxing_group_whitelist": list(settings.chaoxing_group_whitelist), "chaoxing_scan_interval_seconds": int(settings.chaoxing_scan_interval_seconds), "chaoxing_cookie": {"has_cookie": bool(cookie)}, "chaoxing_status": cx_status, "last_sync_at": cx_status["last_sync_at"], "expired": cx_status["expired"], "has_cookie": bool(cookie), "wechat_enabled": bool(settings.wechat_enabled), "wechat_group_whitelist": list(settings.wechat_group_whitelist), "wechat_group_aliases": dict(settings.wechat_group_aliases), "wechat_scan_interval_seconds": int(settings.wechat_scan_interval_seconds), "lab_rules": bool(settings.lab_rules), "manual_key": bool(str(getattr(settings, "wechat_key", "") or "").strip()), "wechat_dir": str(getattr(settings, "wechat_dir", "") or "")})
-            self._json(200, prefs)
+            self._json(200, {"ok": True, **prefs})
         except Exception as error:  # noqa: BLE001
             self._json(200, {"ok": False, "error": str(error)})
         return
@@ -3404,9 +3462,6 @@ class _Handler(
         path = urllib.parse.urlparse(self.path).path.rstrip("/") or "/"
         if self._respond_if_throttled():
             return
-        if path == "/studio/studio.css":
-            self._reply(200, (_WEB_STATIC / "studio" / "studio.css").read_bytes(), "text/css; charset=utf-8", "no-cache")
-            return
         entry = routes.GET_ROUTES.get(path)
         if entry is not None and entry[1]:  # 免鉴权路由：静态资源、配对、向导
             getattr(self, entry[0])(path)
@@ -3452,7 +3507,11 @@ class _Handler(
         超长、负长度、坏 JSON、非对象这四种情况，原来在六个 POST 路由里各抄了一遍，
         状态码和文案完全一样；收成一处，省得哪天只改了一边。
         """
-        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            self._json(400, {"ok": False, "error": "请求长度无效"})
+            return
         if length > MAX_BODY_BYTES:
             self._reject_oversized_body(length)
             return None
@@ -3511,7 +3570,7 @@ class _Handler(
             self._json(400, {"ok": False, "error": "本实例没有配置令牌，无需换取会话"})
             return
         offered = payload.get("token")
-        if not isinstance(offered, str) or not hmac.compare_digest(offered, token):
+        if not isinstance(offered, str) or not hmac.compare_digest(offered.encode(errors="surrogatepass"), token.encode()):
             _record_auth_failure(self._client_address())
             self._json(401, {"ok": False, "error": "令牌不正确"})
             return
@@ -3529,7 +3588,7 @@ class _Handler(
     # POST /api/chaoxing/auto_cookie
     def _route_post_api_chaoxing_auto_cookie(self, path: str) -> None:  # noqa: N802 - 路由处理
         settings = self.server.settings
-        if not self._is_local_framework_request(settings):
+        if not self._is_local_framework_request():
             self._json(403, {"ok": False, "error": "请在运行 SuperDot 的电脑上发起学习通登录。"})
             return
         try:
@@ -3854,8 +3913,10 @@ class _Handler(
     # POST /api/inbox/manual
     def _route_post_api_inbox_archive(self, path: str) -> None:
         try:
-            entries = self._json_body().get("entries")
-            if not isinstance(entries, list) or not entries or any(
+            payload = self._product_body()
+            archived = payload.get("archived", True)
+            entries = payload.get("entries")
+            if type(archived) is not bool or not isinstance(entries, list) or not entries or any(
                 not isinstance(pair, list) or len(pair) != 2 or type(pair[0]) is not int
                 or pair[0] not in (0, 1, 2) or not isinstance(pair[1], str)
                 or not 0 < len(pair[1]) <= 256 for pair in entries
@@ -3864,7 +3925,7 @@ class _Handler(
         except ValueError as error:
             self._json(400, {"ok": False, "error": str(error)})
             return
-        self.store.archive_inbox_entries(entries)
+        self.store.archive_inbox_entries(entries, archived=archived)
         self._json(200, {"ok": True})
 
     def _route_post_api_inbox_manual(self, path: str) -> None:
@@ -3892,7 +3953,11 @@ class _Handler(
 
     # POST /api/hosting/start / /api/hosting/stop
     def _route_post_api_hosting_start(self, path: str) -> None:  # noqa: N802 - 路由处理
-        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            self._json(400, {"ok": False, "error": "请求长度无效"})
+            return
         if length > MAX_BODY_BYTES:
             self._reject_oversized_body(length); return
         if length < 0:
@@ -3914,7 +3979,7 @@ class _Handler(
     # GET /api/qq/conversations
     def _route_get_api_qq_conversations(self, path: str) -> None:
         settings = self.server.settings
-        if getattr(settings, "napcat_mode", "shell") != "framework" or not self._is_local_framework_request(settings):
+        if getattr(settings, "napcat_mode", "shell") != "framework" or not self._is_local_framework_request():
             self._json(403, {"ok": False, "error": "请在本机打开SuperDot查看 QQ 会话"})
             return
         lists = []
@@ -3945,7 +4010,11 @@ class _Handler(
 
     # POST /api/subscriptions
     def _route_post_api_subscriptions(self, path: str) -> None:  # noqa: N802 - 路由处理
-        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            self._json(400, {"ok": False, "error": "请求长度无效"})
+            return
         if length > MAX_BODY_BYTES:
             self._reject_oversized_body(length); return
         if length <= 0:
@@ -3964,7 +4033,7 @@ class _Handler(
         from noticehub.receivers.subscriptions import save_subscriptions
 
         # 缺键由 update_env_file 追加。全新安装的 .env 可能没有这两行，不能因此失败。
-        if private_ids is not None and not self._is_local_framework_request(settings):
+        if private_ids is not None and not self._is_local_framework_request():
             self._json(403, {"ok": False, "error": "请在本机保存私聊订阅"})
             return
         result = save_subscriptions(settings, groups, aliases if "aliases" in payload else settings.group_aliases, write=update_env_file,
@@ -3980,7 +4049,8 @@ class _Handler(
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except (TypeError, ValueError):
-            length = -1
+            self._json(400, {"ok": False, "error": "请求长度无效"})
+            return
         accept_sha = ""
         if length > MAX_BODY_BYTES:
             self._reject_oversized_body(length); return
@@ -4034,7 +4104,11 @@ class _Handler(
 
     # POST /api/napcat/launch
     def _route_post_api_napcat_launch(self, path: str) -> None:  # noqa: N802 - 路由处理
-        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            self._json(400, {"ok": False, "error": "请求长度无效"})
+            return
         if length > MAX_BODY_BYTES:
             self._reject_oversized_body(length); return
         if length <= 0:
@@ -4066,7 +4140,11 @@ class _Handler(
         if getattr(settings, "napcat_mode", "shell") == "framework":
             self._connect_framework(settings)
             return
-        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            self._json(400, {"ok": False, "error": "请求长度无效"})
+            return
         if length > MAX_BODY_BYTES:
             self._reject_oversized_body(length); return
         if length > 0:
@@ -4113,19 +4191,14 @@ class _Handler(
         })
         return
 
-    def _is_local_framework_request(self, settings: Settings) -> bool:
-        local_hosts = {"127.0.0.1", "::1", "localhost"}
+    def _is_local_framework_request(self) -> bool:
         host = self.headers.get("Host", "")
         origin = self.headers.get("Origin")
-        try:
-            local_request = urllib.parse.urlsplit("//" + host).hostname in local_hosts
-        except ValueError:
-            local_request = False
-        return (self._client_address() in local_hosts and settings.web_host in local_hosts
-                and local_request and (not origin or origin == "http://" + host))
+        return self._is_local_workbench() and (origin is None or origin == "http://" + host)
+
 
     def _connect_framework(self, settings: Settings) -> None:
-        if not self._is_local_framework_request(settings):
+        if not self._is_local_framework_request():
             self._json(403, {"ok": False, "error": "请在本机打开SuperDot连接 QQ"})
             return
         try:
@@ -4193,10 +4266,10 @@ class _Handler(
         _clear_napcat_live_cache()
         self._json(200, {"ok": True, "online": True, "user_id": user_id, "nickname": nickname})
 
-    # POST /api/napcat/restart
+    # POST /api/napcat/framework/restart
     def _route_post_api_framework_restart(self, path: str) -> None:
         settings = self.server.settings
-        if settings.napcat_mode != "framework" or not self._is_local_framework_request(settings):
+        if settings.napcat_mode != "framework" or not self._is_local_framework_request():
             self._json(403, {"ok": False, "error": "请在本机打开 SuperDot 重启 NapCat。"})
             return
         launcher = framework.desktop_restart_launcher()
@@ -4213,7 +4286,11 @@ class _Handler(
         self._json(202, {"ok": True})
 
     def _route_post_api_napcat_restart(self, path: str) -> None:  # noqa: N802 - 路由处理
-        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            self._json(400, {"ok": False, "error": "请求长度无效"})
+            return
         if length > MAX_BODY_BYTES:
             self._reject_oversized_body(length); return
         if length <= 0:
@@ -4353,6 +4430,15 @@ class _Handler(
         if not self._authorized():
             self._json(401, {"ok": False, "error": "invalid token"})
             return
+        if getattr(self, "_using_cookie_auth", False):
+            origin = self.headers.get("Origin")
+            host = self.headers.get("Host", "")
+            if origin not in {"http://" + host, "https://" + host}:
+                self._json(403, {"ok": False, "error": "请求来源无效"})
+                return
+            if self.headers.get_content_type() != "application/json":
+                self._json(415, {"ok": False, "error": "请求必须使用 JSON"})
+                return
         if getattr(self.server.settings, "napcat_mode", "shell") == "framework" and path in {
             "/api/napcat/install", "/api/napcat/launch", "/api/napcat/restart",
             "/api/napcat/autosetup", "/api/hosting/start", "/api/hosting/stop",
@@ -4478,6 +4564,7 @@ class TaskWebServer:
         self.settings, self.store = settings, store
         self.logger = LOGGER if logger is None else logger
         self.meta_provider = meta_provider
+        self.service = None
         for name in _PLUGGABLE_HOOKS:
             setattr(self, name, None)
         self.server: ThreadingHTTPServer | None = None
@@ -4630,6 +4717,7 @@ class TaskWebServer:
         desktop_pet = DesktopPet(
             self.store, self.execution, server.server_address[1],
             self.settings.desktop_pet_url, self.settings.desktop_pet_runtime,
+            browser_session_required=bool(self.token),
         )
         # handler 需要的一堆运行期状态：值类的集中在一张表里设，锁和转发函数各一段循环。
         # 漏设一个的后果是请求里 AttributeError，所以宁可列全也别散着写。
@@ -4641,6 +4729,7 @@ class TaskWebServer:
             "desktop_pet": desktop_pet,
             "execution_data_root": self.execution_data_root,
             "meta_provider": self.meta_provider,
+            "service": self.service,
             "qq_group_refresh_owner": self,
             # 切通道时把旧通道关掉：只显示当前通道，旧的不能继续在公网上开着。
             "stop_tunnel_provider": lambda provider: _shutdown_tunnel_provider(self.settings, provider),

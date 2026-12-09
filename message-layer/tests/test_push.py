@@ -194,6 +194,17 @@ class PushManagerTest(unittest.TestCase):
         self.assertFalse(manager.has_channels)
         self.assertEqual(manager.retry_pending(), [])
 
+    def test_retry_queue_exhausts_items_without_a_resendable_digest_or_channel(self):
+        failed = FakePusher("webhook", tier=0, fail_times=5)
+        sender = self.build_manager(failed)
+        self.settings.delivery_max_attempts = 2
+        sender.send_text("测试", "正文", dedupe_key="orphan")
+        sender.send_digest(self._digest())
+        manager = self.build_manager()
+        self.assertEqual(manager.retry_pending(), [])
+        self.assertEqual(self.store.pending_deliveries(max_attempts=2, retry_seconds=0), [])
+        self.assertEqual(len(failed.calls), 2)
+
     def test_retry_pending_resends_after_failure(self) -> None:
         pusher = FakePusher("webhook", tier=0, fail_times=1)
         manager = self.build_manager(pusher)

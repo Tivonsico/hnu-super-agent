@@ -222,7 +222,11 @@ class SettingsPostMixin:
 
     # POST /api/settings
     def _route_post_api_settings(self, path: str) -> None:  # noqa: N802 - 路由处理
-        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            self._json(400, {"ok": False, "error": "请求长度无效"})
+            return
         LOGGER.info("settings 保存请求到达，body=%d bytes", length)
         if length > MAX_BODY_BYTES:
             self._reject_oversized_body(length); return
@@ -518,7 +522,7 @@ class SettingsPostMixin:
             try:
                 client = web.ChaoxingClient(cleaned_cookie, timeout=min(float(settings.http_timeout), 20))
                 client.validate_login()
-                courses = client.my_courses()
+                courses = client.my_courses(active_only=True)
             except web.ChaoxingAuthError:
                 raise ValueError("这份学习通登录凭证无效或已过期。") from None
             except Exception:  # A candidate credential must never appear in the response.
@@ -577,9 +581,19 @@ class SettingsPostMixin:
         if not result.get("ok"):
             raise ValueError(result.get("error") or ".env 写入失败")
         # 保存后立即刷新页面显示的配置。
+        changed = any(getattr(settings, field) != applied.get(field, getattr(settings, field))
+                      for field in ("dashscope_endpoint", "dashscope_model", "dashscope_api_key"))
         for field_name, field_value in applied.items():
             setattr(settings, field_name, field_value)
-        self._json(200, {"ok": True, "llm": _llm_setting_state(settings)})
+        response = {"ok": True, "llm": _llm_setting_state(settings)}
+        if changed and settings.llm_enabled and self.server.execution.configured:
+            from noticehub.execution.managed import ManagedExecutionHost
+
+            if isinstance(self.server.execution, ManagedExecutionHost):
+                response["execution_message"] = "配置已保存。当前执行服务仍在运行，自动切换尚不可用。"
+            else:
+                response["execution_message"] = "配置已保存。请重启执行服务，让新模型配置生效。"
+        self._json(200, response)
         return
 
     def _save_push_settings(self, payload: dict[str, Any]) -> None:
@@ -593,6 +607,9 @@ class SettingsPostMixin:
         # 热生效：同一进程内的 Settings 立刻反映新通道，不必重启。
         for field_name, field_value in applied.items():
             setattr(settings, field_name, field_value)
+        reload_pushers = getattr(getattr(self.server, "service", None), "reload_pushers", None)
+        if callable(reload_pushers):
+            reload_pushers()
         self._json(200, {
             "ok": True,
             "channels": settings.push_channels(),

@@ -10,6 +10,8 @@ import urllib.parse
 from html import escape
 from pathlib import Path
 
+from noticehub.execution.managed import ManagedExecutionHost
+
 
 LOGGER = logging.getLogger(__name__)
 
@@ -24,13 +26,35 @@ _ARTIFACT_PREVIEW_TYPES = {
 
 
 class ExecutionRoutes:
+    def _route_reconnect_execution(self, path: str) -> None:
+        if not self._product_host_allowed():
+            return
+        if not self._is_local_workbench():
+            self._json(403, {"error": "请在运行 SuperDot 的电脑上重连。"})
+            return
+        try:
+            self._product_body()
+        except ValueError:
+            self._json(400, {"code": "INVALID_INPUT"})
+            return
+        host = self.server.execution
+        if not isinstance(host, ManagedExecutionHost):
+            self._json(409, {"error": "此执行服务由外部程序管理。"})
+            return
+        host.connect()
+        self._json(202, {"startup": host.startup_status()})
+
     def _route_get_execution_status(self, path: str) -> None:
         try:
             queue = self.store.package_delivery_status()
         except sqlite3.Error:
             LOGGER.exception("读取消息包队列状态失败")
             queue = None
+        host = self.server.execution
+        startup = host.startup_status() if isinstance(host, ManagedExecutionHost) else None
         self._json(200, {
+            "startup": startup,
+            "model_enabled": self.server.settings.llm_enabled,
             "configured": self.server.execution.configured,
             "artifacts_available": bool(self.server.execution.configured and self.server.execution_data_root),
             "queue": queue,
@@ -142,6 +166,7 @@ class ExecutionRoutes:
         status, result = forward(
             self.server.execution, self.command, path, self.path,
             lambda **kwargs: self._product_body(max_bytes=kwargs.get("max_bytes", limit)),
+            model_enabled=self.server.settings.llm_enabled,
         )
         if status == 200 and self.command == "GET" and path.startswith("/api/tickets"):
             self._add_ticket_conversations(path, result)
@@ -175,6 +200,37 @@ class ExecutionRoutes:
                 result["desktop_notice_id"] = desktop_notice_id
         self._json(status, result)
 
+
+    def _inbox_package_outcomes(self, ids, reported):
+        execution = self.server.execution
+        requested = set(ids)
+        outcomes = dict(reported)
+        linked = {}
+        status, data = execution.request("/api/tickets")
+        if status == 200 and isinstance(data.get("items"), list):
+            for entry in data["items"]:
+                ticket = entry.get("ticket") if isinstance(entry, dict) else None
+                if not isinstance(ticket, dict) or not isinstance(ticket.get("ticket_id"), str):
+                    continue
+                refs = ticket.get("package_refs")
+                if not isinstance(refs, list):
+                    continue
+                package_ids = {ref["id"] for ref in refs if isinstance(ref, dict) and isinstance(ref.get("id"), str)}
+                for package_id in requested.intersection(package_ids):
+                    linked.setdefault(package_id, []).append(
+                        {"id": ticket["ticket_id"], "title": str(ticket.get("title") or "查看工单")},
+                    )
+                    outcomes.setdefault(package_id, "linked")
+        if requested - outcomes.keys():
+            status, data = execution.request("/api/notifications?state=pending")
+            if status == 200 and isinstance(data.get("items"), list):
+                for notice in data["items"]:
+                    if isinstance(notice, dict) and notice.get("code") == "ERROR":
+                        ref = notice.get("package_ref")
+                        package_id = ref.get("id") if isinstance(ref, dict) else None
+                        if isinstance(package_id, str) and package_id in requested:
+                            outcomes.setdefault(package_id, "failed")
+        return outcomes, linked
 
     def _add_ticket_conversations(self, path: str, result: dict) -> None:
         entries = result.get("items") if path == "/api/tickets" else [result]

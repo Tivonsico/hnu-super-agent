@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import http.client
 import json
+from copy import deepcopy
+from threading import Lock
+from time import monotonic
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 REQUEST_TIMEOUT = 5
 WORKER_ACTION_TIMEOUT = 180
+LIST_TTL = 3
+LIST_PATHS = ("/api/tickets", "/api/notifications", "/api/notifications?state=pending", "/api/notifications?state=handled")
 RESPONSE_LIMIT = 8 * 1024 * 1024
 
 
@@ -22,6 +27,10 @@ class ExecutionHost:
     def __init__(self, base_url: str, token: str = "") -> None:
         self.base_url = base_url.rstrip("/")
         self.token = token
+        self._list_locks = {path: Lock() for path in LIST_PATHS}
+        self._cache_lock = Lock()
+        self._list_cache = {}
+        self._generation = 0
         self.opener = build_opener(ProxyHandler({}), _NoRedirect())
         if self.base_url:
             parts = urlsplit(self.base_url)
@@ -35,6 +44,36 @@ class ExecutionHost:
         return bool(self.base_url)
 
     def request(self, path: str, payload: dict | None = None, *, extra_headers: dict[str, str] | None = None, method: str | None = None) -> tuple[int, dict]:
+        if not self.configured:
+            return 503, {"code": "EXECUTION_NOT_CONFIGURED"}
+        verb = method or ("POST" if payload is not None else "GET")
+        options = {"extra_headers": extra_headers, "method": method}
+        if verb == "GET" and path in self._list_locks and not extra_headers:
+            with self._list_locks[path]:
+                with self._cache_lock:
+                    cached = self._list_cache.get(path)
+                    if cached and cached[0] > monotonic():
+                        return 200, deepcopy(cached[1])
+                    generation = self._generation
+                status, body = self._request(path, payload, **options)
+                with self._cache_lock:
+                    if status == 200 and generation == self._generation:
+                        self._list_cache[path] = (monotonic() + LIST_TTL, deepcopy(body))
+                return status, body
+        if verb != "GET" and (path == "/api/router/notify" or path.startswith(("/api/tickets", "/api/notifications"))):
+            self.invalidate_lists()
+            try:
+                return self._request(path, payload, **options)
+            finally:
+                self.invalidate_lists()
+        return self._request(path, payload, **options)
+
+    def invalidate_lists(self):
+        with self._cache_lock:
+            self._generation += 1
+            self._list_cache.clear()
+
+    def _request(self, path: str, payload: dict | None = None, *, extra_headers: dict[str, str] | None = None, method: str | None = None) -> tuple[int, dict]:
         if not self.configured:
             return 503, {"code": "EXECUTION_NOT_CONFIGURED"}
         headers = {"Accept": "application/json", **(extra_headers or {})}
