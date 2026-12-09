@@ -238,6 +238,7 @@ function bindChaoxingSettings(card) {
   const importButton = find('manual-cred-save');
   const subscriptions = find('subscriptions');
   const enabled = find('enabled');
+  const sync = find('sync');
   const courses = find('courses');
   const search = find('course-search');
   const count = find('course-count');
@@ -258,6 +259,7 @@ function bindChaoxingSettings(card) {
 
   function controls(hasCookie) {
     subscriptions.hidden = !hasCookie;
+    sync.hidden = !hasCookie || !enabled.checked;
   }
 
   let courseNames = {};
@@ -307,7 +309,7 @@ function bindChaoxingSettings(card) {
   async function run(button, waiting, action, report = status) {
     if (busy) return;
     busy = true;
-    const buttons = [detect, importButton, enabled, save, input];
+    const buttons = [detect, importButton, enabled, save, sync, input];
     buttons.forEach((item) => { item.disabled = true; });
     courses.inert = true;
     const label = button.textContent;
@@ -396,11 +398,17 @@ function bindChaoxingSettings(card) {
     try {
       const data = await send('/api/settings', {chaoxing_enabled: checked});
       if (!data.ok) throw Error(data.error || '设置未保存，请重试。');
+      sync.hidden = !checked;
       result.textContent = checked ? '已开启接收。' : '已暂停接收。';
     } catch (error) {
       enabled.checked = !checked;
       throw error;
     }
+  }, result);
+  sync.onclick = () => run(sync, '正在请求…', async () => {
+    const data = await send('/api/chaoxing/sync', {});
+    if (!data.ok) throw Error(data.error || '无法开始同步，请重试。');
+    result.textContent = '已请求同步，稍后可在收件箱查看新消息。';
   }, result);
   const cancelCourses=el('button','btn','取消更改');
   cancelCourses.type='button';
@@ -452,6 +460,49 @@ function loadSettings() {
     });
   }
   var setupCard=el('section','surface hosting-settings');setupCard.id='platform-setup-settings';setupCard.dataset.settingAnchor='setup';setupCard.innerHTML='<h2 class="section-title">首次配置</h2><button id="platform-setup-rerun" class="btn" type="button">打开配置向导</button>';root.appendChild(setupCard);
+  const lifecycle = el('div', 'cx-actions');
+  const lifecycleStatus = el('p', 'setting-note');
+  lifecycleStatus.setAttribute('role', 'status');
+  api('/api/source/lifecycle').then(current => {
+    if (!current.run_id) return;
+    const restart = el('button', 'btn', '重启 SuperDot');
+    const quit = el('button', 'btn', '退出 SuperDot');
+    restart.type = quit.type = 'button';
+    async function changeLifecycle(action) {
+      if (!window.confirm(action === 'restart' ? '重启 SuperDot？' : '退出 SuperDot？')) return;
+      restart.disabled = quit.disabled = true;
+      lifecycleStatus.textContent = action === 'restart' ? '正在重启…' : '正在退出…';
+      try {
+        await api('/api/source/lifecycle', {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({action})
+        });
+        for (let attempt = 0; attempt < 40; attempt++) {
+          await new Promise(resolve => setTimeout(resolve, 1500));
+          try {
+            const state = await api('/api/source/lifecycle', {timeoutMs: 1500});
+            if (action === 'restart' && state.run_id && state.run_id !== current.run_id) {
+              window.location.reload();
+              return;
+            }
+          } catch (error) {
+            if (action === 'quit') {
+              lifecycleStatus.textContent = '本机消息服务已断开。重新使用时请打开 SuperDot 启动器。';
+              return;
+            }
+          }
+        }
+        lifecycleStatus.textContent = '未能确认操作完成，请检查启动日志。';
+      } catch (error) {
+        lifecycleStatus.textContent = error.message;
+      }
+      restart.disabled = quit.disabled = false;
+    }
+    restart.onclick = () => changeLifecycle('restart');
+    quit.onclick = () => changeLifecycle('quit');
+    lifecycle.append(restart, quit);
+    setupCard.append(lifecycle, lifecycleStatus);
+  }).catch(() => {});
   function renderSuggestionSource(id, source) { var box=document.getElementById(id);box.textContent='按关键词识别';box.hidden=source!=='heuristic';box.dataset.source=source||''; }
   function appendRecommendation(meta, row) { var category=document.createElement('span');category.className='category-badge';category.textContent=groupCategoryName(row.category);meta.appendChild(category);if(row.suggested){var badge=document.createElement('span');badge.className='suggest-badge';badge.textContent='建议订阅';meta.appendChild(badge);}if(row.reason){var reason=document.createElement('span');reason.className='suggest-reason';reason.textContent=row.reason;meta.appendChild(reason);} }
   var syncBox = el('section', 'surface sync-card');
@@ -516,6 +567,7 @@ function loadSettings() {
       </details>
       <section id="cx-subscriptions" aria-label="课程订阅" hidden>
         <label class="preference"><input id="cx-enabled" type="checkbox"><span>接收已选课程的通知</span></label>
+        <button id="cx-sync" class="btn" type="button" hidden>立即同步</button>
         <input id="cx-course-search" class="input" type="search" aria-label="搜索课程" placeholder="搜索课程名或课程编号" hidden>
         <p id="cx-course-count" class="setting-note" aria-live="polite"></p>
         <button type="button" class="btn" data-select-list="#cx-courses">全选</button><div id="cx-courses" class="cx-courses" aria-label="我的课程"></div>

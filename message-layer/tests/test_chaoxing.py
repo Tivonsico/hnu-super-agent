@@ -298,7 +298,7 @@ class ChaoxingTests(unittest.TestCase):
         client.work_list.side_effect = work_list
         with patch("noticehub.receivers.chaoxing_receiver.ChaoxingClient", return_value=client), \
              patch("noticehub.receivers.chaoxing_receiver.WORK_DETAIL_DELAY_SECONDS", 0), \
-             patch.object(reader.stop_event, "wait"):
+             patch.object(reader._sync_requested, "wait"):
             reader._run()
         self.assertEqual([record["msg_id"] for record in got], [
             "chaoxing:c1:ordinary", "chaoxing:work:c1:w2", "chaoxing:c2:new-course-live",

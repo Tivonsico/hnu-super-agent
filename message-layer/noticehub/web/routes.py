@@ -28,6 +28,7 @@ GET_ROUTES: dict[str, tuple[str, bool]] = {
     '/api/backup': ('_route_get_api_backup', False),  # GET
     '/api/chaoxing/cookie/status': ('_route_get_api_chaoxing_cookie_status', False),  # GET
     '/api/chaoxing/courses': ('_route_get_api_chaoxing_courses', False),  # GET
+    '/api/source/lifecycle': ('_route_get_api_source_lifecycle', False),  # GET
     '/api/chaoxing/status': ('_route_get_api_chaoxing_status', False),  # GET
     '/api/config/audit': ('_route_get_api_config_audit', False),  # GET
     '/api/dingtalk/groups': ('_route_get_api_dingtalk_groups', False),  # GET
@@ -113,6 +114,8 @@ POST_ROUTES: dict[str, tuple[str, bool]] = {
     "/api/memory": ("_route_execution_proxy", False),
     "/api/memory/settings": ("_route_execution_proxy", False),
     '/api/chaoxing/auto_cookie': ('_route_post_api_chaoxing_auto_cookie', False),  # POST
+    '/api/source/lifecycle': ('_route_post_api_source_lifecycle', False),  # POST
+    '/api/chaoxing/sync': ('_route_post_api_chaoxing_sync', False),  # POST
     '/api/chaoxing/cookie/validate': ('_route_post_api_chaoxing_cookie_validate', False),  # POST
     '/api/dingtalk/scan': ('_route_post_api_dingtalk_scan', False),  # POST
     '/api/firewall/allow': ('_route_post_api_firewall_allow', False),  # POST

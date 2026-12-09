@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
+import sys
 import sqlite3
 import threading
 from pathlib import Path
@@ -28,6 +30,39 @@ def _readable(path: Path) -> bool:
             return True
     except OSError:
         return False
+
+
+def _qq_download_roots() -> tuple[Path, ...]:
+    home = Path.home()
+    if sys.platform == "win32":
+        documents = home / "Documents"
+        try:
+            import winreg
+            key = r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key) as folder:
+                configured, _ = winreg.QueryValueEx(folder, "Personal")
+                path = Path(os.path.expandvars(configured))
+                if path.is_absolute():
+                    documents = path
+        except (OSError, ImportError, TypeError):
+            pass
+        return (documents / "Tencent Files",)
+    return (home / "Library/Containers/com.tencent.qq/Data/Downloads",)
+
+
+def _allowed_qq_file(path: Path) -> bool:
+    resolved = path.resolve()
+    for root in _qq_download_roots():
+        root = root.resolve()
+        if not resolved.is_relative_to(root):
+            continue
+        if sys.platform != "win32":
+            return True
+        parts = resolved.relative_to(root).parts
+        if len(parts) >= 3 and parts[0].isascii() and parts[0].isdecimal():
+            folders = tuple(part.lower() for part in parts[1:-1])
+            return folders[0] == "filerecv" or folders[:3] == ("nt_qq", "nt_data", "file")
+    return False
 
 
 def _source_url(row: sqlite3.Row, locator: dict, napcat_call: Callable | None) -> str:
@@ -100,10 +135,9 @@ def ask_download_file(
                         else:
                             local = Path(data.get("file") or "")
                             endpoint = urlsplit(getattr(settings, "napcat_api_url", ""))
-                            root = Path.home() / "Library/Containers/com.tencent.qq/Data/Downloads"
                             if (endpoint.hostname not in {"localhost", "127.0.0.1", "::1"}
-                                    or not local.resolve().is_relative_to(root.resolve())
-                                    or local.name != row["content"] or not _readable(local)):
+                                    or local.name != row["content"] or not _readable(local)
+                                    or not _allowed_qq_file(local)):
                                 return {"code": "STORE_UNAVAILABLE"}
                             with local.open("rb") as source:
                                 _read_into(source, destination, max_bytes, expected)

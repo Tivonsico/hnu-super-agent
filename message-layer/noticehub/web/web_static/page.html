@@ -2039,6 +2039,14 @@ html[data-theme=cream] #pref-accent{display:none}
           <section id="wb-notices" class="wb-notices" aria-label="待处理通知" hidden></section>
           <div class="wb-grid">
             <aside class="wb-queue" aria-label="工单列表">
+              <div class="wb-search">
+                <input id="wb-search" class="input" type="search" aria-label="搜索工单" placeholder="搜索标题、来源或工单编号">
+                <select id="wb-channel" class="input" aria-label="按渠道筛选">
+                  <option value="">全部渠道</option>
+                  <option>QQ</option><option>微信</option><option>学习通</option><option>钉钉</option>
+                  <option value="manual">手动添加</option>
+                </select>
+              </div>
               <nav class="wb-filters" aria-label="工单筛选"></nav>
               <div class="wb-list"></div>
             </aside>

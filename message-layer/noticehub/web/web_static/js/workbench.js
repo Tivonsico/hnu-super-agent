@@ -4,6 +4,8 @@ window.superdotWorkbench = (function () {
   var root = document.getElementById('workbench');
   var nav = root.querySelector('.wb-filters');
   var list = root.querySelector('.wb-list');
+  var searchField = root.querySelector('#wb-search');
+  var channelField = root.querySelector('#wb-channel');
   var detail = root.querySelector('.wb-detail');
   detail.tabIndex = 0;
   var heading = root.querySelector('.wb-heading-label') || root.querySelector('h1');
@@ -311,9 +313,13 @@ window.superdotWorkbench = (function () {
     return Boolean(order.demo) || !order.ticket && (order.source_event === 'PREVIEW_DEMO' || order.summary.startsWith('（演示数据）'));
   }
 
+  function sourceChannel(order) {
+    var key = (order.source_conversation || {}).source || order.source || '';
+    return sources[key] || (key.startsWith('onebot') || key === 'qqbot' || key === 'qq_message' ? 'QQ' : '');
+  }
+
   function source(order) {
     var conversation = order.source_conversation || {};
-    var key = conversation.source || order.source || '';
     var id = conversation.id || order.source_conversation_id || '';
     var label = conversationName(conversation.name || order.source_conversation_name, id);
     if (!label && !order.ticket) {
@@ -321,7 +327,7 @@ window.superdotWorkbench = (function () {
         return conversationName(group, id);
       }).filter(Boolean).join('、');
     }
-    var platform = sources[key] || (key.startsWith('onebot') || key === 'qqbot' || key === 'qq_message' ? 'QQ' : '');
+    var platform = sourceChannel(order);
     var fallbackId = id || (order.groups || []).find(function (group) {
       return /^(?:(?:private|group|channel)[:：]\s*)?\d+$/i.test(String(group || '').trim());
     });
@@ -408,10 +414,20 @@ window.superdotWorkbench = (function () {
     };
   }
 
+  function orderMatches(order, query, channel) {
+    var platform = sourceChannel(order);
+    var matchesChannel = !channel || (channel === 'manual'
+      ? ['手动提交', '手动添加'].includes(platform) : channel === platform);
+    return matchesChannel && (!query || [title(order), source(order), order.id]
+      .some(value => String(value).toLocaleLowerCase().includes(query)));
+  }
+
   function render() {
     var groups = lanes();
     if (!groups[filter]) filter = Object.keys(groups)[0];
-    var rows = groups[filter][1];
+    var query = searchField.value.trim().toLocaleLowerCase();
+    var channel = channelField.value;
+    var rows = groups[filter][1].filter(order => orderMatches(order, query, channel));
     var selected = rows.find(function (order) { return order.id === selection; }) || rows[0];
     selection = selected ? selected.id : null;
     root.dataset.archive = String(archive);
@@ -446,7 +462,8 @@ window.superdotWorkbench = (function () {
     var listScroll = list.dataset.filter === filter ? list.scrollTop : 0;
     list.dataset.filter = filter;
     list.replaceChildren();
-    if (!rows.length) list.append(node('p', 'wb-empty', '暂无' + (filter === 'all' || filter === 'archive' ? '' : groups[filter][0] + '的') + '工单'));
+    if (!rows.length) list.append(node('p', 'wb-empty', query || channel ? '没有符合条件的工单'
+      : '暂无' + (filter === 'all' || filter === 'archive' ? '' : groups[filter][0] + '的') + '工单'));
     rows.forEach(function (order) {
       var row = button('', 'wb-row', function () {
         selection = order.id;
@@ -531,6 +548,39 @@ window.superdotWorkbench = (function () {
     });
   }
 
+  function attachmentPicker(label, container) {
+    var picker = node('div', 'wb-file-picker');
+    var input = node('input');
+    input.type = 'file';
+    input.multiple = true;
+    input.hidden = true;
+    var names = node('span');
+    names.setAttribute('aria-live', 'polite');
+    var pick = button('选择文件', 'btn', function () { input.click(); });
+    pick.setAttribute('aria-label', '选择文件，' + label);
+    input.addEventListener('change', function () {
+      names.textContent = Array.from(input.files, file => file.name).join('、');
+      clear.hidden = !input.files.length;
+    });
+    var clear = button('清除', 'btn', function () {
+      input.value = '';
+      names.textContent = '';
+      clear.hidden = true;
+      pick.focus();
+    });
+    clear.hidden = true;
+    container.append(node('span', '', label), picker);
+    picker.append(input, pick, names, clear);
+    input.form?.addEventListener('reset', function () {
+      names.textContent = '';
+      clear.hidden = true;
+    });
+    return input;
+  }
+
+  searchField.addEventListener('input', function () { if (board) render(); });
+  channelField.addEventListener('change', function () { if (board) render(); });
+
   function inlineReply(actions, target, label, field, submitLabel, withFiles, submit) {
     var reply = node('form', 'wb-approval wb-reply');
     reply.hidden = true;
@@ -550,12 +600,10 @@ window.superdotWorkbench = (function () {
     reply.append(fieldLabel);
     var files;
     if (withFiles) {
-      var attachment = node('label', '', attachmentLabel);
-      files = node('input', '');
-      files.type = 'file';
-      files.multiple = true;
-      attachment.append(files);
+      var attachment = node('div', 'wb-attachment');
       reply.append(attachment);
+      files = attachmentPicker(attachmentLabel, attachment);
+
     }
     var save = node('button', 'btn primary', submitLabel);
     save.type = 'submit';
@@ -1616,6 +1664,12 @@ window.superdotWorkbench = (function () {
     fieldset.replaceChildren();
     var values = {};
     fields.forEach(function (field) {
+      if (field.type === 'file') {
+        var attachment = node('div', 'wb-attachment');
+        fieldset.append(attachment);
+        values[field.key] = attachmentPicker(field.label, attachment);
+        return;
+      }
       var fieldLabel = node('label', '', field.label);
       var tag = ['textarea', 'select'].includes(field.type) ? field.type : 'input';
       var input = node(tag, '');
@@ -1625,7 +1679,6 @@ window.superdotWorkbench = (function () {
         field.options.forEach(function (option) { input.add(new Option(option.label, option.value)); });
       }
       if (tag === 'input') input.type = field.type;
-      if (field.type === 'file') input.multiple = true;
       input.value = field.value || '';
       input.required = !!field.required;
       if (field.type === 'text') input.maxLength = 200;
@@ -1654,7 +1707,7 @@ window.superdotWorkbench = (function () {
       }).finally(function () { submitButton.disabled = false; cancelButton.disabled = false; });
     };
     dialog.showModal();
-    (fieldset.querySelector('input, textarea, select') || submitButton).focus();
+    (fieldset.querySelector('input:not([hidden]), textarea, select, button') || submitButton).focus();
   }
 
   function confirmClose(order, action, label) {
@@ -1797,9 +1850,11 @@ window.superdotWorkbench = (function () {
     });
   }
 
-  function deskOrders(archived = false) {
+  function deskOrders(archived = false, query = '', channel = '') {
     if (!execution || !board) return [];
-    return visibleBoardOrders().filter(order => Boolean(closed(order) || isHidden(order)) === archived).map(order => {
+    const matching = visibleBoardOrders().filter(order =>
+      Boolean(closed(order) || isHidden(order)) === archived && orderMatches(order, query, channel));
+    return matching.map(order => {
       const ticket = order.ticket;
       const latest = kind => ticket.nodes.filter(node => node.kind === kind).at(-1);
       const reason = order.state === 'blocked'

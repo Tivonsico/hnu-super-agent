@@ -205,7 +205,7 @@
     head.append(element('span','mag-week','本周'));
     const start=new Date(),end=new Date();
     start.setHours(0,0,0,0);start.setDate(start.getDate()-(start.getDay()+6)%7);
-    const rows=records.map(record=>({id:record.id,title:record.title,count:record.progress.filter(stamp=>{
+    const rows=records.map(record=>({id:record.id,title:record.title,count:record.interactions.filter(stamp=>{
         const at=Date.parse(stamp);return at>=start && at<=end;
       }).length})).filter(row=>row.count).sort((a,b)=>b.count-a.count||a.title.localeCompare(b.title,'zh-CN'));
     const list=element('div','mag-bars');
@@ -223,16 +223,49 @@
     panel.append(head,list,foot);return panel;
   }
 
+  const searchTools = wb.querySelector('.wb-search').cloneNode(true);
+  const searchField = searchTools.querySelector('input');
+  const channelField = searchTools.querySelector('select');
+  searchField.id = 'mag-ticket-search';
+  channelField.id = 'mag-ticket-channel';
+  const ticketRegion = element('div');
+  surface.append(searchTools, ticketRegion);
+  function updateSearch() {
+    visibleCount = 5;
+    const orders = matchingOrders();
+    if (expanded && !orders.some(order => order.id === expanded)) {
+      expanded = null;
+      nativeGrid.append(nativeDetail);
+    }
+    const grid = ticketRegion.querySelector('.mag-grid');
+    if (grid) grid.replaceWith(ticketGrid(orders));
+  }
+  searchField.addEventListener('input', updateSearch);
+  channelField.addEventListener('change', updateSearch);
+  function matchingOrders() {
+    return api.deskOrders(filter === 'archive', searchField.value.trim().toLocaleLowerCase(), channelField.value);
+  }
+
   let visibleCount=5;
   function renderMagnets(orders,records){
-    const all=orders.filter(r=>filter==='archive'||filter==='all'||(filter==='wait'?['blocked','review','interrupted'].includes(r.state):filter==='done'?r.state==='completed':!captions[r.state]));
-    const ranked=[...all].sort((a,b)=>Number(b.id===pin)-Number(a.id===pin));
     const header=greetingHeader();
     const controls=element('nav','mag-controls');controls.setAttribute('aria-label','磁贴筛选');
     for(const [key,label] of [['all','全部'],['wait','等我处理'],['active','进行中'],['done','已完成'],['archive','归档']]){
       const b=button('',label,()=>{expanded=null;nativeGrid.append(nativeDetail);visibleCount=5;filter=key;refresh(true);surface.querySelector('[data-filter="'+key+'"]').focus();});
       b.dataset.filter=key;b.setAttribute('aria-pressed',String(filter===key));controls.append(b);
     }
+    const activity=element('div','mag-ledger');
+    activity.append(monthPanel(records),projectPanel(records));
+    surface.querySelector('.mag-greeting')?.remove();
+    surface.querySelector('.mag-controls')?.remove();
+    searchTools.before(header, controls);
+    ticketRegion.replaceChildren(ticketGrid(orders), activity);
+    updateGreeting();
+  }
+
+  function ticketGrid(orders) {
+    const all=orders.filter(r=>filter==='archive'||filter==='all'||(filter==='wait'?['blocked','review','interrupted'].includes(r.state):filter==='done'?r.state==='completed':!captions[r.state]));
+    const ranked=[...all].sort((a,b)=>Number(b.id===pin)-Number(a.id===pin));
     const grid=element('div','mag-grid');
     const selectedIndex=ranked.findIndex(r=>r.id===expanded);
     if(selectedIndex>=visibleCount)visibleCount=Math.ceil((selectedIndex+1)/5)*5;
@@ -261,21 +294,27 @@
       if(expanded===r.id)grid.prepend(card);
       else grid.append(card);
     });
-    if (!grid.childElementCount) grid.append(element('p','concept-empty',api.isExecutionConfigured()?'这里还没有事务。':'正在读取工单…'));
-    const activity=element('div','mag-ledger');
-    activity.append(monthPanel(records),projectPanel(records));
-    surface.replaceChildren(header,controls,grid,activity);
-    updateGreeting();
+    if (!grid.childElementCount) {
+      const message = !api.isExecutionConfigured() ? '正在读取工单…'
+        : searchField.value.trim() || channelField.value ? '没有符合条件的工单。' : '这里还没有事务。';
+      grid.append(element('p', 'concept-empty', message));
+    }
+    return grid;
   }
   function refresh(force=false){
     if(expanded!==null && expanded!==api.selectedOrder()){expanded=null;nativeGrid.append(nativeDetail);}
-    const orders=api.deskOrders(filter==='archive'), records=api.activityOrders();
+    const orders=matchingOrders(), records=api.activityOrders();
     const snapshot=JSON.stringify([expanded,orders,records,api.isExecutionConfigured()]);
     if(force!==true && snapshot===signature)return;signature=snapshot;
     renderMagnets(orders,records);
   }
   window.addEventListener('superdot-order-opened',event=>{
     expanded=event.detail.id;
+    if (!api.deskOrders(wb.dataset.archive === 'true', searchField.value.trim().toLocaleLowerCase(), channelField.value)
+      .some(order => order.id === expanded)) {
+      searchField.value = '';
+      channelField.value = '';
+    }
     filter=wb.dataset.archive==='true'?'archive':'all';
     refresh(true);
     const close=surface.querySelector('.mag-collapse');

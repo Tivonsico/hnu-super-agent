@@ -3268,6 +3268,40 @@ class _Handler(
             self._json(502, {"ok": False, "error": str(error)})
         return
 
+    def _route_get_api_source_lifecycle(self, path: str) -> None:
+        service = getattr(self.server, "service", None)
+        run_id = getattr(service, "source_run_id", "") if self._is_local_workbench() else ""
+        self._json(200, {"ok": True, "run_id": run_id})
+
+    def _route_post_api_source_lifecycle(self, path: str) -> None:
+        if not self._is_local_workbench():
+            self._json(403, {"ok": False, "error": "请在本机工作台操作。"})
+            return
+        try:
+            action = self._product_body(max_bytes=1024).get("action")
+        except ValueError:
+            action = None
+        if action not in ("restart", "quit"):
+            self._json(400, {"ok": False, "error": "请选择重启或退出。"})
+            return
+        service = getattr(self.server, "service", None)
+        if service is None or not service.request_source_action(action):
+            self._json(409, {"ok": False, "error": "当前实例不支持此操作，或已在关闭。"})
+            return
+        self._json(202, {"ok": True})
+
+    def _route_post_api_chaoxing_sync(self, path: str) -> None:
+        try:
+            self._product_body(max_bytes=1024)
+        except ValueError:
+            self._json(400, {"ok": False, "error": "同步请求格式无效。"})
+            return
+        service = getattr(self.server, "service", None)
+        if service is None or not service.request_chaoxing_sync():
+            self._json(409, {"ok": False, "error": "请先连接学习通并开启接收。"})
+            return
+        self._json(202, {"ok": True})
+
     # GET /api/chaoxing/status
     def _route_get_api_chaoxing_status(self, path: str) -> None:  # noqa: N802 - 路由处理
         self._json(200, self._chaoxing_status_payload())

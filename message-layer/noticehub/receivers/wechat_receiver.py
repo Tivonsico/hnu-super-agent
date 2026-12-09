@@ -129,6 +129,7 @@ def _tasklist_pids(image: str) -> list[int]:
         output = subprocess.check_output(
             ["tasklist", "/FI", f"IMAGENAME eq {image}", "/FO", "CSV", "/NH"],
             text=True, errors="replace",
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except (OSError, subprocess.SubprocessError):
         return []

@@ -397,16 +397,18 @@ class Day2HttpTest(TestCase):
                 return [{"course_id": "cx-course", "course_name": "学习通测试课"}]
 
             def notices(self):
-                return next(notice_pages)
+                rows, last = next(notice_pages)
+                if last:
+                    service._chaoxing_reader.stop_event.set()
+                return rows
 
         notice_text = "下周课程调整到三教 201"
         notes = [{"uuid": "m1", "courseId": "cx-course", "content": notice_text,
                   "sendTime": (stamp + timedelta(seconds=1)).isoformat()}]
-        notice_pages = iter([[], notes, notes])
+        notice_pages = iter([([], False), (notes, False), (notes, True)])
         with patch.object(cx.ChaoxingReader, "start", return_value=True), patch.object(cx, "ChaoxingClient", Client):
             service._start_chaoxing_reader()
-            with patch.object(service._chaoxing_reader.stop_event, "wait"), \
-                 patch.object(service._chaoxing_reader.stop_event, "is_set", side_effect=[False, False, False, True]):
+            with patch.object(service._chaoxing_reader._sync_requested, "wait"):
                 service._chaoxing_reader._run()
 
         self.assertEqual(self.store.seal_message_packages(stamp + timedelta(minutes=6)), 3)

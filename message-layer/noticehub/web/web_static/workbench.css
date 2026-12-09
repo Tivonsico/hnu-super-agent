@@ -163,7 +163,12 @@ html[data-theme=dark] #workbench { --wb-blue: #a9c0ff; }
 .wb-badge:is([data-state=review], [data-state=waiting]) { --wb-state-surface: #fff0d2; --wb-state-text: #764810; }
 .wb-badge:is([data-state=confirmed], [data-state=cleared]) { --wb-state-surface: #e7f4eb; --wb-state-text: #245639; }
 .wb-reply[hidden] { display: none; }
-.wb-reply input[type=file] { width: 100%; min-width: 0; font: inherit; }
+.wb-search { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px; }
+.wb-search input { flex: 1 1 12ch; min-width: 0; }
+.wb-search select { max-width: 100%; }
+.wb-file-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.wb-file-picker span { font-size: .875rem; overflow-wrap: anywhere; }
+.wb-file-picker [hidden] { display: none; }
 .wb-reply-error:empty { display: none; }
 #workbench .wb-reply-error { margin: 0; color: var(--bad, #a52c33); }
 

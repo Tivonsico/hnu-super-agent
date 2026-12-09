@@ -21,8 +21,20 @@ if (-not (Test-Path -LiteralPath $uv -PathType Leaf)) {
     try {
         $zip = Join-Path $tmp 'uv.zip'
         $ProgressPreference = 'SilentlyContinue'
-        Invoke-WebRequest -UseBasicParsing "https://files.pythonhosted.org/packages/$asset" -OutFile $zip
-        if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $hash) { throw '下载校验失败，请重新打开 SuperDot。' }
+        $verified = $false
+        foreach ($base in @('https://files.pythonhosted.org/packages', 'https://pypi.tuna.tsinghua.edu.cn/packages')) {
+            try {
+                Invoke-WebRequest -UseBasicParsing "$base/$asset" -OutFile $zip -TimeoutSec 20
+                if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -eq $hash) {
+                    $verified = $true
+                    break
+                }
+                Write-Warning "$base 下载校验失败。"
+            } catch {
+                Write-Warning "$base 下载失败。"
+            }
+        }
+        if (-not $verified) { throw '启动工具下载失败，请检查网络后重新打开 SuperDot。' }
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         [IO.Compression.ZipFile]::ExtractToDirectory($zip, $tmp)
         $binary = Join-Path $tmp 'uv-0.12.17.data\scripts\uv.exe'

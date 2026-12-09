@@ -528,6 +528,7 @@ class ChaoxingReader:
     def __init__(self, settings, on_message: Callable[[dict[str, Any]], bool], logger=None, store=None) -> None:
         self.settings, self.on_message, self.logger, self.store = settings, on_message, logger or logging.getLogger(__name__), store
         self.stop_event = threading.Event()
+        self._sync_requested = threading.Event()
         self.thread: threading.Thread | None = None
         if not hasattr(settings, "chaoxing_status_lock"):
             settings.chaoxing_status_lock = threading.Lock()
@@ -539,6 +540,7 @@ class ChaoxingReader:
             settings.chaoxing_status = {"ok": False, "expired": False, "last_sync_at": "", "last_error": "", **(saved if isinstance(saved, dict) else {})}
         self._last_logged_error = None
         self._seen_work: dict[str, None] = {}
+        self._cycle_incomplete = False
 
     def _set_status(self, *, ok: bool, expired: bool = False, error: str = "", synced_at: str | None = None) -> None:
         lock = self.settings.chaoxing_status_lock
@@ -595,10 +597,17 @@ class ChaoxingReader:
 
     def start(self) -> bool:
         if self.thread and self.thread.is_alive(): return True
-        self.stop_event.clear(); self.thread = threading.Thread(target=self._run, name="chaoxing-reader", daemon=True); self.thread.start(); return True
+        self.stop_event.clear(); self._sync_requested.clear(); self.thread = threading.Thread(target=self._run, name="chaoxing-reader", daemon=True); self.thread.start(); return True
+
+    def request_sync(self) -> bool:
+        if self.stop_event.is_set() or self.thread is None or not self.thread.is_alive():
+            return False
+        self._sync_requested.set()
+        return True
 
     def stop(self, timeout: float = 5.0) -> None:
         self.stop_event.set()
+        self._sync_requested.set()
         if self.thread and self.thread.is_alive(): self.thread.join(timeout=max(0.0, timeout))
 
     def _course_work_records(
@@ -649,6 +658,7 @@ class ChaoxingReader:
             except ChaoxingAuthError:
                 raise
             except (ChaoxingError, OSError, ValueError):
+                self._cycle_incomplete = True
                 self.logger.debug("学习通作业时间暂未读取：%s", msg_id)
                 deadline = None
             if not deadline:
@@ -686,6 +696,7 @@ class ChaoxingReader:
                 except ChaoxingAuthError as exc:
                     auth_error = auth_error or exc
                 except Exception as exc:
+                    self._cycle_incomplete = True
                     self.logger.warning("学习通作业读取失败，跳过课程 %s：%s", cid, exc)
         if auth_error is not None:
             raise auth_error
@@ -698,7 +709,11 @@ class ChaoxingReader:
         subscriptions = set(self.settings.chaoxing_group_whitelist)
         subscribed_since = {cid: started_at for cid in subscriptions}
         baseline = True
+        consecutive_failures = 0
         while not self.stop_event.is_set():
+            self._sync_requested.clear()
+            self._cycle_incomplete = False
+            interval = max(1800, int(self.settings.chaoxing_scan_interval_seconds))
             try:
                 client = ChaoxingClient(self.settings.chaoxing_cookie, timeout=self.settings.http_timeout, logger=self.logger)
                 notices = client.notices()
@@ -707,6 +722,7 @@ class ChaoxingReader:
                 except ChaoxingAuthError:
                     raise
                 except Exception as exc:
+                    self._cycle_incomplete = True
                     self.logger.warning("学习通课程列表读取失败，通知按正文尝试匹配：%s", exc)
                     course_rows = []
                 course_rows = [row for row in course_rows if isinstance(row, dict)]
@@ -750,8 +766,18 @@ class ChaoxingReader:
                 self._set_status(ok=True, expired=False, error="", synced_at=dt.datetime.now().astimezone().isoformat(timespec="seconds"))
                 self._last_logged_error = None
             except Exception as exc:
+                self._cycle_incomplete = True
                 self._record_failure(exc)
-            self.stop_event.wait(max(1800, int(self.settings.chaoxing_scan_interval_seconds)))
+            if self._cycle_incomplete:
+                consecutive_failures = min(consecutive_failures + 1, 5)
+                with self.settings.chaoxing_status_lock:
+                    expired = self.settings.chaoxing_status.get("expired")
+                if not expired:
+                    interval = min(interval, 300, 30 * 2 ** (consecutive_failures - 1))
+            else:
+                consecutive_failures = 0
+            if not self.stop_event.is_set():
+                self._sync_requested.wait(interval)
 
 
 def _probe(cookie: str, out_dir: Path, logger: logging.Logger) -> None:

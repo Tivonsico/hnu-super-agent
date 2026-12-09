@@ -14,7 +14,7 @@ class ManagedNodeTest(unittest.TestCase):
     def test_corrupt_download_is_rejected_before_installing_or_changing_path(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ), \
              patch("node_runtime.sys.platform", "darwin"), patch("node_runtime.platform.machine", return_value="arm64"), \
-             patch("node_runtime.urlopen", return_value=io.BytesIO(b"incomplete")), \
+             patch("node_runtime.urlopen", side_effect=lambda *a, **kw: io.BytesIO(b"incomplete")), \
              patch("node_runtime.shutil.which", return_value=None):
             previous_path = os.environ["PATH"]
             with self.assertRaisesRegex(RuntimeError, "校验"):

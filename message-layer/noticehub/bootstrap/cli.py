@@ -6,6 +6,7 @@ import argparse
 import json
 import logging
 import os
+import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -76,11 +77,12 @@ def _storage_binding(settings: Settings, profile: Path) -> tuple[Path, dict[str,
 
 
 def command_run(args: argparse.Namespace) -> int:
+    source_launch = os.environ.get("SUPERDOT_SOURCE_LAUNCHER") == "1"
+    launch_env = os.environ.copy() if source_launch else None
     settings = load_settings(args)
     ensure_dirs(settings)
     from main import acquire_lock
 
-    source_launch = os.environ.get("SUPERDOT_SOURCE_LAUNCHER") == "1"
     profile = Path(os.environ["SUPERDOT_LAUNCHER_HOME"]) if source_launch else _mac_profile()
     standard_profile = ((source_launch or sys.platform == "darwin") and settings.env_file is not None
                         and settings.env_file.resolve() == (profile / ".env").resolve())
@@ -100,6 +102,8 @@ def command_run(args: argparse.Namespace) -> int:
         if standard_profile:
             path, binding = _storage_binding(settings, profile)
         service = build_service(settings)
+        if source_launch:
+            service.enable_source_controls()
         if shared_execution:
             from noticehub.execution.runtime import ensure_execution_runtime
             from noticehub.web.webapp import TaskWebServer
@@ -137,6 +141,18 @@ def command_run(args: argparse.Namespace) -> int:
         service.run_forever(poll_seconds=args.poll)
     finally:
         lock.close()
+    if source_launch and service.source_action == "restart":
+        options = ({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt"
+                   else {"start_new_session": True})
+        command = [sys.executable, str(PROJECT_ROOT / "main.py"),
+                   "--env", str(settings.env_file.resolve()), "run"]
+        if args.poll is not None:
+            command.extend(["--poll", str(args.poll)])
+        try:
+            subprocess.Popen(command, env=launch_env, stdin=subprocess.DEVNULL, **options)
+        except OSError:
+            logging.getLogger("main").exception("无法重新启动 SuperDot，请重新打开启动器。")
+            return 1
     return 0
 
 

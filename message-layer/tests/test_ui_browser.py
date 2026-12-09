@@ -2206,6 +2206,59 @@ class QrViewportBrowserTest(unittest.TestCase):
             finally:
                 browser.close()
 
+    def test_magnet_workbench_filters_real_orders_and_clears_selected_attachment(self) -> None:
+        stamp = datetime.datetime.now().astimezone().isoformat()
+        items = [
+            {
+                "ticket": {
+                    "ticket_id": ticket_id, "title": title, "created_at": stamp,
+                    "description": {"text": title, "visible": 1}, "package_refs": [],
+                    "nodes": [{"node_id": "1", "kind": "requirement", "text": title,
+                               "created_at": stamp, "refs": []}],
+                },
+                "source_conversation": {"source": source, "id": ticket_id, "name": name},
+            }
+            for ticket_id, title, source, name in (
+                ("QQ-42", "实验报告", "qq", "课程交流群"),
+                ("WX-17", "采购清单", "wechat", "采购群"),
+            )
+        ]
+        with sync_playwright() as runner:
+            browser = runner.chromium.launch(channel=BROWSER_CHANNEL or None, headless=True)
+            try:
+                context = browser.new_context()
+                page = context.new_page()
+                page.route("**/api/execution/status", lambda r: r.fulfill(json={"configured": True}))
+                page.route("**/api/tickets", lambda r: r.fulfill(json={"code": "OK", "items": items}))
+                open_authed_page(context, page, self.base, TOKEN)
+                board = page.locator(".concept-workspace")
+                search = board.get_by_role("searchbox", name="搜索工单")
+                channel = board.get_by_role("combobox", name="按渠道筛选")
+                rows = board.locator(".mag-note")
+                expect(rows).to_have_count(2)
+                search.fill("课程交流")
+                expect(rows).to_have_count(1)
+                expect(rows).to_contain_text("实验报告")
+                channel.select_option("微信")
+                expect(rows).to_have_count(0)
+                search.fill("wx-17")
+                expect(rows).to_have_count(1)
+                expect(rows).to_contain_text("采购清单")
+                expect(search).to_be_focused()
+                board.locator(".concept-new").click()
+                picker = page.locator(".wb-dialog .wb-file-picker")
+                with page.expect_file_chooser() as file_chooser:
+                    picker.get_by_role("button", name="选择文件", exact=False).click()
+                file_chooser.value.set_files({
+                    "name": "报告.txt", "mimeType": "text/plain", "buffer": b"fixture"
+                })
+                expect(picker.get_by_text("报告.txt", exact=True)).to_be_visible()
+                picker.get_by_role("button", name="清除", exact=True).click()
+                self.assertEqual(picker.locator('input[type="file"]').evaluate("(input) => input.files.length"), 0)
+                expect(picker.get_by_text("报告.txt", exact=True)).to_have_count(0)
+            finally:
+                browser.close()
+
     def test_inbox_source_chips_filter_packages(self) -> None:
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(channel=BROWSER_CHANNEL, headless=True)

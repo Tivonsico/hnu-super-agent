@@ -16,6 +16,7 @@ from noticehub.web import routes, webapp
 
 # 产品路由的精确清单。增删入口时同步检查公开权限和客户端依赖。
 EXPECTED_GET = {
+    "/api/source/lifecycle",
     "/api/desktop-pet/state",
     "/api/desktop-pet/session",
     "/studio/studio.css",
@@ -106,6 +107,8 @@ EXPECTED_GET = {
     "/workbench.css",
 }
 EXPECTED_POST = {
+    "/api/source/lifecycle",
+    "/api/chaoxing/sync",
     "/api/execution/reconnect",
     "/api/desktop-pet/action",
     "/api/settings/reminders",

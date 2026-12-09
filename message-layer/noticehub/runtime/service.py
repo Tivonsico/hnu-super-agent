@@ -14,6 +14,7 @@ import datetime as dt
 import html as html_module
 import logging
 import sqlite3
+import secrets
 import threading
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -140,12 +141,18 @@ class DigestService:
         self._chaoxing_reader: ChaoxingReader | None = None
 
         self._stop_event = threading.Event()
+        self._source_lock = threading.Lock()
+        self.source_run_id = ""
+        self.source_action = ""
         self._raw_prefetch: threading.Thread | None = None
         self._supervisor: threading.Thread | None = None
         self._framework_thread: threading.Thread | None = None
         self._last_framework_poll_at: dt.datetime | None = None
         self._framework_caught_up_at: dt.datetime | None = None
         self._framework_lock = threading.Lock()
+        self._napcat_client_lock = threading.Lock()
+        self._napcat_connection = None
+        self._napcat_http: NapCatClient | None = None
         self._warned: dict[str, tuple[str, dt.datetime]] = {}
 
         # 公开状态：测试与健康检查直接读，必须是能 JSON 序列化的原样值。
@@ -270,12 +277,14 @@ class DigestService:
         return self._napcat_client().call(action, dict(payload or {}))
 
     def _napcat_client(self) -> NapCatClient:
-        return NapCatClient(
-            self.settings.napcat_api_url,
-            self.settings.napcat_api_token,
-            self.settings.http_timeout,
-            framework_mode=self.settings.napcat_mode == "framework",
-        )
+        with self._napcat_client_lock:
+            connection = (self.settings.napcat_api_url, self.settings.napcat_api_token,
+                          self.settings.http_timeout, self.settings.napcat_mode)
+            if self._napcat_http is None or self._napcat_connection != connection:
+                url, token, timeout, mode = connection
+                self._napcat_http = NapCatClient(url, token, timeout, framework_mode=mode == "framework")
+                self._napcat_connection = connection
+            return self._napcat_http
 
     # ---------------------------------------------------------------- 扫描状态
 
@@ -570,6 +579,10 @@ class DigestService:
         )
         self._start_dingtalk_reader()
 
+    def request_chaoxing_sync(self) -> bool:
+        reader = self._chaoxing_reader
+        return reader is not None and reader.request_sync()
+
     def reload_chaoxing_reader(self) -> None:
         if self.started_at is None:
             return
@@ -589,6 +602,17 @@ class DigestService:
         self._start_wechat_reader()
 
     # ---------------------------------------------------------------- 主循环
+
+    def enable_source_controls(self) -> None:
+        self.source_run_id = secrets.token_hex(16)
+
+    def request_source_action(self, action: str) -> bool:
+        with self._source_lock:
+            if not self.source_run_id or self.source_action or self._stop_event.is_set():
+                return False
+            self.source_action = action
+            self._stop_event.set()
+            return True
 
     def run_forever(self, poll_seconds: int | None = None) -> None:
         interval = max(5, int(poll_seconds or self.settings.poll_seconds))

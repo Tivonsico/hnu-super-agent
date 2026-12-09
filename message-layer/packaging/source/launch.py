@@ -105,6 +105,7 @@ def open_workbench(profile):
     env = profile_env(profile)
     # Historical relative data/log paths were relative to the old installation.
     os.chdir(env.parent if env != profile / ".env" else PROJECT)
+    launch_env = os.environ.copy()
     settings = Settings.from_env(env_file=env)
     if not settings.web_enabled:
         raise RuntimeError(f"工作台在现有配置中已关闭。请在 {settings.env_file} 启用 NOTICEHUB_WEB。")
@@ -115,7 +116,7 @@ def open_workbench(profile):
     if state == "free":
         log = profile / "logs/source-launch.log"
         log.parent.mkdir(parents=True, exist_ok=True)
-        child_env = dict(os.environ, SUPERDOT_SOURCE_LAUNCHER="1", SUPERDOT_LAUNCHER_HOME=str(profile))
+        child_env = dict(launch_env, SUPERDOT_SOURCE_LAUNCHER="1", SUPERDOT_LAUNCHER_HOME=str(profile))
         child_env["SUPERDOT_SOURCE_INSTANCE_KEY"] = key
         legacy_runtime = Path.home() / ".local/share/SuperDot/execution"
         use_legacy = (os.name == "nt" and not (profile / "execution").exists()

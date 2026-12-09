@@ -84,6 +84,7 @@ html[data-studio=magnets] body:has(#tab-tasks:not([hidden])){--base:#e9eae2;--sh
 html[data-studio=magnets] .concept-heading h1{color:#262b20}
 html[data-studio=magnets] .concept-new{background:#252d25;color:#fff;border-color:#252d25}
 .mag-controls{display:flex;gap:5px;flex-wrap:wrap;border-block:1px solid #a3aa94;padding:9px 0;margin:0 0 22px}
+.concept-workspace > .wb-search{padding:0;margin:0 0 16px;max-width:480px}
 .mag-controls button{background:transparent;border:0;color:#343d33;border-radius:24px;padding:6px 16px;font-size:14px}.mag-controls button[aria-pressed=true]{background:#283527;color:white}
 .mag-grid{display:grid;grid-template-columns:1.15fr 1fr 1fr;grid-auto-rows:minmax(172px,auto);gap:16px;align-items:stretch}
 .mag-note{position:relative;isolation:isolate;min-width:0;background:#e9dff5;color:#21231e;border:1px solid #2a2a252e;border-radius:4px;box-shadow:0 3px 0 #bcbfb2,0 9px 12px -9px #38423680;display:flex;flex-direction:column;padding:17px 22px 13px}
