@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packaging/source"))
 import node_runtime
+from noticehub.platform.npm import install_locked_dependencies
 
 
 class ManagedNodeTest(unittest.TestCase):
@@ -22,6 +23,18 @@ class ManagedNodeTest(unittest.TestCase):
             self.assertEqual(previous_path, os.environ["PATH"])
             self.assertFalse(any(Path(directory).rglob("node.exe")))
             self.assertFalse(any(Path(directory).rglob("node")))
+
+    def test_npm_mirror_mode_falls_back_to_default_after_a_failed_install(self):
+        from types import SimpleNamespace
+
+        with patch.dict(os.environ, {"SUPERDOT_DOWNLOAD_MIRROR": "cn"}), patch(
+            "noticehub.platform.npm.subprocess.run", side_effect=[SimpleNamespace(returncode=1), None]
+        ) as run:
+            install_locked_dependencies(["npm"], Path("dependencies"))
+        first, fallback = run.call_args_list
+        self.assertIn("https://registry.npmmirror.com", first.args[0])
+        self.assertEqual(fallback.args[0], ["npm", "ci", "--no-audit", "--no-fund"])
+        self.assertTrue(fallback.kwargs["check"])
 
     def test_second_start_uses_the_installed_version_without_network(self):
         import hashlib

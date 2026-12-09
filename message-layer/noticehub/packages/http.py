@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import urllib.parse
 
-from noticehub.receivers.chaoxing_work import mark_unavailable_details
+from noticehub.receivers.chaoxing_work import retry_degraded_details
 from noticehub.platform.timeutil import now_local
 
 
@@ -12,7 +12,7 @@ class PackageRoutes:
     def _route_get_package(self, path: str) -> None:
         package_id = urllib.parse.unquote(path.removeprefix("/api/packages/"))
         self._product_response(
-            lambda: mark_unavailable_details(self.store.read_package(package_id)),
+            lambda: retry_degraded_details(self.store.read_package(package_id), self.server.settings, self.store),
             {"OK": 200, "INVALID_INPUT": 400, "REF_NOT_FOUND": 404},
         )
 

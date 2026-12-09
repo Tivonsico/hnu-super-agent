@@ -7,6 +7,12 @@ $runtime = Join-Path $env:SUPERDOT_LAUNCHER_HOME 'source-runtime'
 $env:UV_PYTHON_INSTALL_DIR = Join-Path $runtime 'python'
 $env:UV_CACHE_DIR = Join-Path $runtime 'cache'
 $env:PYTHONUTF8 = '1'
+$mirrorFirst = $env:SUPERDOT_DOWNLOAD_MIRROR -eq 'cn'
+if ($mirrorFirst) {
+    Write-Host '本次启动优先使用国内下载镜像。'
+} else {
+    Write-Host '下载卡住时，按 Ctrl+C，然后在仓库根目录的终端输入 .\SuperDot.cmd --mirror，再按回车。'
+}
 $uv = Join-Path $runtime 'uv-0.12.17.exe'
 [IO.Directory]::CreateDirectory($runtime) | Out-Null
 if (-not (Test-Path -LiteralPath $uv -PathType Leaf)) {
@@ -22,9 +28,12 @@ if (-not (Test-Path -LiteralPath $uv -PathType Leaf)) {
         $zip = Join-Path $tmp 'uv.zip'
         $ProgressPreference = 'SilentlyContinue'
         $verified = $false
-        foreach ($base in @('https://files.pythonhosted.org/packages', 'https://pypi.tuna.tsinghua.edu.cn/packages')) {
+        $bases = @('https://files.pythonhosted.org/packages', 'https://pypi.tuna.tsinghua.edu.cn/packages')
+        if ($mirrorFirst) { [Array]::Reverse($bases) }
+        foreach ($base in $bases) {
+            Write-Host "正在从 $base 下载启动工具……"
             try {
-                Invoke-WebRequest -UseBasicParsing "$base/$asset" -OutFile $zip -TimeoutSec 20
+                Invoke-WebRequest -UseBasicParsing "$base/$asset" -OutFile $zip -TimeoutSec 120
                 if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -eq $hash) {
                     $verified = $true
                     break
@@ -45,5 +54,21 @@ if (-not (Test-Path -LiteralPath $uv -PathType Leaf)) {
     }
 }
 Set-Location -LiteralPath (Join-Path $PSScriptRoot '..\..')
-& $uv run --no-config --no-project --managed-python --python cpython-3.12.14-windows-x86_64-none -- python -I packaging/source/bootstrap.py $uv
+$pythonVersion = 'cpython-3.12.14-windows-x86_64-none'
+$pythonMirror = 'https://cdn.npmmirror.com/binaries/python-build-standalone'
+# Suppress the expected lookup failure without redirecting native stderr into a PowerShell error.
+& $uv python find --quiet --no-config --managed-python --no-python-downloads $pythonVersion | Out-Null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host '正在准备 SuperDot 的 Python 运行环境……'
+    $install = @('python', 'install', '--no-config', '--no-bin', '--no-registry')
+    if ($mirrorFirst) {
+        & $uv @install --mirror $pythonMirror $pythonVersion
+        if ($LASTEXITCODE -ne 0) { & $uv @install $pythonVersion }
+    } else {
+        & $uv @install $pythonVersion
+        if ($LASTEXITCODE -ne 0) { & $uv @install --mirror $pythonMirror $pythonVersion }
+    }
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
+& $uv run --no-config --no-project --managed-python --no-python-downloads --python $pythonVersion -- python -I packaging/source/bootstrap.py $uv
 exit $LASTEXITCODE

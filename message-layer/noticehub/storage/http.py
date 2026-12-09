@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hmac
 
-from noticehub.receivers.chaoxing_work import mark_unavailable_details
+from noticehub.receivers.chaoxing_work import retry_degraded_details
 from noticehub.platform.timeutil import now_local
 
 
@@ -14,7 +14,8 @@ class RawRecordRoutes:
             payload = self._product_body()
             if set(payload) != {"raw_ids"}:
                 raise ValueError("请输入原件 ID 列表")
-            return mark_unavailable_details(self.store.read_raw_in_batch(payload["raw_ids"], packaged_only=True))
+            batch = self.store.read_raw_in_batch(payload["raw_ids"], packaged_only=True)
+            return retry_degraded_details(batch, self.server.settings, self.store)
 
         self._product_response(read_batch, {"OK": 200, "INVALID_INPUT": 400})
 

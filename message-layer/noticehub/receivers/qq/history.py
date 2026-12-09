@@ -219,8 +219,13 @@ def _resolve_roles(api, store, group_id, records, manages_packages):
             sender = record["sender_id"]
             if record["msg_id"] in known or not sender:
                 continue
+            # NapCat includes the sender's role on each history message. Trust
+            # that per-message snapshot over the short-lived member lookup cache;
+            # a promotion/demotion must affect the message that carries it.
+            if record["sender_role"] in {"owner", "admin", "member"}:
+                continue
             if sender not in roles:
-                roles[sender] = lookup(group_id, sender, record["sender_role"])
+                roles[sender] = lookup(group_id, sender, "")
             record["sender_role"] = roles[sender]
 
 

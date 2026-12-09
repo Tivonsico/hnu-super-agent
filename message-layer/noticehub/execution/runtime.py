@@ -16,6 +16,8 @@ from urllib.error import URLError
 from urllib.request import ProxyHandler, build_opener
 from urllib.parse import urlsplit
 
+from noticehub.platform.npm import install_locked_dependencies
+
 PROJECT = Path(__file__).resolve().parents[2]
 BUILD = PROJECT / "packaging" / "execution"
 DEFAULT_PORT = 18765
@@ -78,7 +80,7 @@ def _prepare(root, message_url):
             shutil.copyfile(BUILD / file, tools / file)
         npm_js = os.environ.get("SUPERDOT_NPM_CLI")
         npm = ["node", npm_js] if npm_js else [shutil.which("npm") or "npm"]
-        subprocess.run([*npm, "ci", "--no-fund", "--no-audit"], cwd=tools, check=True)
+        install_locked_dependencies(npm, tools)
         marker.write_text(digest)
     # Keep installed package paths stable for existing DSH profiles across source moves.
     destinations = {package: tools / "hnu-execution", dssa: tools / dssa.name}

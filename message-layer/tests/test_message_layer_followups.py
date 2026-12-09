@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 
 from noticehub.receivers.chaoxing_receiver import ChaoxingReader
 from noticehub.receivers.dingtalk_receiver import DingTalkLocalReader
+from noticehub.receivers.qq.history import _resolve_roles
 from noticehub.receivers.qq.history_client import NapCatClient, NapCatError
 from noticehub.remote import hosting
 from noticehub.storage import raw_downloads
@@ -21,6 +22,64 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class MessageFollowupTests(unittest.TestCase):
+    def test_history_message_role_is_not_overwritten_by_member_cache(self):
+        api = Mock(member_role=Mock(return_value="admin"))
+        store = Mock()
+        store.known_message_ids.return_value = set()
+        records = [
+            {"msg_id": "first", "sender_id": "5", "sender_role": "member"},
+            {"msg_id": "second", "sender_id": "5", "sender_role": "owner"},
+            {"msg_id": "third", "sender_id": "6", "sender_role": ""},
+        ]
+
+        _resolve_roles(api, store, "9", records, True)
+
+        self.assertEqual([row["sender_role"] for row in records], ["member", "owner", "admin"])
+        api.member_role.assert_called_once_with("9", "6", "")
+
+    def test_npm_dependencies_fall_back_between_default_and_domestic_registry(self):
+        from noticehub.platform.npm import install_locked_dependencies
+
+        runs = [SimpleNamespace(returncode=1), SimpleNamespace(returncode=0)]
+        with tempfile.TemporaryDirectory() as folder, patch.dict("os.environ", {"SUPERDOT_DOWNLOAD_MIRROR": "cn"}), \
+                patch("noticehub.platform.npm.subprocess.run", side_effect=runs) as run:
+            install_locked_dependencies(["node", "npm-cli.js"], Path(folder),
+                                        extra_args=("--ignore-scripts", "--legacy-peer-deps"))
+
+        self.assertEqual(run.call_count, 2)
+        first, second = (call.args[0] for call in run.call_args_list)
+        self.assertIn("https://registry.npmmirror.com", first)
+        self.assertNotIn("https://registry.npmmirror.com", second)
+        for command in (first, second):
+            self.assertIn("--ignore-scripts", command)
+            self.assertIn("--legacy-peer-deps", command)
+
+    def test_npm_dependencies_fall_back_to_domestic_registry_by_default(self):
+        from noticehub.platform.npm import install_locked_dependencies
+
+        runs = [SimpleNamespace(returncode=1), SimpleNamespace(returncode=0)]
+        with tempfile.TemporaryDirectory() as folder, patch.dict("os.environ", {}, clear=False), \
+                patch.dict("os.environ", {"SUPERDOT_DOWNLOAD_MIRROR": ""}), \
+                patch("noticehub.platform.npm.subprocess.run", side_effect=runs) as run:
+            install_locked_dependencies(["node", "npm-cli.js"], Path(folder))
+
+        self.assertEqual(run.call_count, 2)
+        first, second = (call.args[0] for call in run.call_args_list)
+        self.assertNotIn("https://registry.npmmirror.com", first)
+        self.assertIn("https://registry.npmmirror.com", second)
+
+    def test_npm_timeout_also_retries_using_the_other_registry(self):
+        from subprocess import TimeoutExpired
+        from noticehub.platform.npm import install_locked_dependencies
+
+        runs = [TimeoutExpired(["npm", "ci"], timeout=600), SimpleNamespace(returncode=0)]
+        with tempfile.TemporaryDirectory() as folder, patch.dict("os.environ", {"SUPERDOT_DOWNLOAD_MIRROR": ""}), \
+                patch("noticehub.platform.npm.subprocess.run", side_effect=runs) as run:
+            install_locked_dependencies(["node", "npm-cli.js"], Path(folder), timeout=600)
+
+        self.assertEqual(run.call_count, 2)
+        self.assertIn("https://registry.npmmirror.com", run.call_args.args[0])
+
     def test_member_role_uses_cached_success_and_expires_without_caching_failure(self):
         client = NapCatClient("http://127.0.0.1")
         verified = {"data": {"user_id": 5, "group_id": 9, "role": "admin"}}

@@ -1,9 +1,11 @@
 from concurrent.futures import ThreadPoolExecutor
+import itertools
 from pathlib import Path
 from types import SimpleNamespace
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -15,6 +17,108 @@ from noticehub.execution.managed import ManagedExecutionHost
 
 
 class SourceLaunchTest(unittest.TestCase):
+    def test_mirror_choice_is_persisted_for_a_reused_service_and_reset_by_default(self):
+        with tempfile.TemporaryDirectory() as folder:
+            profile = Path(folder)
+            preference = profile / "source-download-mirror"
+            with patch.dict("os.environ", {"SUPERDOT_DOWNLOAD_MIRROR": "cn"}):
+                launch.save_download_preference(profile)
+            self.assertEqual(preference.read_text(encoding="ascii").strip(), "cn")
+            with patch.dict("os.environ", {"SUPERDOT_DOWNLOAD_MIRROR": ""}):
+                launch.save_download_preference(profile)
+            self.assertEqual(preference.read_text(encoding="ascii").strip(), "default")
+
+    def test_source_startup_waits_for_previous_service_lock_to_be_released(self):
+        with tempfile.TemporaryDirectory() as folder:
+            lock = Mock()
+            with patch.object(launch, "acquire_lock", side_effect=[None, lock]) as acquire, \
+                    patch.object(launch.time, "sleep") as sleep:
+                launch.wait_for_service_lock(Path(folder) / "service.lock", time.monotonic() + 5)
+
+        self.assertEqual(acquire.call_count, 2)
+        sleep.assert_called_once_with(0.25)
+        lock.close.assert_called_once_with()
+
+    def test_source_startup_reuses_the_instance_that_already_serves_this_workbench(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "service.lock"
+            held = launch.acquire_lock(path)
+            try:
+                with patch.object(launch.time, "sleep") as sleep:
+                    self.assertFalse(launch.wait_for_service_lock(path, time.monotonic() + 5, lambda: True))
+            finally:
+                held.close()
+        sleep.assert_not_called()
+
+    def test_source_startup_gives_up_when_the_lock_holder_never_answers(self):
+        tick = itertools.count()
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(launch.time, "monotonic", lambda: next(tick)), \
+                patch.object(launch.time, "sleep") as sleep:
+            path = Path(folder) / "service.lock"
+            held = launch.acquire_lock(path)
+            try:
+                with self.assertRaisesRegex(RuntimeError, "上一个 SuperDot 实例仍在退出"):
+                    launch.wait_for_service_lock(path, 3, lambda: False)
+            finally:
+                held.close()
+        self.assertEqual(sleep.call_count, 3)
+
+    def _fresh_profile(self, folder):
+        """A launcher profile with its own configuration, as a first launch creates it."""
+        profile = Path(folder) / "profile"
+        profile.mkdir()
+        env = launch.profile_env(profile)
+        return profile, launch.Settings.from_env(env_file=env)
+
+    def test_source_startup_waits_for_the_exiting_instance_and_then_starts_a_new_one(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(launch, "PROJECT", Path(folder)), \
+                patch.object(launch.os, "chdir"):
+            profile, settings = self._fresh_profile(folder)
+            real_acquire, attempts = launch.acquire_lock, []
+            process = Mock()
+            process.poll.return_value = None
+
+            def acquire(path):
+                attempts.append(path)
+                if len(attempts) == 3:
+                    held.close()  # the previous instance has finished shutting down
+                return real_acquire(path)
+
+            with patch.object(launch, "acquire_lock", side_effect=acquire), \
+                    patch.object(launch.subprocess, "Popen", return_value=process) as popen, \
+                    patch.object(launch, "probe", side_effect=lambda *_: "ready" if popen.called else "free"), \
+                    patch.object(launch.time, "sleep"), \
+                    patch.object(launch.webbrowser, "open", return_value=True) as open_browser:
+                held = real_acquire(profile / "service.lock")
+                try:
+                    launch.open_workbench(profile)
+                finally:
+                    held.close()
+
+        self.assertEqual(len(attempts), 3)
+        popen.assert_called_once()
+        self.assertTrue(open_browser.call_args.args[0].startswith(f"http://127.0.0.1:{settings.web_port}/"))
+
+    def test_source_startup_reuses_the_workbench_another_launcher_just_started(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(launch, "PROJECT", Path(folder)), \
+                patch.object(launch.os, "chdir"):
+            profile, settings = self._fresh_profile(folder)
+            real_acquire = launch.acquire_lock
+            # The port looks free at first; the instance that then takes the lock answers the next probe.
+            with patch.object(launch, "acquire_lock", side_effect=real_acquire), \
+                    patch.object(launch, "probe", side_effect=["free", "ready"]), \
+                    patch.object(launch.subprocess, "Popen") as popen, \
+                    patch.object(launch.webbrowser, "open", return_value=True) as open_browser:
+                held = real_acquire(profile / "service.lock")
+                try:
+                    launch.open_workbench(profile)
+                finally:
+                    held.close()
+
+        popen.assert_not_called()
+        self.assertTrue(open_browser.call_args.args[0].startswith(f"http://127.0.0.1:{settings.web_port}/"))
+
     def test_second_launch_keeps_user_configuration(self):
         with tempfile.TemporaryDirectory() as folder:
             profile = Path(folder)
