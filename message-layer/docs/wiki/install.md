@@ -23,7 +23,7 @@
 | macOS | `./SuperDot.command --mirror` |
 | Windows | `.\SuperDot.cmd --mirror` |
 
-这次启动会优先通过清华镜像下载 uv 和 Python 依赖，通过 npmmirror 下载 Python 解释器、Node 与 npm 依赖。uv、Python 解释器和 Node 版本及哈希校验沿用原有配置。已安装的组件会直接复用。源码启动后，可从本机的「设置 → 首次配置」重启或退出消息服务。
+这次启动会优先通过清华镜像下载 uv 和 Python 依赖，通过 npmmirror 下载 Python 解释器、Node 与 npm 依赖。启动桌宠时，npm 依赖和 Electron 也会优先使用国内镜像；即使工作台复用了已运行的消息服务，这次选择仍会生效。uv、Python 解释器和 Node 版本及哈希校验沿用原有配置。Windows 首次下载 uv 时，每个下载源最多等待 120 秒。已安装的组件会直接复用。源码启动后，可从本机的「设置 → 首次配置」重启或退出消息服务。
 
 ```powershell
 git clone https://github.com/ExpertKT/notice-hub.git

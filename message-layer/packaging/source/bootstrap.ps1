@@ -33,7 +33,7 @@ if (-not (Test-Path -LiteralPath $uv -PathType Leaf)) {
         foreach ($base in $bases) {
             Write-Host "正在从 $base 下载启动工具……"
             try {
-                Invoke-WebRequest -UseBasicParsing "$base/$asset" -OutFile $zip -TimeoutSec 20
+                Invoke-WebRequest -UseBasicParsing "$base/$asset" -OutFile $zip -TimeoutSec 120
                 if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -eq $hash) {
                     $verified = $true
                     break

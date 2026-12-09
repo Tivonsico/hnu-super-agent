@@ -20,6 +20,36 @@ from noticehub.receivers.chaoxing_receiver import (
 
 
 class ChaoxingTests(unittest.TestCase):
+    def test_raw_retry_fills_unavailable_assignment_and_clears_degraded_ref(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from noticehub.receivers.chaoxing_work import retry_degraded_details
+
+        original = "实验通知\n详情：https://mooc1-api.chaoxing.com/mooc-ans/mooc2/work/task\n学习通作业正文暂未读取。"
+        record = {"source": "chaoxing", "content": original, "ref": {"id": "work-1"}}
+        store = Mock()
+        batch = {"code": "OK", "records": [record]}
+        with patch("noticehub.receivers.chaoxing_work.assignment_text", return_value="需完成实验报告"):
+            result = retry_degraded_details(batch, SimpleNamespace(chaoxing_cookie="cookie"), store)
+
+        self.assertNotIn("degraded_refs", result)
+        self.assertIn("作业详情：\n需完成实验报告", record["content"])
+        store.complete_chaoxing_work.assert_called_once_with("work-1", original, record["content"])
+
+    def test_raw_retry_preserves_degraded_ref_when_refetch_still_fails(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from noticehub.receivers.chaoxing_work import retry_degraded_details
+
+        original = "实验通知\n详情：https://mooc1-api.chaoxing.com/mooc-ans/mooc2/work/task\n学习通作业正文暂未读取。"
+        record = {"source": "chaoxing", "content": original, "ref": {"id": "work-1"}}
+        batch = {"code": "OK", "records": [record]}
+        with patch("noticehub.receivers.chaoxing_work.assignment_text", return_value=""):
+            result = retry_degraded_details(batch, SimpleNamespace(chaoxing_cookie="cookie"), Mock())
+
+        self.assertEqual(record["content"], original)
+        self.assertEqual(result["degraded_refs"], [{"id": "work-1"}])
+
     def test_course_name_survives_restart_and_id_only_refresh(self):
         from noticehub.storage.sqlite.store import Store
         with tempfile.TemporaryDirectory() as tmp:

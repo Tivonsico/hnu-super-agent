@@ -8,6 +8,49 @@ from noticehub.web.desktop_pet import DesktopPet
 
 
 class SourcePetStartupTest(TestCase):
+    def test_electron_download_retries_the_other_source_in_configured_order(self):
+        import os
+        import sys
+        from subprocess import CalledProcessError
+        from types import SimpleNamespace
+        from noticehub.web.source_pet import prepare_pet
+
+        binary = Path("electron.exe" if sys.platform == "win32" else "Electron.app/Contents/MacOS/Electron")
+        sources = (
+            "https://github.com/electron/electron/releases/download/",
+            "https://cdn.npmmirror.com/binaries/electron/",
+        )
+        cases = (("", None, sources), ("cn", None, sources[::-1]), ("", "cn", sources[::-1]),
+                 ("cn", "default", sources))
+        for mirror, persisted, expected in cases:
+            with self.subTest(mirror=mirror), TemporaryDirectory() as temp, patch.dict("os.environ", {
+                "SUPERDOT_DOWNLOAD_MIRROR": mirror,
+            }, clear=False), patch.dict("sys.modules", {
+                "node_runtime": SimpleNamespace(prepare_node_only=lambda _: "node"),
+            }):
+                profile = Path(temp)
+                if persisted:
+                    (profile / "source-download-mirror").write_text(persisted + "\n", encoding="ascii")
+                entry = profile / "desktop-pet/node_modules/dsh-pet/lib/standalone.js"
+                entry.parent.mkdir(parents=True)
+                entry.write_text("existing pet")
+                attempts = []
+
+                def download(cmd, *, env, **kwargs):
+                    attempts.append(env["DSH_PET_ELECTRON_MIRROR"])
+                    self.assertEqual(Path(cmd[1]), entry.parents[1] / "scripts/ensure-electron.mjs")
+                    if len(attempts) == 1:
+                        raise CalledProcessError(1, cmd)
+                    staged = Path(env["DSH_HOME"]) / "electron" / binary
+                    staged.parent.mkdir(parents=True, exist_ok=True)
+                    staged.write_bytes(b"binary")
+
+                with patch("subprocess.run", side_effect=download):
+                    prepare_pet(profile, profile / "desktop-pet/runtime", entry)
+
+                self.assertEqual(attempts, list(expected))
+                self.assertEqual((profile / "desktop-pet/runtime/electron" / binary).read_bytes(), b"binary")
+
     def test_restart_restores_explicit_local_launch_and_quit_opts_out(self):
         with TemporaryDirectory() as directory, patch.dict("os.environ", {
             "SUPERDOT_SOURCE_LAUNCHER": "1", "SUPERDOT_LAUNCHER_HOME": directory,

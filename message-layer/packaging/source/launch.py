@@ -101,6 +101,26 @@ def probe(settings, key):
     return "occupied"
 
 
+def wait_for_service_lock(path, deadline):
+    """Wait until the previous instance has completed its shutdown and released its lock."""
+    while time.monotonic() < deadline:
+        lock = acquire_lock(path)
+        if lock is not None:
+            lock.close()
+            return
+        time.sleep(0.25)
+    raise RuntimeError("上一个 SuperDot 实例仍在退出。请稍等片刻，再重新打开启动器。")
+
+
+def save_download_preference(profile):
+    """Make --mirror visible to an already running service that installs the pet later."""
+    preference = profile / "source-download-mirror"
+    value = "cn" if os.environ.get("SUPERDOT_DOWNLOAD_MIRROR") == "cn" else "default"
+    with tempfile.NamedTemporaryFile("w", dir=profile, delete=False, encoding="ascii") as out:
+        out.write(value + "\n")
+    Path(out.name).replace(preference)
+
+
 def open_workbench(profile):
     env = profile_env(profile)
     # Historical relative data/log paths were relative to the old installation.
@@ -125,18 +145,33 @@ def open_workbench(profile):
         child_env.setdefault("SUPERDOT_RUNTIME_DIR", str(legacy_runtime if use_legacy else profile / "execution"))
         child_env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(Path(__file__).parent), child_env.get("PYTHONPATH"))))
         options = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
-        with open(os.open(log, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600), "ab") as out:
-            process = subprocess.Popen([sys.executable, str(PROJECT / "main.py"), "--env", str(settings.env_file), "run"],
-                                       cwd=Path.cwd(), env=child_env, stdin=subprocess.DEVNULL,
-                                       stdout=out, stderr=out, **options)
         deadline = time.monotonic() + 60
-        while process.poll() is None and time.monotonic() < deadline:
-            if probe(settings, key) == "ready":
+        standard_profile = (settings.env_file is not None
+                            and settings.env_file.resolve() == (profile / ".env").resolve())
+        service_lock = (profile if standard_profile else settings.data_dir) / "service.lock"
+        ready = False
+        while not ready and time.monotonic() < deadline:
+            wait_for_service_lock(service_lock, deadline)
+            with open(os.open(log, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600), "ab") as out:
+                process = subprocess.Popen(
+                    [sys.executable, str(PROJECT / "main.py"), "--env", str(settings.env_file), "run"],
+                    cwd=Path.cwd(), env=child_env, stdin=subprocess.DEVNULL,
+                    stdout=out, stderr=out, **options,
+                )
+            while process.poll() is None and time.monotonic() < deadline:
+                if probe(settings, key) == "ready":
+                    ready = True
+                    break
+                time.sleep(0.25)
+            if ready:
                 break
-            time.sleep(0.25)
-        else:
+            if process.poll() == 3 and time.monotonic() < deadline:
+                # Another launcher may have won the small gap between probing the lock and spawn.
+                continue
             if process.poll() is None:
                 process.terminate()
+            raise RuntimeError(f"工作台没有完成启动。请查看 {log}，处理后重新打开 SuperDot。")
+        if not ready:
             raise RuntimeError(f"工作台没有完成启动。请查看 {log}，处理后重新打开 SuperDot。")
     base = f"http://127.0.0.1:{settings.web_port}/"
     token = access_token(settings)
@@ -153,6 +188,7 @@ def main():
             raise RuntimeError("另一次启动仍在进行。请稍后重新打开 SuperDot。")
         time.sleep(0.25)
     with lock:
+        save_download_preference(profile)
         open_workbench(profile)
 
 

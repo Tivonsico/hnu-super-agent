@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -15,6 +16,28 @@ from noticehub.execution.managed import ManagedExecutionHost
 
 
 class SourceLaunchTest(unittest.TestCase):
+    def test_mirror_choice_is_persisted_for_a_reused_service_and_reset_by_default(self):
+        with tempfile.TemporaryDirectory() as folder:
+            profile = Path(folder)
+            preference = profile / "source-download-mirror"
+            with patch.dict("os.environ", {"SUPERDOT_DOWNLOAD_MIRROR": "cn"}):
+                launch.save_download_preference(profile)
+            self.assertEqual(preference.read_text(encoding="ascii").strip(), "cn")
+            with patch.dict("os.environ", {"SUPERDOT_DOWNLOAD_MIRROR": ""}):
+                launch.save_download_preference(profile)
+            self.assertEqual(preference.read_text(encoding="ascii").strip(), "default")
+
+    def test_source_startup_waits_for_previous_service_lock_to_be_released(self):
+        with tempfile.TemporaryDirectory() as folder:
+            lock = Mock()
+            with patch.object(launch, "acquire_lock", side_effect=[None, lock]) as acquire, \
+                    patch.object(launch.time, "sleep") as sleep:
+                launch.wait_for_service_lock(Path(folder) / "service.lock", time.monotonic() + 5)
+
+        self.assertEqual(acquire.call_count, 2)
+        sleep.assert_called_once_with(0.25)
+        lock.close.assert_called_once_with()
+
     def test_second_launch_keeps_user_configuration(self):
         with tempfile.TemporaryDirectory() as folder:
             profile = Path(folder)

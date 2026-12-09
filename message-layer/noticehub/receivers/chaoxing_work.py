@@ -112,7 +112,10 @@ def with_assignment_details(batch, settings):
             continue
         content = record.get("content") or ""
         match = re.search(r"(?:^|\n)(?:作业)?详情：(https://\S+)", content)
-        if not match or "\n作业详情：\n" in content or not cookie:
+        details = content.partition("\n作业详情：\n")[2]
+        retry_attachment = "附件正文暂未读取。" in details
+        retry_assignment = "学习通作业正文暂未读取。" in content
+        if not match or (details and not retry_attachment and not retry_assignment) or not cookie:
             continue
         url = match[1]
         try:
@@ -121,7 +124,17 @@ def with_assignment_details(batch, settings):
             detail = assignment_text(url, cookie, deadline)
         except (OSError, ValueError):
             detail = ""
-        record["content"] += "\n" + ("作业详情：\n" + detail if detail else "学习通作业正文暂未读取。")
+        if details:
+            prefix = content.partition("\n作业详情：\n")[0]
+            if detail:
+                prefix = prefix.replace("\n学习通作业正文暂未读取。", "")
+                record["content"] = prefix + "\n作业详情：\n" + detail
+        else:
+            prefix = content.replace("\n学习通作业正文暂未读取。", "")
+            if detail:
+                record["content"] = prefix + "\n作业详情：\n" + detail
+            else:
+                record["content"] = content + "\n学习通作业正文暂未读取。"
     return batch
 
 
@@ -143,6 +156,35 @@ def mark_unavailable_details(batch):
     if unavailable:
         batch["degraded_refs"] = unavailable
     return batch
+
+
+def retry_degraded_details(batch, settings, store):
+    """Retry incomplete Chaoxing work when its raw reference is requested by the executor."""
+    if batch.get("code") != "OK":
+        return batch
+    before = {}
+    for record in batch.get("records", ()):
+        if record.get("source") == "chaoxing" and assignment_incomplete(record.get("content", "")):
+            raw_id = (record.get("ref") or {}).get("id")
+            if isinstance(raw_id, str) and raw_id:
+                before[raw_id] = record.get("content", "")
+    if before:
+        with_assignment_details(batch, settings)
+        complete = getattr(store, "complete_chaoxing_work", None)
+        for record in batch.get("records", ()):
+            raw_id = (record.get("ref") or {}).get("id")
+            previous = before.get(raw_id)
+            content = record.get("content", "")
+            if previous is None or content == previous:
+                continue
+            if assignment_incomplete(content):
+                # Keep the original text and marker after a failed retry; otherwise
+                # each read would append another copy of the fallback sentence.
+                record["content"] = previous
+                continue
+            if callable(complete):
+                complete(raw_id, previous, content)
+    return mark_unavailable_details(batch)
 
 
 def assignment_revision(record, store):
