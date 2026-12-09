@@ -101,13 +101,19 @@ def probe(settings, key):
     return "occupied"
 
 
-def wait_for_service_lock(path, deadline):
-    """Wait until the previous instance has completed its shutdown and released its lock."""
+def wait_for_service_lock(path, deadline, serving=None):
+    """Wait until the previous instance has completed its shutdown and released its lock.
+
+    Returns False when `serving` reports a healthy instance while the lock is still
+    taken: that instance is not on its way out, so the caller should reuse it.
+    """
     while time.monotonic() < deadline:
         lock = acquire_lock(path)
         if lock is not None:
             lock.close()
-            return
+            return True
+        if serving is not None and serving():
+            return False
         time.sleep(0.25)
     raise RuntimeError("上一个 SuperDot 实例仍在退出。请稍等片刻，再重新打开启动器。")
 
@@ -149,9 +155,16 @@ def open_workbench(profile):
         standard_profile = (settings.env_file is not None
                             and settings.env_file.resolve() == (profile / ".env").resolve())
         service_lock = (profile if standard_profile else settings.data_dir) / "service.lock"
+
+        def serving():
+            return probe(settings, key) == "ready"
+
         ready = False
         while not ready and time.monotonic() < deadline:
-            wait_for_service_lock(service_lock, deadline)
+            if not wait_for_service_lock(service_lock, deadline, serving):
+                # Another instance took the lock and already serves this workbench.
+                ready = True
+                break
             with open(os.open(log, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600), "ab") as out:
                 process = subprocess.Popen(
                     [sys.executable, str(PROJECT / "main.py"), "--env", str(settings.env_file), "run"],

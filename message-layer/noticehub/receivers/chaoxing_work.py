@@ -2,15 +2,21 @@
 from hashlib import sha256
 from html.parser import HTMLParser
 from io import BytesIO
+import logging
+import queue
 import re
+import threading
 from time import monotonic
 from urllib.parse import urlencode, urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from xml.etree import ElementTree
 from zipfile import BadZipFile, ZipFile
 
+LOGGER = logging.getLogger(__name__)
 _WORK_HOSTS = {"mooc1-api.chaoxing.com", "mooc1.chaoxing.com", "mooc2-ans.chaoxing.com"}
 _LIMIT = 8 * 1024 * 1024
+# A reference that is still incomplete waits this long before it is fetched again.
+RETRY_INTERVAL = 60.0
 
 
 def _allowed(url, cloud=False):
@@ -158,32 +164,90 @@ def mark_unavailable_details(batch):
     return batch
 
 
-def retry_degraded_details(batch, settings, store):
-    """Retry incomplete Chaoxing work when its raw reference is requested by the executor."""
-    if batch.get("code") != "OK":
-        return batch
-    before = {}
-    for record in batch.get("records", ()):
-        if record.get("source") == "chaoxing" and assignment_incomplete(record.get("content", "")):
+class DetailRetries:
+    """Complete degraded Chaoxing text away from the request path.
+
+    A read only returns what the store already holds. The fetch itself runs on
+    one background thread, never twice for the same reference at a time, and a
+    reference that is still incomplete waits before it is fetched again.
+    """
+
+    def __init__(self, interval: float = RETRY_INTERVAL) -> None:
+        self.interval = interval
+        self._queue: queue.Queue = queue.Queue()
+        self._lock = threading.Lock()
+        self._pending: set[str] = set()
+        self._next_attempt: dict[str, float] = {}
+        self._worker: threading.Thread | None = None
+
+    def schedule(self, batch, settings, store) -> int:
+        """Queue the degraded records of a batch and return how many were queued."""
+        degraded = {}
+        for record in batch.get("records", ()):
+            if record.get("source") != "chaoxing" or not assignment_incomplete(record.get("content", "")):
+                continue
             raw_id = (record.get("ref") or {}).get("id")
             if isinstance(raw_id, str) and raw_id:
-                before[raw_id] = record.get("content", "")
-    if before:
+                degraded[raw_id] = record.get("content", "")
+        if not degraded:
+            return 0
+        with self._lock:
+            now = monotonic()
+            queued = [(raw_id, content) for raw_id, content in degraded.items()
+                      if raw_id not in self._pending and now >= self._next_attempt.get(raw_id, 0)]
+            if not queued:
+                return 0
+            self._pending.update(raw_id for raw_id, _ in queued)
+            if self._worker is None:
+                self._worker = threading.Thread(target=self._run, name="chaoxing-detail-retry", daemon=True)
+                self._worker.start()
+        # The worker gets its own copies: the batch is still being sent to the caller.
+        self._queue.put((queued, settings, store))
+        return len(queued)
+
+    def wait(self) -> None:
+        """Block until every queued retry has finished."""
+        self._queue.join()
+
+    def _run(self) -> None:
+        while True:
+            queued, settings, store = self._queue.get()
+            try:
+                self._retry(queued, settings, store)
+            except Exception:  # noqa: BLE001 - one failed retry must not stop the ones behind it
+                LOGGER.exception("学习通作业正文补抓失败")
+                self._defer(raw_id for raw_id, _ in queued)
+            finally:
+                with self._lock:
+                    self._pending.difference_update(raw_id for raw_id, _ in queued)
+                self._queue.task_done()
+
+    def _retry(self, queued, settings, store) -> None:
+        batch = {"records": [{"source": "chaoxing", "ref": {"id": raw_id}, "content": content}
+                             for raw_id, content in queued]}
         with_assignment_details(batch, settings)
         complete = getattr(store, "complete_chaoxing_work", None)
-        for record in batch.get("records", ()):
-            raw_id = (record.get("ref") or {}).get("id")
-            previous = before.get(raw_id)
+        for record, (raw_id, previous) in zip(batch["records"], queued):
             content = record.get("content", "")
-            if previous is None or content == previous:
-                continue
-            if assignment_incomplete(content):
-                # Keep the original text and marker after a failed retry; otherwise
-                # each read would append another copy of the fallback sentence.
-                record["content"] = previous
-                continue
-            if callable(complete):
+            if content != previous and not assignment_incomplete(content) and callable(complete):
                 complete(raw_id, previous, content)
+            else:
+                self._defer((raw_id,))
+
+    def _defer(self, raw_ids) -> None:
+        with self._lock:
+            later = monotonic() + self.interval
+            for raw_id in raw_ids:
+                self._next_attempt[raw_id] = later
+
+
+DETAIL_RETRIES = DetailRetries()
+
+
+def retry_degraded_details(batch, settings, store, retries: DetailRetries | None = None):
+    """Mark degraded Chaoxing records from local data and queue a background retry."""
+    if batch.get("code") == "OK":
+        (DETAIL_RETRIES if retries is None else retries).schedule(batch, settings, store)
     return mark_unavailable_details(batch)
 
 

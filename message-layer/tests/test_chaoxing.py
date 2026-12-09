@@ -2,6 +2,7 @@ import io
 import logging
 import os
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -19,36 +20,139 @@ from noticehub.receivers.chaoxing_receiver import (
 )
 
 
+def _finish(retries, seconds=10):
+    """Wait for the queued retries. One that never ends fails the test instead of hanging it."""
+    waiter = threading.Thread(target=retries.wait, daemon=True)
+    waiter.start()
+    waiter.join(seconds)
+    if waiter.is_alive():
+        raise AssertionError("后台补抓没有结束")
+
+
 class ChaoxingTests(unittest.TestCase):
-    def test_raw_retry_fills_unavailable_assignment_and_clears_degraded_ref(self):
+    WORK_URL = "https://mooc1-api.chaoxing.com/mooc-ans/mooc2/work/task"
+    DEGRADED = "截止时间：2099-01-05 23:59\n学习通作业正文暂未读取。\n详情：" + WORK_URL
+    COMPLETE = "截止时间：2099-01-05 23:59\n详情：" + WORK_URL + "\n作业详情：\n需完成实验报告"
+
+    def _stored_degraded_work(self, folder):
+        """A real store holding one assignment whose text was missing when it was packaged."""
+        from types import SimpleNamespace
+        from noticehub.receivers.chaoxing_work import DetailRetries, retry_degraded_details
+        from noticehub.storage.sqlite.store import Store
+
+        store = Store(Path(folder) / "messages.sqlite3")
+        record = to_record("c1", "课程", "work:c1:1", "实验", self.DEGRADED, event="WORK_DUE")
+        self.assertTrue(store.insert_message(**record))
+        settings, retries = SimpleNamespace(chaoxing_cookie="cookie"), DetailRetries()
+
+        def read():
+            return retry_degraded_details(store.read_raw_in_batch([record["msg_id"]]), settings, store, retries)
+
+        def latest():
+            return store.latest_chaoxing_work("c1", record["msg_id"])["content"]
+
+        return retries, read, latest
+
+    def test_raw_read_answers_before_chaoxing_does_and_the_retry_completes_the_store(self):
+        from noticehub.receivers import chaoxing_work
+
+        entered, release, fetched = threading.Event(), threading.Event(), []
+
+        def fetch(url, cookie, deadline):
+            fetched.append(url)
+            entered.set()
+            release.wait(5)
+            return "需完成实验报告"
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(chaoxing_work, "assignment_text", fetch):
+            retries, read, latest = self._stored_degraded_work(folder)
+            started = time.monotonic()
+            first = read()
+            # The read came back while Chaoxing had not answered yet.
+            self.assertLess(time.monotonic() - started, 2)
+            self.assertEqual(first["degraded_refs"], [{"id": "chaoxing:work:c1:1"}])
+            self.assertEqual(first["records"][0]["content"], "实验\n" + self.DEGRADED)
+            self.assertTrue(entered.wait(5))
+            release.set()
+            _finish(retries)
+            self.assertEqual(fetched, [self.WORK_URL])
+            self.assertEqual(latest(), "实验\n" + self.COMPLETE)
+            second = read()
+            _finish(retries)
+            self.assertNotIn("degraded_refs", second)
+            self.assertEqual(second["records"][0]["content"], "实验\n" + self.COMPLETE)
+            self.assertEqual(fetched, [self.WORK_URL])
+
+    def test_failed_retry_keeps_the_marker_and_waits_before_fetching_again(self):
+        from noticehub.receivers import chaoxing_work
+
+        clock = [1000.0]
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(chaoxing_work, "monotonic", lambda: clock[0]), \
+                patch.object(chaoxing_work, "assignment_text", return_value="") as fetch:
+            retries, read, latest = self._stored_degraded_work(folder)
+            first = read()
+            _finish(retries)
+            self.assertEqual(fetch.call_count, 1)
+            self.assertEqual(first["degraded_refs"], [{"id": "chaoxing:work:c1:1"}])
+            self.assertEqual(first["records"][0]["content"], "实验\n" + self.DEGRADED)
+            self.assertEqual(latest(), "实验\n" + self.DEGRADED)
+            # Inside the retry interval a read only returns the stored text.
+            clock[0] += 30
+            second = read()
+            _finish(retries)
+            self.assertEqual(fetch.call_count, 1)
+            self.assertEqual(second["degraded_refs"], [{"id": "chaoxing:work:c1:1"}])
+            self.assertEqual(latest(), "实验\n" + self.DEGRADED)
+            # Once the interval has passed, the next read fetches again.
+            clock[0] += 31
+            read()
+            _finish(retries)
+            self.assertEqual(fetch.call_count, 2)
+
+    def test_reads_during_a_retry_share_that_retry(self):
+        from noticehub.receivers import chaoxing_work
+
+        entered, release, fetched = threading.Event(), threading.Event(), []
+
+        def fetch(url, cookie, deadline):
+            fetched.append(url)
+            entered.set()
+            release.wait(5)
+            return "需完成实验报告"
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(chaoxing_work, "assignment_text", fetch):
+            retries, read, latest = self._stored_degraded_work(folder)
+            for _ in range(3):
+                read()
+            self.assertTrue(entered.wait(5))
+            release.set()
+            _finish(retries)
+            self.assertEqual(fetched, [self.WORK_URL])
+            self.assertEqual(latest(), "实验\n" + self.COMPLETE)
+
+    def test_a_retry_that_fails_does_not_stop_the_retries_behind_it(self):
+        import sqlite3
         from types import SimpleNamespace
         from unittest.mock import Mock
-        from noticehub.receivers.chaoxing_work import retry_degraded_details
+        from noticehub.receivers.chaoxing_work import DetailRetries, retry_degraded_details
 
-        original = "实验通知\n详情：https://mooc1-api.chaoxing.com/mooc-ans/mooc2/work/task\n学习通作业正文暂未读取。"
-        record = {"source": "chaoxing", "content": original, "ref": {"id": "work-1"}}
-        store = Mock()
-        batch = {"code": "OK", "records": [record]}
-        with patch("noticehub.receivers.chaoxing_work.assignment_text", return_value="需完成实验报告"):
-            result = retry_degraded_details(batch, SimpleNamespace(chaoxing_cookie="cookie"), store)
+        def degraded(raw_id):
+            return {"source": "chaoxing", "ref": {"id": raw_id},
+                    "content": "实验\n学习通作业正文暂未读取。\n详情：" + self.WORK_URL}
 
-        self.assertNotIn("degraded_refs", result)
-        self.assertIn("作业详情：\n需完成实验报告", record["content"])
-        store.complete_chaoxing_work.assert_called_once_with("work-1", original, record["content"])
-
-    def test_raw_retry_preserves_degraded_ref_when_refetch_still_fails(self):
-        from types import SimpleNamespace
-        from unittest.mock import Mock
-        from noticehub.receivers.chaoxing_work import retry_degraded_details
-
-        original = "实验通知\n详情：https://mooc1-api.chaoxing.com/mooc-ans/mooc2/work/task\n学习通作业正文暂未读取。"
-        record = {"source": "chaoxing", "content": original, "ref": {"id": "work-1"}}
-        batch = {"code": "OK", "records": [record]}
-        with patch("noticehub.receivers.chaoxing_work.assignment_text", return_value=""):
-            result = retry_degraded_details(batch, SimpleNamespace(chaoxing_cookie="cookie"), Mock())
-
-        self.assertEqual(record["content"], original)
-        self.assertEqual(result["degraded_refs"], [{"id": "work-1"}])
+        retries, settings = DetailRetries(), SimpleNamespace(chaoxing_cookie="cookie")
+        busy, healthy = Mock(), Mock()
+        busy.complete_chaoxing_work.side_effect = sqlite3.OperationalError("database is locked")
+        with patch("noticehub.receivers.chaoxing_work.assignment_text", return_value="需完成实验报告") as fetch, \
+                self.assertLogs("noticehub.receivers.chaoxing_work", level="ERROR"):
+            retry_degraded_details({"code": "OK", "records": [degraded("work-1")]}, settings, busy, retries)
+            _finish(retries)
+            retry_degraded_details({"code": "OK", "records": [degraded("work-2")]}, settings, healthy, retries)
+            _finish(retries)
+        self.assertEqual(fetch.call_count, 2)
+        healthy.complete_chaoxing_work.assert_called_once_with(
+            "work-2", degraded("work-2")["content"], "实验\n详情：" + self.WORK_URL + "\n作业详情：\n需完成实验报告")
 
     def test_course_name_survives_restart_and_id_only_refresh(self):
         from noticehub.storage.sqlite.store import Store
