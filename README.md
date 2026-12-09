@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · [繁體中文](README.zh-TW.md) · [English](README.en.md) · [日本語](README.ja.md) · [한국어](README.ko.md)
 
-SuperDot 是一个校园消息助手。它从订阅的 QQ、微信、钉钉会话和学习通课程中收集任务，把原消息、后续补充和交付成果放进同一张工单。
+SuperDot 是一个校园消息助手。它从订阅的 QQ、微信、钉钉会话和学习通课程中收集任务，并且自动解决，把原消息、后续补充和交付成果放进同一张工单。
 
 ![课程群通知转为期末论文工单](docs/readme/chat-to-ticket.webp)
 
