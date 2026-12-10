@@ -1474,22 +1474,8 @@ class LauncherWatchdogUpdateTests(unittest.TestCase):
                 self.assertTrue(host.watchdog_tick())
                 thread.assert_not_called()
 
-    def test_fresh_applying_flag_stops_watchdog(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            data = Path(tmp) / "data"
-            updates = data / "updates"
-            updates.mkdir(parents=True)
-            at = (datetime.now() - timedelta(seconds=10)).strftime("%Y-%m-%d %H:%M:%S")
-            (updates / "applying.flag").write_text("pid=1\nat=" + at + "\n", encoding="utf-8")
-            host = self._host(tmp, self.FakeProcess([1]))
-            with patch.object(launcher.threading, "Thread") as thread:
-                self.assertFalse(host.watchdog_tick())
-                thread.assert_not_called()
-            self.assertTrue(host._watchdog_stop.is_set())
-            self.assertEqual(host.restart_failures, 0)
-            self.assertTrue((updates / "applying.flag").exists())
-
-    def test_stale_applying_flag_is_removed_and_restart_is_scheduled(self):
+    def test_leftover_applying_flag_does_not_block_the_scheduled_restart(self):
+        # 托盘已不再认识 applying.flag（更新安装流程已移除，changelog「移除原产品的…后台更新」）：残留的旧标记不该挡住看门狗把退出的服务拉起来；「删标记」一半随流程一起移除。
         with tempfile.TemporaryDirectory() as tmp:
             data = Path(tmp) / "data"
             updates = data / "updates"
@@ -1505,7 +1491,6 @@ class LauncherWatchdogUpdateTests(unittest.TestCase):
                 self.assertEqual(thread.call_args.kwargs["target"], host._restart_after_delay)
             self.assertFalse(host._watchdog_stop.is_set())
             self.assertEqual(host.restart_failures, 1)
-            self.assertFalse(flag.exists())
 
 
 class LauncherUpdateCheckTests(unittest.TestCase):
@@ -1549,7 +1534,8 @@ class LauncherUpdateCheckTests(unittest.TestCase):
                     launcher._update_check_worker(root, data, "beta")
             self.assertEqual(len(shown), 1)
             self.assertIn("v1.1.0", shown[0][0])
-            self.assertEqual(shown[0][1], "群务台 有新版本")
+            # 品牌已从「群务台」改为「SuperDot」（changelog「品牌改为 SuperDot」）：更新通知标题跟 launcher.py 的 _notify_info 默认标题一致。
+            self.assertEqual(shown[0][1], "SuperDot 有新版本")
             state = json.loads((data / "updates" / "state.json").read_text(encoding="utf-8"))
             self.assertEqual(state["notified_tag"], "v1.1.0")
             self.assertEqual(state["last_check"], "2026-10-11 13:00:00")

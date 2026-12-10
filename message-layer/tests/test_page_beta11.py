@@ -75,30 +75,38 @@ class Beta11PageBehaviourTests(unittest.TestCase):
         self.assertIn("finally {", handler)
         self.assertIn("buttons.forEach((item) => { item.disabled = false; })", handler)
 
-    def test_run_info_reads_overview_instead_of_two_status_calls(self) -> None:
-        """运行信息里的微信 / 学习通统一走 /api/overview，不再自己拼两个接口。"""
-        self.assertIn("api('/api/overview'", PAGE_SOURCE)
+    def test_service_status_reads_selfcheck_instead_of_two_status_calls(self) -> None:
+        """微信 / 学习通的状态行统一走一次聚合请求，不再自己拼两个状态接口。"""
+        # 原 test_run_info_reads_overview_instead_of_two_status_calls。读 /api/overview 的「运行信息」块已不在：
+        # 渠道状态行现在由「服务状态」面板（renderRailHealth）的一次 /api/selfcheck 画出。保证不变——
+        # 一次聚合请求，面板里不拼 /api/wechat/status、/api/chaoxing/status。
+        self.assertIn("api('/api/selfcheck'", PAGE_SOURCE)
         self.assertNotIn("Promise.all([api('/api/wechat/status')", PAGE_SOURCE)
-        start = PAGE_SOURCE.find("['微信', '读取中…']")
-        self.assertGreater(start, 0, "找不到运行信息里的微信行")
-        end = PAGE_SOURCE.find("var insights = data.insights", start)
+        start = PAGE_SOURCE.find("function renderRailHealth(metaRequest) {")
+        self.assertGreater(start, 0, "找不到服务状态面板的渲染函数")
+        end = PAGE_SOURCE.find("function initRailPanels() {", start)
+        self.assertGreater(end, start, "找不到 renderRailHealth 的结束位置")
         seg = PAGE_SOURCE[start:end]
-        self.assertIn("api('/api/overview'", seg)
+        self.assertIn("api('/api/selfcheck'", seg)
         self.assertNotIn("/api/wechat/status", seg)
         self.assertNotIn("/api/chaoxing/status", seg)
+        # 微信 / 学习通的状态行确实在这一块里，上面两条「不拼接口」才有意义。
+        self.assertIn(
+            "var order = ['qq', 'wechat', 'dingtalk', 'chaoxing', 'push', 'calendar', 'attachments', 'hosting'];",
+            seg,
+        )
 
     def test_announce_block_moved_to_its_own_script(self) -> None:
         """公告块已拆进 js/announce.js：页面只留 <script src>，块里的符号必须真在新文件里，否则铃铛一加载就 ReferenceError。"""
+        # 服务公告的三个符号（已读键 ANNOUNCE_READ_KEY、refreshAnnouncements、setupAnnounceModal）已随功能移除
+        # （changelog「移除服务公告和关于入口，保留运行通知」）；铃铛现在是系统通知面板，只查仍在的符号。
         self.assertIn('<script src="js/announce.js"></script>', PAGE)
-        self.assertNotIn("function refreshAnnouncements(", PAGE, "公告逻辑应已搬出 page.html")
+        self.assertNotIn("function setupAnnounceBell(", PAGE, "通知面板逻辑应已搬出 page.html")
         script = Path(w.__file__).parent / "web_static" / "js" / "announce.js"
         self.assertTrue(script.is_file(), "js/announce.js 必须存在，否则 <script src> 404、整段页面脚本停摆")
         text = script.read_text(encoding="utf-8")
         for symbol in (
-            "ANNOUNCE_READ_KEY",
-            "function refreshAnnouncements(",
             "function setupAnnounceBell(",
-            "function setupAnnounceModal(",
             "function announcePanelKeydown(",
         ):
             self.assertIn(symbol, text)
@@ -135,66 +143,69 @@ class SetupGuidanceTests(unittest.TestCase):
         self.assertIn("document.getElementById('dt-reconnect').onclick=saveDingtalkSettings", PAGE_SOURCE)
 
     def test_wechat_failure_shows_human_hint_and_retry(self) -> None:
-        self.assertIn("var hasError=!!(failed||v.last_error)", PAGE_SOURCE)  # 扫描失败或拉群失败都算错
-        self.assertIn("if(v.error_hint&&hasError)parts.push(v.error_hint)", PAGE_SOURCE)  # 人话原因进状态行
-        self.assertIn("node.title='原始报错：'+v.last_error", PAGE_SOURCE)  # 原始报错收进 title
-        self.assertIn('id="wx-scan-retry"', PAGE_SOURCE)
-        self.assertIn("retry.hidden=!(failed||(v.error_hint&&hasError))", PAGE_SOURCE)  # 只在有错时显示
-        self.assertIn("document.getElementById('wx-scan-retry').onclick=scanWechat", PAGE_SOURCE)
+        # 用例原先查的旧微信卡（wx-scan-retry、hasError 等）在本仓库前端里从来没有过。现在的微信卡
+        # （81a247b8 起「检测本机微信」在微信接入卡片）没有单独的重试按钮：「检测本机微信并连接」点一下就是重试；
+        # 状态行先给人话原因，拉群失败的真实原因留在状态行直到下次检测成功。
+        self.assertIn("(value.scan_state === 'error' ? (value.error_hint || value.state)", PAGE_SOURCE)  # 扫描出错：人话原因进状态行
+        self.assertIn("lastWechatError=note?note.textContent:'';", PAGE_SOURCE)  # 拉群失败：原因记下来
+        self.assertIn(": lastWechatError))))", PAGE_SOURCE)  # …并显示在接入卡片的状态行
+        self.assertIn("idleButtonText:'检测本机微信并连接'", PAGE_SOURCE)  # 重试入口就是这张卡的主按钮
+        self.assertIn("after:refreshWechatStatus,", PAGE_SOURCE)  # 拉完（成败都算）刷新状态行
         # 扫描错误行要人话优先（error_hint），人话缺了依次退 last_error/scan_stage，详情追加。
         self.assertIn(
             "else if(v.scan_state==='error'){var scanMsg=v.error_hint||v.last_error||v.scan_stage||'未知错误';if(v.detail)scanMsg+='（'+v.detail+'）';target.textContent='扫描失败：'+scanMsg;}",
             PAGE_SOURCE,
         )
         # issue #5：手填密钥的入口要写在页面上，别只活在文档里。
-        self.assertIn("QQ_DIGEST_WECHAT_KEY", PAGE_SOURCE)
-        self.assertIn("正在用你手填的密钥", PAGE_SOURCE)
+        self.assertIn('id="wx-key" type="password"', PAGE_SOURCE)
+        self.assertIn('id="wx-key-save"', PAGE_SOURCE)
+        self.assertIn("'解密密钥已配置。'", PAGE_SOURCE)  # 用的是手填的密钥时，状态行如实说明
 
     def test_wechat_storage_hint_and_dir_setting_are_reachable(self) -> None:
         """找不到数据目录的引导必须自己显示出来；页面里也要能直接填目录，不用改 .env 再重启。"""
-        self.assertIn('id="wx-storage-hint"', PAGE_SOURCE)
-        self.assertIn("var hint=String(v.hint||'').trim();hintEl.hidden=!hint;hintEl.textContent=hint;", PAGE_SOURCE)
-        self.assertIn("node.dataset.state=hasError||v.available===false?'error'", PAGE_SOURCE)
-        self.assertIn("if(v.storage_dir)parts.push('数据目录：'+v.storage_dir)", PAGE_SOURCE)
+        # 不再有单独的 wx-storage-hint 元素：点「检测本机微信并连接」后，后端给的原因画进群列表的空状态
+        # （真实原因优先），并留在接入卡片的状态行（lastWechatError）。
+        self.assertIn("box.replaceChildren(groupEmptyNode('wechat',result));", PAGE_SOURCE)
+        self.assertIn("var reason=String(payload.error||'').trim();", PAGE_SOURCE)
+        self.assertIn("note.textContent=reason||'没有读到会话。请确认已登录桌面微信，再重新检测。';", PAGE_SOURCE)
+        self.assertIn("after:refreshWechatStatus,", PAGE_SOURCE)
         self.assertIn('id="wx-dir-input"', PAGE_SOURCE)
         self.assertIn('id="wx-dir-save"', PAGE_SOURCE)
         self.assertIn("body:JSON.stringify({wechat_dir:value})", PAGE_SOURCE)
         # 异步装载只在用户没手改过目录输入时才回填（keep 标志由 harvestSettingsInputs 维护）。
         self.assertIn("if(dirInput&&!keep['wx-dir-input'])dirInput.value=typeof v.wechat_dir==='string'?v.wechat_dir:''", PAGE_SOURCE)
         self.assertIn("已保存，立即生效。", PAGE_SOURCE)
-        self.assertIn("保存后立即生效，不用重启群务台", PAGE_SOURCE)
         # 密钥改成保存即生效（settings_api 会重建 reader），不能再说「重启后生效」。
-        self.assertNotIn("重启群务台后生效", PAGE_SOURCE)
-        self.assertIn("已保存并生效（不回显内容）。", PAGE_SOURCE)
+        # 品牌已从「群务台」改为 SuperDot，带品牌名的写法永远匹配不到；去掉品牌名才是真的在查。
+        self.assertNotIn("重启后生效", PAGE_SOURCE)
+        # 保存密钥后的状态文案换成了「解密密钥已配置。」（原为「已保存并生效（不回显内容）。」）。
+        self.assertIn("'解密密钥已配置。'", PAGE_SOURCE)
 
     def test_wechat_scan_and_empty_groups_explain_why(self) -> None:
-        """已在扫描/没启用/没勾群/扫描器没起来要分清楚；拉到 0 个群要把后端给的原因带出来。"""
-        self.assertIn("if(v.started===false){if(v.already_running){box.textContent=v.message", PAGE_SOURCE)
-        # ② 扫描反馈保护期：两条提示分支都先开 30s hold，避免轮询立刻盖掉提示；详情并入提示。
-        self.assertIn(
-            "else if(v.ok){wxScanHoldUntil=Date.now()+30000;box.textContent='未开始扫描：'+(v.error||'先勾选「我的群」并保存，或先启用微信')",
-            PAGE_SOURCE,
-        )
-        self.assertIn(
-            "else{wxScanHoldUntil=Date.now()+30000;var why=String(v.error||'未知原因');if(v.detail)why+='（'+v.detail+'）';box.textContent='扫描启动失败：'+why;",
-            PAGE_SOURCE,
-        )
-        self.assertIn("box.textContent='正在扫描…';updateScanStatus('wechat')", PAGE_SOURCE)
+        """拉到 0 个群要把后端给的原因带出来（扫描启动反馈那一半随微信「立即扫描」按钮一起不在了，见下方注释）。"""
+        # 微信设置卡已没有「立即扫描」按钮（后台读取器自动跑，页面也不再调 /api/wechat/scan），
+        # 微信那几行扫描启动反馈随之不在。下面三条仍在页面里，现在只有钉钉的「扫描新消息」在用。
         self.assertIn("扫描启动失败：", PAGE_SOURCE)
-        self.assertIn("var reason=String(payload.error_hint||payload.error||'').trim();", PAGE_SOURCE)
         self.assertIn("'没有解析到群：'+reason", PAGE_SOURCE)
         self.assertIn("（确认已登录，再点「再试一次」）", PAGE_SOURCE)
+        # 拉到 0 个群仍把后端原因带出来，写法变了：真实原因（payload.error）优先，笼统的 error_hint 只补在括号里。
+        self.assertIn("var reason=String(payload.error||'').trim();", PAGE_SOURCE)
+        self.assertIn("if(!reason)reason=hint;", PAGE_SOURCE)
+        self.assertIn("else if(hint&&reason.indexOf(hint)<0)reason+='（'+hint+'）';", PAGE_SOURCE)
+        self.assertIn("note.textContent=reason||'没有读到会话。请确认已登录桌面微信，再重新检测。';", PAGE_SOURCE)  # 微信的空状态文案
         # 拉取失败也要刷状态行，否则「未找到数据目录」的引导不会出现。
         self.assertIn("if (config.after) config.after();", PAGE_SOURCE)
 
     def test_calendar_prefers_public_address_and_offers_tunnel(self) -> None:
         self.assertIn("function primaryAddress(calendars)", PAGE_SOURCE)
         self.assertIn("item.kind === 'public'", PAGE_SOURCE)  # 不靠后端返回顺序
-        self.assertIn("公网地址 · 手机流量可用", PAGE_SOURCE)
-        self.assertIn("手机切到流量就收不到更新", PAGE_SOURCE)  # 只有局域网时说清后果
+        # 文案换过（settings.js renderPublicNote）：公网地址说「可通过移动网络更新日历」，只有局域网时说「仅在同一网络内可用」。
+        self.assertIn("可通过移动网络更新日历。", PAGE_SOURCE)
+        self.assertIn("当前订阅地址仅在同一网络内可用。", PAGE_SOURCE)  # 只有局域网时说清后果
         self.assertIn('id="sync-public-open"', PAGE_SOURCE)
         self.assertIn("api('/api/tunnel/start'", PAGE_SOURCE)  # 复用既有开通链路
-        self.assertIn("body: JSON.stringify({confirm: true})", PAGE_SOURCE)
+        # 开通是写操作，请求体要带 confirm:true；现在还多了 provider（Cloudflare / Tailscale 二选一）。
+        self.assertIn("body: JSON.stringify({ confirm: true, provider: provider })", PAGE_SOURCE)
 
     def test_history_group_ticks_survive_rerender(self) -> None:
         """切回回溯标签会重拉群列表并重绘：群集合没变时要沿用用户勾选，不能冲回默认。"""
@@ -218,7 +229,8 @@ class SetupGuidanceTests(unittest.TestCase):
         ):
             self.assertIn(pair, PAGE_SOURCE)
         self.assertIn("function pushChannelName(id)", PAGE_SOURCE)
-        self.assertIn("还没设置 · 去设置里加一个推送通道", PAGE_SOURCE)
+        # 「还没设置 · 去设置里加一个推送通道」这句已不在：渠道行现在写「当前渠道：<服务名>」，没设置时写「未设置」（settings.js applyPushState）。
+        self.assertIn("'当前渠道：'+(list.join('、')||'未设置')", PAGE_SOURCE)
 
 
 _RACE_HARNESS_JS = r"""

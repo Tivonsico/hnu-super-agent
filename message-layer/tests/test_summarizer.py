@@ -6,13 +6,10 @@
 from __future__ import annotations
 
 import datetime as dt
-import http.server
 import sys
-import threading
 import json
 import unittest
 from pathlib import Path
-from unittest import mock
 
 # 让 tests/ 之外的包能被 import：本文件在 tests/ 里，仓库根在上层。
 _HERE = Path(__file__).resolve()
@@ -27,20 +24,10 @@ from noticehub.notifications.digest import format_push_text, format_push_texts, 
 from noticehub.notifications.digest import PUSH_TEXT_LIMIT, push_summary, urgent_analyses  # noqa: E402
 from noticehub.platform.timeutil import iso  # noqa: E402
 from qq_digest import Message, analyze_message, extract_deadline, parse_timestamp  # noqa: E402
-from qq_digest import build_llm_prompt, clean_text, local_action, local_summary  # noqa: E402
+from qq_digest import clean_text, local_action, local_summary  # noqa: E402
 
 NOW = dt.datetime(2026, 9, 28, 18, 0, 0)
 GROUP = "学院通知群"
-# 模型返回体里那条「像样的」待办：多个用例都要用它，抽出来省得每次抄一遍字段。
-STUB_ITEM = {
-    "id": 1,
-    "keep": True,
-    "summary": "班长今晚18:00前提交材料",
-    "action": "班长提交材料",
-    "deadline": "2026-09-28 18:00",
-    "category": "action",
-    "importance": 5,
-}
 
 
 def record(
@@ -81,64 +68,6 @@ def urgent_for(records, settings, now=NOW):
 def msg(text: str, sender: str = "辅导员", source: str = GROUP) -> Message:
     """只关心正文与来源时用它，省得每条都把 timestamp/sender/source 写一遍。"""
     return Message(timestamp=NOW, sender=sender, text=text, source=source)
-
-
-class StubLlm:
-    """假的模型服务：收到任何 POST 都回一段固定 JSON，省掉真联网。
-
-    关的时候顺序不能反——shutdown 让 serve_forever 先返回，再 join 线程，最后
-    才 server_close。先关套接字的话，accept 线程会拿着废句柄卡在 select()，
-    Windows 上就是 WinError 10038 那种未捕获异常。
-    """
-
-    def __init__(self, items: dict) -> None:
-        self._payload = json.dumps(items, ensure_ascii=False)
-        self._httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), self._make_handler())
-        self._worker = threading.Thread(target=self._httpd.serve_forever, daemon=True)
-
-    def _make_handler(self):
-        payload = self._payload
-
-        class _Reply(http.server.BaseHTTPRequestHandler):
-            def do_POST(self) -> None:  # noqa: N802 - 标准库约定
-                self._drain_request()
-                self._send_json({"choices": [{"message": {"content": payload}}]})
-
-            def _drain_request(self) -> None:
-                self.rfile.read(int(self.headers.get("Content-Length") or 0))
-
-            def _send_json(self, data: dict) -> None:
-                body = json.dumps(data, ensure_ascii=False).encode("utf-8")
-                headers = {
-                    "Content-Type": "application/json",
-                    "Content-Length": str(len(body)),
-                }
-                self.send_response(200)
-                for name, value in headers.items():
-                    self.send_header(name, value)
-                self.end_headers()
-                self.wfile.write(body)
-
-            def log_message(self, format: str, *args: object) -> None:
-                return
-
-        return _Reply
-
-    @property
-    def endpoint(self) -> str:
-        port = self._httpd.server_address[1]
-        return "http://127.0.0.1:%d/v1/chat/completions" % port
-
-    def start(self) -> "StubLlm":
-        self._worker.start()
-        return self
-
-    def stop(self) -> None:
-        self._httpd.shutdown()
-        try:
-            self._worker.join(timeout=5)
-        finally:
-            self._httpd.server_close()
 
 
 def push_item(**overrides) -> dict:
@@ -211,83 +140,11 @@ class SummarizerTest(unittest.TestCase):
         self.assertFalse(digest.items)
         self.assertEqual(digest.body, "")
 
-    def test_missing_llm_key_reports_local_fallback(self) -> None:
-        settings = settings_for(dashscope_api_key="", llm_backend="ollama")
-        digest = build_digest(settings, [record("m1", "请各班班长今天18:00前提交材料")], now=NOW)
-        self.assertFalse(digest.llm_used)
-        self.assertIn("未配置", digest.llm_error)
-        # 配置缺失不是可重试故障：标成可重试会把消息无限往后推。
-        self.assertFalse(digest.llm_retryable)
-        self.assertIn("本地规则筛选", digest.body)
-
-    def test_codebuddy_runs_without_dashscope_key(self) -> None:
-        settings = settings_for(dashscope_api_key="", llm_backend="codebuddy")
-        refine_path = "noticehub.notifications.digest.qq_digest.refine_with_dashscope"
-        patched = mock.patch(refine_path, side_effect=lambda items, *a, **k: items)
-        with patched as refine:
-            digest = build_digest(settings, [record("m1", "请各班班长今天18:00前提交材料")], now=NOW)
-        refine.assert_called_once()
-        self.assertTrue(digest.llm_used)
-
-    def test_ollama_without_dashscope_key_skips_llm(self) -> None:
-        settings = settings_for(dashscope_api_key="", llm_backend="ollama")
-        with mock.patch("noticehub.notifications.digest.qq_digest.refine_with_dashscope") as refine:
-            digest = build_digest(settings, [record("m1", "请各班班长今天18:00前提交材料")], now=NOW)
-        refine.assert_not_called()
-        self.assertEqual(digest.llm_error, "未配置 DASHSCOPE_API_KEY")
-
-    def test_llm_failure_falls_back(self) -> None:
-        settings = settings_for(
-            dashscope_api_key="sk-invalid",
-            dashscope_endpoint="http://127.0.0.1:9/does-not-exist",
-            http_timeout=5,
-            llm_max_retries=0,
-            llm_retry_backoff=0.0,
-            llm_backend="openai",
-        )
-        digest = build_digest(settings, [record("m1", "请各班班长今天18:00前提交材料")], now=NOW)
-        self.assertEqual(len(digest.items), 1)
-        self.assertFalse(digest.llm_used)
-        self.assertTrue(digest.llm_error)
-        self.assertTrue(digest.llm_retryable)
-        self.assertIn("规则筛选", digest.body)
-
-    def test_ollama_backend_does_not_call_codebuddy(self) -> None:
-        settings = settings_for(
-            dashscope_api_key="sk-test",
-            dashscope_endpoint="http://127.0.0.1:9/does-not-exist",
-            llm_backend="ollama",
-            llm_max_retries=0,
-            llm_retry_backoff=0.0,
-        )
-        with mock.patch("qq_digest.run_codebuddy") as codebuddy:
-            build_digest(settings, [record("m1", "请各班班长今天18:00前提交材料")], now=NOW)
-        codebuddy.assert_not_called()
-
-    def test_llm_active_depends_on_backend(self) -> None:
-        cases = (("codebuddy", True), ("ollama", False))
-        for backend, expected in cases:
-            with self.subTest(backend=backend):
-                settings = Settings(llm_backend=backend, dashscope_api_key="")
-                if expected:
-                    self.assertTrue(settings.llm_active)
-                else:
-                    self.assertFalse(settings.llm_active)
-
-    def test_llm_summary_is_used_and_raw_text_is_hidden(self) -> None:
-        stub = StubLlm({"items": [STUB_ITEM]}).start()
-        self.addCleanup(stub.stop)
-        settings = settings_for(
-            dashscope_api_key="sk-test",
-            dashscope_endpoint=stub.endpoint,
-            http_timeout=5,
-            llm_backend="openai",
-        )
-        records = [record("m1", "请各班班长今天18:00前提交材料，这段原文不应该出现在推送中。")]
-        digest = build_digest(settings, records, now=NOW)
-        self.assertTrue(digest.llm_used)
-        self.assertIn("班长今晚18:00前提交材料", digest.body)
-        self.assertNotIn("这段原文不应该出现在推送中", digest.body)
+    def test_llm_inactive_without_api_key(self) -> None:
+        # 原 test_llm_active_depends_on_backend：免密钥的 CodeBuddy 后端已随模型摘要一起移除
+        # （docs/wiki/changelog.md「群务台已移除模型摘要…」），只保留仍然成立的 ollama 这一组。
+        settings = Settings(llm_backend="ollama", dashscope_api_key="")
+        self.assertFalse(settings.llm_active)
 
     def test_dedupe_similar_messages(self) -> None:
         # 只差一个句号的同文消息算同一条。
@@ -660,54 +517,6 @@ class LocalFallbackCompletenessTest(unittest.TestCase):
         self.assertTrue(entry["action"].endswith("邀请码：OYDKPU"), entry["action"][-30:])
         self.assertNotIn("…", entry["summary"])
         self.assertNotIn("…", entry["action"])
-
-
-class LlmPromptToneTest(unittest.TestCase):
-    """模型提示词：文风约束必须写进去，JSON 结构/顺序/条数这些原有口径一条都不许被挤掉。"""
-
-    ITEMS = [
-        {"message": Message(timestamp=NOW, sender="辅导员", text="请各班长今晚18:00前提交材料", source=GROUP)},
-        {"message": Message(timestamp=NOW, sender="班长", text="明天下午3点半在A楼202开会", source=GROUP)},
-    ]
-
-    def setUp(self) -> None:
-        self.prompt = build_llm_prompt(self.ITEMS)
-
-    def test_prompt_asks_for_the_groups_own_wording(self) -> None:
-        self.assertIn("严谨", self.prompt)
-        self.assertIn("书面语", self.prompt)
-        self.assertIn("口语", self.prompt)
-        self.assertIn("网络用语", self.prompt)
-        self.assertIn("不用感叹号", self.prompt)
-        self.assertIn("沿用群里的称呼", self.prompt)
-        self.assertIn("原话", self.prompt)
-        self.assertIn("别替人下判断", self.prompt)
-        self.assertIn("不写总结句和感想", self.prompt)
-        self.assertIn("动词开头的短句", self.prompt)
-
-    def test_prompt_lists_the_phrases_it_forbids(self) -> None:
-        self.assertIn("这类提示语", self.prompt)
-        for phrase in ("请注意", "温馨提示", "建议大家"):
-            self.assertIn("「%s」" % phrase, self.prompt)
-
-    def test_prompt_keeps_the_json_contract(self) -> None:
-        self.assertIn(
-            '{"items": [{"summary": ..., "action": ..., "category": ..., "deadline": ...}]}',
-            self.prompt,
-        )
-        self.assertIn("顺序与输入一致", self.prompt)
-        self.assertIn("条数必须相同", self.prompt)
-        self.assertIn("不要解释", self.prompt)
-        self.assertIn("30 字以内", self.prompt)
-        self.assertIn("urgent/action/academic/info", self.prompt)
-        self.assertIn("YYYY-MM-DD HH:MM", self.prompt)
-        self.assertIn("没有就空串", self.prompt)
-
-    def test_prompt_lists_every_item_in_input_order(self) -> None:
-        self.assertIn("[1] 发送者：辅导员", self.prompt)
-        self.assertIn("[2] 发送者：班长", self.prompt)
-        self.assertLess(self.prompt.index("[1] 发送者："), self.prompt.index("[2] 发送者："))
-        self.assertIn("原文：请各班长今晚18:00前提交材料", self.prompt)
 
 
 if __name__ == "__main__":

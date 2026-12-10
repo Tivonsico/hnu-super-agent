@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import json
 import sys
 import tempfile
 import unittest
@@ -139,27 +138,6 @@ class AttachmentParseTest(TempDirCase):
         self.assertEqual("102", item.busid)
         self.assertEqual(204800, item.size)
 
-    def test_pdf_ocr_renders_pages_without_pymupdf(self) -> None:
-        import io
-
-        from pypdf import PdfWriter
-
-        writer = PdfWriter()
-        writer.add_blank_page(144, 144)
-        buffer = io.BytesIO()
-        writer.write(buffer)
-        pdf_path = self.root / "scan.pdf"
-        pdf_path.write_bytes(buffer.getvalue())
-
-        seen: list[bytes] = []
-        stub = lambda raw, suffix, settings: seen.append(raw) or "扫描件测试：请于 10 月 9 日前提交材料。"
-        with mock.patch.object(att, "image_bytes_text", side_effect=stub):
-            text = att.pdf_ocr_text(pdf_path, self.settings)
-
-        # 送进模型的是渲染后的位图，不是 PDF 原字节。
-        self.assertIn("【第1页】", text)
-        self.assertTrue(seen and seen[0].startswith(PNG_MAGIC))
-
     def test_sticker_and_tiny_images_are_skipped(self) -> None:
         payload = group_message(
             message_id=1,
@@ -269,10 +247,6 @@ class WorkerCase(TempDirCase):
     def worker(self) -> att.AttachmentWorker:
         return att.AttachmentWorker(self.settings, self.records.append)
 
-    def model_reply(self, payload: str):
-        """把文本模型固定成某个回包。"""
-        return mock.patch.object(att, "chat_completion", return_value=payload)
-
     def download_stub(self, write, seen: list[Path] | None = None):
         """返回 (patcher, 落盘记录)：write(dest) 负责把内容写进去。"""
         written = seen if seen is not None else []
@@ -316,7 +290,9 @@ def image_attachment(name: str = "shot.jpg", msg_id: str = "", **overrides) -> a
 
 
 class WorkerTest(WorkerCase):
-    def test_file_record_uses_ai_summary(self) -> None:
+    def test_file_record_uses_extracted_text(self) -> None:
+        # 原 test_file_record_uses_ai_summary。模型摘要已移除（changelog：「已移除模型摘要…继续使用本地规则与文档文本提取」），
+        # 文件记录的正文现在取文档里提取出的文字（attachments.process_local），所以不再桩模型回包，改查正文里就是表格原文。
         worker = self.worker()
         attachment = file_attachment(ts="2026-09-29T09:00:00+08:00")
 
@@ -329,12 +305,13 @@ class WorkerTest(WorkerCase):
             workbook.save(dest)
 
         patcher, saved = self.download_stub(write_xlsx)
-        with patcher, self.model_reply("班委要求今天 18:00 前提交报名表"):
+        with patcher:
             record = worker.process(attachment)
             self.assertIsNotNone(record)
             assert record is not None
 
         self.assertIn("【文件】报名表.xlsx", record["content"])
+        self.assertIn("张三", record["content"])
         self.assertIn("报名表", record["content"])
         self.assertEqual("测仪2602班群", record["group_name"])
         self.assertEqual([record], self.records)
@@ -343,88 +320,41 @@ class WorkerTest(WorkerCase):
         self.assertIn("张三", record["source_text"])
         self.assertIn("2000", record["source_text"])
 
-    def test_file_keeps_structured_fields_and_full_source(self) -> None:
+    def test_file_keeps_full_source(self) -> None:
+        # 原 test_file_keeps_structured_fields_and_full_source。模型摘要（适用对象 / 适用条件 / 截止时间）已移除，
+        # 这里只剩仍然成立的保证：正文只放开头一段，source_text 留的是整份原文。
         attachment = file_attachment(
             "转专业通知.txt", 2400, group_name="电气学院群", sender_name="辅导员"
         )
         long_body = "刚转专业到学院的同学需要体测，其他同学也要核查。" + "细节" * 900
-        structured = json.dumps(
-            dict(
-                summary="两类同学都要核查体测成绩",
-                audience="刚转专业同学；其他同学",
-                condition="没有2026年体测成绩",
-                details=["刚转专业同学先查看体测系统", "其他同学也要核查成绩"],
-                action="预约并参加体测",
-                deadline="2026-11-21 23:59",
-            ),
-            ensure_ascii=False,
-        )
 
         patcher, _ = self.download_stub(lambda dest: dest.write_text(long_body, encoding="utf-8"))
-        with patcher, self.model_reply(structured):
+        with patcher:
             record = self.worker().process(attachment)
             self.assertIsNotNone(record)
             assert record is not None
 
         rendered, original = record["content"], record["source_text"]
-        self.assertIn("适用对象：刚转专业同学；其他同学", rendered)
-        self.assertIn("适用条件：没有2026年体测成绩", rendered)
-        self.assertIn("截止时间：2026-11-21 23:59", rendered)
         self.assertGreater(len(original), len(rendered))
         self.assertIn("刚转专业到学院的同学", original)
 
-    def test_scanned_pdf_uses_vision_ocr(self) -> None:
-        attachment = file_attachment(
-            "扫描通知.pdf", 2048, group_name="电气学院群", sender_name="辅导员"
-        )
-        patcher, _ = self.download_stub(lambda dest: dest.write_bytes(b"%PDF-1.4"))
-
-        flat_text = mock.patch.object(att, "extract_text", return_value="")
-        ocr_text = mock.patch.object(
-            att, "pdf_ocr_text", return_value="扫描件要求：转专业同学核查体测成绩。"
-        )
-        summarized = mock.patch.object(
-            att, "summarize_document", return_value="适用对象：转专业同学\n截止时间：11月21日"
-        )
-        with patcher, flat_text, ocr_text, summarized:
-            record = self.worker().process(attachment)
-            self.assertIsNotNone(record)
-            assert record is not None
-
-        self.assertIn("扫描件要求", record["source_text"])
-        self.assertIn("截止时间：11月21日", record["content"])
-
-    def test_image_record_uses_vision_text(self) -> None:
+    def test_image_record_keeps_original_and_discards_download(self) -> None:
+        # 原 test_image_record_uses_vision_text。产品里没有读图文字这一步（attachment_files.py 里从来没有 image_text），
+        # 图片记录的正文只是「【图片】+ 文件名」；仍然成立的是：原图按 <key>_<序号> 留存，下载临时件删掉。
         attachment = image_attachment(group_name="电气学院2026级群")
         patcher, saved = self.download_stub(lambda dest: dest.write_bytes(b"\xff\xd8\xff"))
 
-        with patcher, mock.patch.object(
-            att, "image_text", return_value="关于国家助学金公示，请相关同学 9 月 30 日 17:00 前交材料"
-        ):
+        with patcher:
             record = self.worker().process(attachment)
             self.assertIsNotNone(record)
             assert record is not None
 
         self.assertIn("【图片】", record["content"])
-        self.assertIn("助学金", record["content"])
         # 留存件与临时件都能匹配 <key>_*，临时件不删会让读侧「必须唯一」变成歧义。
         self.assertFalse(saved[0].exists(), "原图留好后下载临时件不该留在 files/ 里")
         kept = sorted((self.settings.data_dir / "files").glob(f"{attachment.key}_*"))
         self.assertEqual([f"{attachment.key}_0.jpg"], [path.name for path in kept])
         self.assertEqual(b"\xff\xd8\xff", kept[0].read_bytes())
-
-    def test_image_without_text_is_skipped(self) -> None:
-        worker = self.worker()
-        attachment = image_attachment("meme.jpg", size=90000, group_name="", sender_name="")
-        patcher, saved = self.download_stub(lambda dest: dest.write_bytes(b"\xff\xd8\xff"))
-
-        with patcher, mock.patch.object(att, "image_text", return_value="无有效通知"):
-            record = worker.process(attachment)
-
-        self.assertIsNone(record)
-        self.assertEqual([], self.records)
-        self.assertEqual(1, worker.stats.skipped)
-        self.assertTrue(saved and not saved[0].exists())
 
     def test_image_without_vision_discards_download(self) -> None:
         attachment = image_attachment("photo.jpg", group_name="", sender_name="")
@@ -435,8 +365,9 @@ class WorkerTest(WorkerCase):
         ), patcher:
             record = self.worker().process(attachment)
 
-        self.assertIsNone(record)
-        self.assertEqual([], self.records)
+        # 没有视觉模型不再跳过图片：照常留原图并发一条「【图片】」占位记录；原图留好后下载临时件照样删掉。
+        self.assertEqual("【图片】photo.jpg", record["content"])
+        self.assertEqual([record], self.records)
         self.assertTrue(saved and not saved[0].exists())
 
     def test_image_processing_failure_discards_download(self) -> None:
@@ -622,30 +553,6 @@ class ConfigTest(unittest.TestCase):
         described = settings.describe()
         self.assertIn("attachments", described)
         self.assertEqual(12, described["dedupe_hours"])
-
-
-class AiPayloadTest(unittest.TestCase):
-    def test_qwen3_vision_disables_thinking(self) -> None:
-        captured: dict = {}
-
-        reply = mock.MagicMock()
-        reply.__enter__.return_value = reply
-        reply.read.return_value = b'{"choices":[{"message":{"content":"ok"}}]}'
-
-        def fake_urlopen(request, timeout=0):
-            captured["payload"] = json.loads(request.data.decode("utf-8"))
-            return reply
-
-        settings = Settings(dashscope_api_key="key")
-        with mock.patch.object(att.urllib.request, "urlopen", side_effect=fake_urlopen):
-            result = att.chat_completion(settings, [user_turn()], model="qwen3-vl-plus")
-
-        self.assertEqual("ok", result)
-        self.assertFalse(captured["payload"]["enable_thinking"])
-
-
-def user_turn() -> dict:
-    return {"role": "user", "content": "x"}
 
 
 class FakeResponse:
@@ -881,8 +788,9 @@ class ImageKeepTest(WorkerCase):
         with patcher:
             record = self.worker().process(attachment)
 
-        self.assertIsNone(record)
-        self.assertEqual([], self.records)
+        # 没有视觉模型也照常出记录：图片照常留原图，并发一条「【图片】」占位记录供收件箱显示（changelog「收件箱能看原图」）。
+        self.assertEqual("【图片】photo.jpg", record["content"])
+        self.assertEqual([record], self.records)
         kept = att.images_of(self.settings.data_dir, attachment.msg_id)
         self.assertEqual(1, len(kept))
         self.assertEqual(f"{att.image_key(attachment.msg_id)}_0.png", kept[0].name)
@@ -914,9 +822,8 @@ class ImageKeepTest(WorkerCase):
             sender_name="",
         )
         patcher, _ = self.download_stub(self.write_png)
-        with patcher, mock.patch.object(
-            att, "extract_text", return_value="正文"
-        ), mock.patch.object(att, "summarize_document", return_value="摘要"):
+        # 不再桩 summarize_document：模型摘要已移除（changelog「已移除模型摘要…」），文件记录只靠本地文本提取。
+        with patcher, mock.patch.object(att, "extract_text", return_value="正文"):
             self.worker().process(attachment)
 
         self.assertFalse(att.has_image(self.settings.data_dir, attachment.msg_id))

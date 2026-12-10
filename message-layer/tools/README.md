@@ -12,7 +12,6 @@
 | `verify_manifest.py` | 校验更新清单字段和下载 URL。 |
 | `version_bump.py` | 检查或写入版本号的多个落点；`--dry-run` 只打印。 |
 | `syntaxcheck.py` | 检查 Python、PowerShell 和 `PAGE_HTML` 内联 JavaScript 语法。 |
-| `wechat_probe.py` | 独立诊断微信密钥候选、数据库页和解密结果；输出可能包含敏感诊断信息。 |
 | `tray-smoke.ps1` | 在临时安装目录做桌面托盘冒烟；无交互桌面时按脚本结果跳过。 |
 | `watchdog-task.ps1` | 每 5 分钟检查指定安装根目录的服务并按目录启动，不按进程名误杀。 |
 | `cleanup-install.ps1` | 列出或清理安装残留；写操作必须显式 `-Apply`。 |

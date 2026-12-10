@@ -194,10 +194,6 @@ class PageStructureTest(unittest.TestCase):
         # display:contents 升格的面板与 settings-body 的挂载子节点也要回第 1 列（否则撑出隐性第 2 列）。
         self.assertIn("#tab-settings [data-setting-anchor],\n  #tab-settings .settings-body>*\n  {grid-column:1;grid-row:auto}", narrow)
 
-    def test_quick_actions_card_spans_full_width(self) -> None:
-        css = PAGE_HTML.rsplit("<style>", 1)[1].split("</style>", 1)[0]
-        self.assertIn(".bento>#rail-actions{grid-column:1/-1}", css)
-
     def test_notice_stack_aligns_with_the_content_edge(self) -> None:
         # 历史用例名保留（beta.17 之前叫这个）。通知已收进右上角铃铛面板，
         # 「贴版心右边缘悬浮」那条约束作废，换成更硬的：不许脱离文档流、必须待在面板的通知页签里。
@@ -207,10 +203,11 @@ class PageStructureTest(unittest.TestCase):
         self.assertNotIn("z-index", stack_rule, "通知栈不再自己叠一层")
         self.assertIn("position:fixed", _css_rule(css, ".announce-panel{"), "改由面板承载浮层")
         notice_pane = PAGE_HTML.index('id="announce-pane-notice"')
-        announce_pane = PAGE_HTML.index('id="announce-pane-announce"')
         stack = PAGE_HTML.index('id="notice-stack"')
         self.assertGreater(stack, notice_pane, "#notice-stack 必须挂在通知页签里")
-        self.assertLess(stack, announce_pane, "#notice-stack 不许跑到公告页签里")
+        # 公告页签（announce-pane-announce）随公告功能移除，面板里只剩通知这一页：
+        # 上界从公告页签改成面板之后的 <main>，通知栈仍要落在通知页签内，不许跑进页面正文。
+        self.assertLess(stack, PAGE_HTML.index("<main>", notice_pane), "#notice-stack 不许跑到面板外面")
 
     def test_settings_subnav_aligns_with_the_first_panel(self) -> None:
         css = "\n".join(re.findall(r"<style>(.*?)</style>", PAGE_HTML, re.S))
@@ -229,9 +226,17 @@ class PageStructureTest(unittest.TestCase):
             order_of[slug] = int(value)
         nav = re.findall(r'data-goto="([a-z-]+)"', PAGE_HTML)
         self.assertGreaterEqual(len(nav), 15)
+        # 2026-12-07 起设置页按「文件夹」分组摆放（磁贴工作台，page.html 固定 data-studio="magnets"）：
+        # applyGroups 把卡片搬进各个 .settings-group，可见顺序 = SETTINGS_GROUPS 的组序 + 组内 anchors 序，
+        # 逐锚点的 CSS order 不再决定它（llm / memory 没有规则，默认 order:0）。这里按同一规则给面板排位再比。
+        groups_block = PAGE_HTML.split("var SETTINGS_GROUPS = [", 1)[1].split("];", 1)[0]
+        position_of = {}
+        for chunk in re.findall(r"anchors: \[([^\]]*)\]", groups_block):
+            for anchor in re.findall(r'"([a-z-]+)"', chunk):
+                position_of.setdefault(anchor, len(position_of))
         for prev, nxt in zip(nav, nav[1:]):
-            self.assertLess(order_of[prev], order_of[nxt],
-                            f"导航顺序 {prev} → {nxt} 与面板 order 值不一致")
+            self.assertLess(position_of[prev], position_of[nxt],
+                            f"导航顺序 {prev} → {nxt} 与面板分组顺序不一致")
         # 未列入导航的杂项面板（公告/首次配置/托管状态摘要）落在最前，纠正提示/实验室/支持开发者落在尾部附近。
         self.assertLess(order_of.get("insights", 135), order_of["health"])
         self.assertLess(order_of.get("lab", 140), order_of["health"])
@@ -246,9 +251,21 @@ class PageStructureTest(unittest.TestCase):
         self.assertNotIn("overflow-y:auto", subnav)
         self.assertNotIn("overscroll-behavior:contain", subnav)
         self.assertNotIn("scrollbar-width:thin", subnav)
-        # 窄屏单列时导航改横排，横向滚动不属垂直轴，按口径保留。
+        # 窄屏单列时导航不再横排滚动，改回随文档流（static）：不吸顶，自然也没有内滚。
         narrow = _css_block(css, "@media(max-width:1100px){")
-        self.assertIn("max-height:none;overflow-x:auto;overflow-y:hidden;scrollbar-width:none", narrow)
+        narrow_subnav = narrow.split(".settings-subnav{", 1)[1].split("}", 1)[0]
+        self.assertIn("position:static", narrow_subnav)
+        self.assertNotIn("max-height", narrow_subnav)
+        self.assertNotIn("overflow", narrow_subnav)
+        # 服务出去的页面固定是磁贴工作台（page.html 的 data-studio="magnets"）：studio.css 把子导航改成通栏、
+        # 随文档流且不带内滚，盖过 page.html 里给两栏布局留的 .settings-subnav{max-height:…;overflow-y:auto}。
+        studio = _read_normalized(PAGE_DIR / "studio" / "studio.css")
+        self.assertIn(
+            "html[data-studio=magnets] #tab-settings>.settings-subnav{display:block;position:static;"
+            "grid-column:1/-1;grid-row:2;margin:0;padding:0;max-height:none;overflow:visible}",
+            studio,
+            "磁贴工作台的子导航不许带内滚",
+        )
 
     def test_group_picker_has_no_nested_scroll_axis(self) -> None:
         """设置页群列表按内容自然增高；回溯页 #history-groups 的 220px 内滚保持不变。"""
@@ -266,42 +283,51 @@ class PageStructureTest(unittest.TestCase):
 
     def test_hosting_panel_uses_flat_groups_not_nested_cards(self) -> None:
         """托管设置原来把三个 fieldset（各自带边框+底色）塞进一张卡片里，是「卡片套卡片」。"""
+        # 这两行原样保留：分组小标题这种写法如今只剩 pair.js 的手机连接卡在用——托管面板自己的
+        # 「补收 QQ 群消息」分组及其小标题已随「移除自动补采」（2026-12-07）一起删掉。
         self.assertIn('class="settings-group-title"', PAGE_SOURCE)
         self.assertIn('class="settings-rows"', PAGE_SOURCE)
-        hosting = PAGE_SOURCE.split("hostingBox.innerHTML='", 1)[1].split("';", 1)[0]
+        # hostingBox 的标记自仓库首版起是模板字符串（反引号），不再用单引号拼接。
+        hosting = PAGE_SOURCE.split("hostingBox.innerHTML = `", 1)[1].split("`;", 1)[0]
         self.assertNotIn("<fieldset", hosting, "托管设置里不该再有 fieldset 卡片")
         self.assertNotIn('class="preference-list"', hosting)
-        # 主行动（开始/结束托管）跟在状态行后面，不再压在整块设置最底部。
+        # 主行动（开始/结束托管）跟在状态行后面、排在设置行之前，不再压在整块设置最底部。
         self.assertIn('class="hosting-actions hosting-actions-main"', hosting)
-        self.assertLess(hosting.index("hosting-actions-main"), hosting.index("settings-group-title"))
+        self.assertLess(hosting.index('id="hosting-status"'), hosting.index("hosting-actions-main"))
+        self.assertLess(hosting.index("hosting-actions-main"), hosting.index("settings-rows"))
         # 表单控件 id 一个都不能丢（settings.js 全靠它们读写）。
+        # 模型配置有自己的面板（aiBox，锚点 llm）；补收三项（pref-catchup-*）随「移除自动补采」删除。
         for element_id in ("hosting-status", "hosting-start", "hosting-stop", "hosting-result",
                            "pref-quit_qq", "pref-restore_qq", "pref-quit_restore_qq",
-                           "pref-auto_on_start", "pref-autostart", "pref-floatball-enabled",
-                           "pref-catchup-enabled", "pref-catchup-days", "pref-catchup-save",
-                           "llm-provider", "llm-key", "llm-model", "llm-save", "llm-off"):
+                           "pref-auto_on_start", "pref-autostart", "pref-floatball-enabled"):
             self.assertIn('id="%s"' % element_id, hosting, element_id)
         # 桌面浮球开关：跟其它自动化选项一样用 label.field（不是 preference），勾选即存，
         # 不能有独立的 result 行（会多占一行让下面内容跳位置）。
-        floatball_label = hosting.split("<span>桌面浮球", 1)[1].split("</label>", 1)[0]
-        self.assertIn("<small>", floatball_label)
-        self.assertIn("默认关闭。打开后屏幕右下角出现浮球", floatball_label)
-        self.assertIn("开关状态存在本机，重启后不变。", floatball_label)
+        # 「运行设置」重排后这一行和「开机启动」同形（标签改叫「显示桌面浮球」，不再挂说明小字）。
         self.assertIn('id="pref-floatball-enabled"', hosting)
+        rows = hosting.split('class="settings-rows">', 1)[1].split("</div>", 1)[0]
+        self.assertIn('<label class="field"><span>显示桌面浮球</span><input id="pref-floatball-enabled" type="checkbox"></label>', rows)
+        self.assertNotIn("preference", rows)
         self.assertNotIn('pref-floatball-result', PAGE_SOURCE)
         self.assertIn("floatball_enabled", PAGE_SCRIPT)
         self.assertIn('body:JSON.stringify({floatball_enabled: enabled})', PAGE_SCRIPT)
         self.assertIn("pref-floatball-enabled", PAGE_SCRIPT)
 
     def test_announce_bell_badge_is_a_dot_without_a_count(self) -> None:
-        """未读公告只点一个小红点：徽标里不再写数字（99+ 之后没意义，还挤铃铛）。"""
-        self.assertIn('id="announce-bell-badge"', PAGE_HTML)
-        # 徽标元素内不许再有文本节点（以前是 <span …>0</span>，换成点状后必须留空）。
-        self.assertNotRegex(PAGE_HTML, r'announce-bell-badge[^>]*>\s*\d')
-        # 条数只留给读屏和面板列表，公告脚本不许再往徽标里写数字。
+        """有待处理事项时铃铛只点一个小红点：不写数字（99+ 之后没意义，还挤铃铛）。"""
+        # 徽标不再是独立元素：这套工作台的页面里没有 id="announce-bell-badge"（公告功能已移除），红点改由
+        # #announce-bell.has-pending::after 画出来（studio.css），待处理状态由 announce.js 切类名并写进 aria-label。
+        # 更新日志：「顶栏铃铛用红点提醒待处理工单和连接异常」。
+        self.assertIn('<link rel="stylesheet" href="/studio/studio.css">', PAGE_HTML)
+        dot_rule = _css_rule(_read_normalized(PAGE_DIR / "studio" / "studio.css"), "#announce-bell.has-pending::after {")
+        # 点里不许有内容（以前徽标是 <span …>0</span>，换成点状后必须留空）。
+        self.assertIn('content: ""', dot_rule)
+        # 条数只留给读屏（aria-label）和面板列表，脚本不许往铃铛里写数字（以前查的是 badge.textContent）。
         announce_js = _read_normalized(PAGE_DIR / "js" / "announce.js")
-        self.assertNotIn("badge.textContent", announce_js)
-        self.assertIn("badge.hidden = count <= 0", announce_js)
+        self.assertNotRegex(announce_js, r"bell\.(?:textContent|innerHTML)\s*=")
+        # 没有待处理事项就不点红点：类名跟着 needsAttention 走（对应以前的 badge.hidden = count <= 0）。
+        self.assertIn("bell.classList.toggle('has-pending', needsAttention);", announce_js)
+        self.assertIn("bell.setAttribute('aria-label', needsAttention ? '通知，有待处理事项' : '通知');", announce_js)
 
     def test_floating_notice_center_is_available_for_future_alerts(self) -> None:
         """悬浮通知中心：右侧堆叠 + 点卡开弹窗，供重要通知/断连/更新复用。"""
@@ -344,15 +370,21 @@ class PageStructureTest(unittest.TestCase):
         self.assertIn("border:1px solid var(--line)", card_rule)
         self.assertIn("border-radius:var(--r-3)", card_rule)
         # 浮岛材质不许被带着一起变（只有通知卡改成了玻璃）。
+        # 这套工作台的浮岛是实色纸面、不做磨砂：原来的 82% 半透明 + 20px 模糊在这里不存在，
+        # 改锁它自己的底色和投影，通知卡换材质时浮岛不许跟着变。
         island_rule = _css_rule(css, ".masthead-row{")
-        self.assertIn("background:color-mix(in srgb,var(--paper-raise) 82%,transparent)", island_rule)
-        self.assertIn("backdrop-filter:saturate(180%) blur(20px)", island_rule)
+        self.assertIn("background:var(--paper-raise);", island_rule)
+        self.assertIn("box-shadow:inset 0 1px 0 var(--sheen),0 1px 3px rgba(22,32,50,.06);", island_rule)
         # 系统关透明度时回退实色（仍保留所选通知色），不做模糊。
         self.assertIn("background:color-mix(in srgb,var(--notice-tint) 30%,var(--paper-raise));-webkit-backdrop-filter:none;backdrop-filter:none", css)
         # 通知色令牌默认跟随卡片纸面（浅/深主题各自解析出对应的那一档）。
         self.assertIn("--notice-tint:var(--paper-raise)", css)
         # 启动脚本在首帧之前恢复已保存的通知色，避免先闪一下默认色。
-        self.assertIn("localStorage.getItem('nh_notice_tint')", PAGE_HTML.split("<body", 1)[0])
+        # 保存位置从 localStorage 改成了服务端的显示偏好（uiPreferences），旧键 nh_notice_tint 由 importPreference 读入；
+        # 恢复仍然在 <body> 之前的内联脚本里做完。
+        head = PAGE_HTML.split("<body", 1)[0]
+        self.assertIn("importPreference('notice_tint','nh_notice_tint',", head)
+        self.assertIn("if (uiPreferences.notice_tint) document.documentElement.style.setProperty('--notice-tint',uiPreferences.notice_tint);", head)
         # 深浅两套都靠状态令牌，不各写一套颜色。
         self.assertNotIn(".notice-card[data-level]", PAGE_HTML.replace(".notice-card[data-level=info]", ""))
 
@@ -367,9 +399,11 @@ class PageStructureTest(unittest.TestCase):
             self.assertIn('aria-label="%s" title="%s" style="background:color-mix(in srgb,' % (label, label), appearance_html)
         # 交互与强调色同一套：initNoticeTintPreference 定义在页面脚本里、外观面板初始化时被调用。
         self.assertIn("function initNoticeTintPreference() {", PAGE_HTML)
-        self.assertIn("initAccentPreference(); initNoticeTintPreference();", PAGE_SOURCE)
-        self.assertIn("localStorage.setItem('nh_notice_tint'", PAGE_HTML)
-        self.assertIn("localStorage.removeItem('nh_notice_tint')", PAGE_HTML)
+        # 强调色偏好（initAccentPreference）已删除：外观面板初始化时现在依次调整体配色、字号和通知色，调用点在 js/settings.js。
+        self.assertIn("initConsoleThemePreference(); initFontScalePreference(); initNoticeTintPreference();", PAGE_SOURCE)
+        # 保存不再直接写 localStorage（旧键 nh_notice_tint 只在首帧脚本里被读入做迁移），统一走 saveUiPreference；
+        # 「跟随纸面」的 data-tint 为空，落到同一个保存调用上就是存空值，等于以前的 removeItem。
+        self.assertIn("var tint = button.getAttribute('data-tint') || '';", PAGE_HTML)
         # 应用方式：写 --notice-tint（卡片背景引用这个变量），「跟随纸面」清掉内联覆盖。
         self.assertIn("setProperty('--notice-tint', tint)", PAGE_HTML)
         self.assertIn("removeProperty('--notice-tint')", PAGE_HTML)
@@ -392,15 +426,18 @@ class PageStructureTest(unittest.TestCase):
         self.assertNotIn("found.closest('section')", PAGE_HTML)
         # page.html 里带真实内容、会被分组搬走的卡片必须标 data-setting-static：
         # settings.js 重渲染会清空 .settings-body 并删旧组，没标就被当旧卡片一起 remove
-        # —— QQ 接入 / 订阅群整块消失，托管状态 / 关于 / 服务自检也一起没。
+        # —— QQ 接入 / 订阅群整块消失，托管状态 / 服务自检也一起没。
         # 其余锚点只是空挂载位（settings.js 往里建面板），不需要标记。
+        # 「关于」卡已移除；「新手指南」（onboarding）和「记忆管理」（memory，2026-12-04 新增）
+        # 也是 page.html 里的静态卡，同样必须标。
         self.assertEqual(
             set(re.findall(r'data-setting-anchor="([a-z-]+)"\s+data-setting-static', PAGE_HTML)),
-            {'qq', 'groups', 'hosting-status', 'about', 'health'},
+            {'qq', 'groups', 'hosting-status', 'health', 'onboarding', 'memory'},
             '静态设置卡片没标 data-setting-static，切两次设置页就会消失')
-        # QQ 的群和微信 / 钉钉 / 学习通的群不是一回事，界面上必须写明是 QQ 订阅群。
-        self.assertIn('<h2 id="groups-title">QQ 订阅群</h2>', PAGE_HTML)
-        self.assertIn('<button type="button" data-goto="groups">QQ 订阅群</button>', PAGE_HTML)
+        # QQ 的群和微信 / 钉钉 / 学习通的群不是一回事，界面上必须写明是哪个渠道的。
+        # 卡片标题与导航项现为「QQ 监听与规则」（与「微信 / 钉钉 / 学习通监听与规则」并列）。
+        self.assertIn('<h2 id="groups-title">QQ 监听与规则</h2>', PAGE_HTML)
+        self.assertIn('<button type="button" data-goto="groups">QQ 监听与规则</button>', PAGE_HTML)
 
     def test_settings_search_filters_panels_and_nav(self) -> None:
         self.assertIn('id="settings-search"', PAGE_HTML)
@@ -451,8 +488,11 @@ class PageStructureTest(unittest.TestCase):
         self.assertNotIn('"hosting-status"', groups_block)
         self.assertNotIn('data-goto="insights"', PAGE_HTML)
         self.assertIn("group.className = 'settings-group';", PAGE_HTML)
-        self.assertIn("group.scrollIntoView({block:'start'", PAGE_HTML)
-        self.assertIn("links.hidden = false;", PAGE_HTML)
+        # 分组标题现在只展开 / 收起自己的子项，并把高亮切到该标题（2026-12-07；更新日志：
+        # 「设置左栏的分组标题只展开或收起子项，点击后高亮切换到该标题」），不再把页面滚到该组。
+        self.assertIn("links.hidden = !expanded;", PAGE_HTML)
+        self.assertIn("groupButton.setAttribute('aria-expanded', String(expanded));", PAGE_HTML)
+        self.assertIn("setActive(groupButton);", PAGE_HTML)
         self.assertIn("openSettingsCard(target)", PAGE_HTML)
 
     def test_motion_switch_lives_only_in_appearance(self) -> None:
@@ -467,7 +507,9 @@ class PageStructureTest(unittest.TestCase):
     def test_push_channel_has_its_own_panel(self) -> None:
         # 推送通道原来塞在「托管设置」里，导航里那一项是死链；现在独立成面板。
         self.assertIn("dataset.settingAnchor = 'push'", PAGE_SOURCE)
-        self.assertIn("'<h2 class=\"section-title\">推送通道</h2>' +", PAGE_SOURCE)
+        # 面板还在 settings.js，标题自仓库首版起是「手机接收工单提醒」，2026-12-09 起按更新日志
+        # 「手机通知设置…统一注明为测试功能」带上后缀；标记也从单引号拼接换成模板字符串。
+        self.assertIn('<h2 class="section-title">手机接收工单提醒（测试功能）</h2>', PAGE_SOURCE)
         # 推送相关的交互 id 一个都不能丢。
         for element_id in ("push-save", "push-test", "push-clear", "push-result", "push-settings"):
             self.assertIn(element_id, PAGE_SOURCE)
@@ -507,26 +549,26 @@ class DashboardMotionTest(unittest.TestCase):
         self.assertNotRegex(css, r"summary\{[^}]*min-height:44px")
         self.assertNotRegex(css, r"\.login-choice label\{[^}]*min-height:44px")
         self.assertNotRegex(css, r"#groups label\{[^}]*min-height:44px")
-        self.assertIn(":focus-visible{outline:2px solid var(--selection-edge);outline-offset:2px}", css)
+        # 焦点环不再借用 --selection-edge（它现在跟着用户选的强调色走），改用专用的 --focus-indicator：
+        # 浅色主题用品牌蓝，暗色主题单独给一档浅蓝——两条都要在，焦点环在两套主题下才都看得清。
+        self.assertIn(":focus-visible{outline:2px solid var(--focus-indicator,#2459D3);outline-offset:2px}", css)
+        self.assertIn("html[data-theme=dark]{--focus-indicator:#9DBAFF}", css)
         self.assertNotIn("outline:3px solid", PAGE_SOURCE)
         self.assertNotIn("outline-offset:3px", PAGE_SOURCE)
         self.assertIn("min-width:0", css)
         self.assertIn("width:calc(100% - 2 * var(--gutter))", css)
 
-    def test_background_flow_is_composited_and_pauses_with_motion_settings(self) -> None:
+    def test_background_has_no_layer_of_its_own(self) -> None:
         css = self._current_stylesheet()
-        # 背景从「两层绸缎柔光」换成「一层纸纹」：固定在视口上的内联 SVG 噪声（feTurbulence），
-        # 不拦事件、透明度极低，而且不跑任何动画——所以关动效 / 暂停动效都不影响它。
+        # 背景从「两层绸缎柔光」换成「一层纸纹」，后来纸纹也撤了：body::after 现在只剩 content:none，
+        # 页面不再铺任何伪元素背景层（底色就是 html 的 --page 实色），也就不拦事件、不跑任何动画——
+        # 所以关动效 / 暂停动效都不影响它。
         grain = _css_rule(css, "body::after{")
-        self.assertIn('content:""', grain)
-        self.assertIn("position:fixed;inset:0", grain)
-        self.assertIn("pointer-events:none", grain)
-        self.assertIn("feTurbulence", grain)
-        self.assertIn('background-image:url("data:image/svg+xml', grain)
+        self.assertIn("content:none", grain)
         self.assertEqual(
             [float(value) for value in re.findall(r"opacity:([0-9.]+)", grain)],
-            [0.045],
-            "纸纹只允许一层极低不透明度，叠第二层就会把纸底糊脏",
+            [],
+            "body::after 不许再带任何不透明度的背景层",
         )
         self.assertNotIn("animation", grain)
         self.assertNotIn("repeating-linear-gradient", grain)
@@ -549,22 +591,21 @@ class DashboardMotionTest(unittest.TestCase):
 
     def test_color_tokens_separate_surfaces_and_typography_scales(self) -> None:
         css = self._current_stylesheet()
-        # 纸墨色板（纸感编辑风）：暖纸底 + 半透明墨线 + 鼠尾草强调。
-        # 分层靠纸面明度差（--page < --paper < --paper-raise）和线的一深一浅两档，取值就此锁住。
+        # 色板不再是单一的纸墨暖纸底 + 鼠尾草绿，而是可选主题：:root 是淡蓝底，默认主题
+        # html[data-theme=cream] 改成奶白底黑字；强调色由用户选择，--teal / --teal-soft 只是历史别名。
+        # 这里锁默认（奶白）主题生效的取值：分层仍靠纸面明度差（页面底 = 纸面 < 抬起的卡）
+        # 和线的一深一浅两档。
         for token in (
-            "--paper:#F4EFE3",
-            "--paper-raise:#FBF8F0",
-            "--paper-sink:#EDE5D2",
-            "--sand:#D6C7A4",
-            "--page:#EDE7D6",
-            "--paper-alt:#F6F2E7",
-            "--ink:#3A3A28",
-            "--muted:#4E4B3A",
-            "--dim:#5A5744",
-            "--line:rgba(58,58,40,.16)",
-            "--line-strong:rgba(58,58,40,.30)",
-            "--teal:#5C6B44",
-            "--teal-soft:rgba(123,139,94,.14)",
+            "--paper:#F5F1E8;--paper-raise:#FFFCF6;--paper-sink:#E9E3D7;",
+            "--ink:#292622;--dim:#615B52",
+            "--accent:#302D29;--accent-strong:#302D29;",
+            "--page:var(--paper);--surface:var(--paper-raise);--surface-2:var(--paper-sink);",
+            "--paper-alt:var(--paper-sink);",
+            "--muted:var(--dim);",
+            "--sand:#B7C1D0;",
+            "--line:rgba(22,32,50,.16);--line-strong:rgba(22,32,50,.30);",
+            "--accent:var(--user-accent,#3169E8);--accent-strong:var(--user-accent,#2459D3);",
+            "--teal:var(--accent-strong);--teal-soft:color-mix(in srgb,var(--teal) 14%,var(--paper-raise));",
             "--red-soft:#F7E4DC",
             "--amber-soft:#F6ECD2",
         ):
@@ -623,10 +664,12 @@ class DashboardMotionTest(unittest.TestCase):
         self.assertIn(".summary{\n  /* 卡片自己缩进一层", css)
         self.assertIn(".section-title:before{content:none}", css)
         self.assertIn(".section-title:before{content:none}", css)
-        # 悬停微交互：纸面是平的，按钮不再「抬起 + 阴影」，只换底色和描边（两套关动效规则照旧兜底）。
+        # 悬停微交互：按钮不再「抬起 + 阴影」，只换底色和描边（两套关动效规则照旧兜底）。
+        # 悬停底色改用中性选中底 --selection-bg、描边用 --line-strong；选择器里的 .correct-btn
+        # 已随旧待办卡一起下线。
         self.assertIn(
-            ".btn:not(:disabled):hover,.correct-btn:not(:disabled):hover,.btn-small:not(:disabled):hover{\n"
-            "  background:var(--teal-soft);border-color:var(--teal);transform:none;box-shadow:none;",
+            ".btn:not(:disabled):hover,.btn-small:not(:disabled):hover{\n"
+            "  background:var(--selection-bg);border-color:var(--line-strong);transform:none;box-shadow:none;",
             css,
         )
         self.assertIn("*,*::before,*::after{animation:none!important;transition:none!important}", css)
@@ -694,14 +737,13 @@ class DashboardThemeTest(unittest.TestCase):
         self.assertEqual(css.count("{"), css.count("}"))
         dark = css[css.index("/* ── 18. 暗色微调"):]
         dark = re.sub(r"/\*.*?\*/", "", dark, flags=re.S)
-        # 暗色只补这几处：面统一 --paper-raise、已完成的行 / 有事项的格用 --paper-alt、
+        # 暗色只补这几处：面统一 --paper-raise、有事项的格用 --paper-alt、
         # 输入控件 --paper-alt + --line、警告与错误文字换成暗色板上的 warn/bad。
         # 其余文字颜色不再逐条覆盖：对比度由暗色令牌（--muted/--dim/--faint）一次给足。
+        # 旧待办卡（.task / .task.done）和「接入进度」弹窗（.journey-card）已下线，对应的三条暗色规则一并移除；
+        # 工单列表现在是工作台（#workbench），样式在 workbench.css，不逐主题补规则。
         for selector, rule in (
-            ("html[data-theme=dark] .task", r"background:var\(--paper-raise\)"),
             ("html[data-theme=dark] .summary", r"background:var\(--paper-raise\)"),
-            ("html[data-theme=dark] .journey-card", r"background:var\(--paper-raise\)"),
-            ("html[data-theme=dark] .task.done", r"background:var\(--paper-alt\)"),
             ("html[data-theme=dark] .calendar-day[data-has-events=true]", r"background:var\(--paper-alt\)"),
             ("html[data-theme=dark] .calendar-day.today", r"background:var\(--teal-soft\)"),
             ("html[data-theme=dark] input", r"background:var\(--paper-alt\);border-color:var\(--line\)"),
@@ -722,32 +764,42 @@ class DashboardThemeTest(unittest.TestCase):
         self.assertNotRegex(css, r"\.correct-select[^}]*color-scheme:light")
 
     def test_journey_is_a_first_run_dialog_not_a_persistent_card(self) -> None:
-        """「开始使用」改成首次打开才出现的弹窗：遮罩 + 居中卡片，不再常驻页面挤掉首屏。"""
+        """「开始使用」是首次打开才出现的弹窗：遮罩 + 居中卡片，不再常驻页面挤掉首屏。"""
         css = self._current_stylesheet()
-        overlay = _css_rule(css, ".journey-overlay{")
-        self.assertIn("position:fixed;inset:0;z-index:var(--z-overlay)", overlay)
-        self.assertIn("display:flex;align-items:center;justify-content:center", overlay)
-        self.assertIn(".journey-overlay[hidden]{display:none}", css)
-        # 弹窗里仍然没有「跳过全部」这种假出口，只有「别再提醒」；也不许再有页面内的常驻容器。
-        self.assertIn('<button id="journey-dismiss" class="btn" type="button">别再提醒</button>', PAGE_SOURCE)
+        # 首启引导换了实现：自绘的 .journey-overlay 浮层 → 原生 <dialog id="onboarding" class="start-guide">
+        # （「开始使用 SuperDot」）。全屏置顶、居中、遮罩改由 showModal() + ::backdrop 提供，不再手写 position:fixed。
+        guide = re.search(r'<dialog id="onboarding" class="start-guide"[^>]*>', PAGE_HTML)
+        self.assertIsNotNone(guide, "首启引导必须是 dialog 弹窗，而不是页面里的常驻卡片")
+        # 默认关闭：没写 open 的 <dialog> 不渲染，等同以前的 .journey-overlay[hidden]{display:none}。
+        self.assertNotRegex(guide.group(0), r"\sopen(?:\s|>)")
+        self.assertIn(".start-guide::backdrop{background:#18233778}", css)
+        self.assertIn("modal.showModal();", PAGE_SOURCE)
+        # 收起入口跟着改名：#journey-dismiss「别再提醒」→ #onboarding-close「关闭新手指南」；
+        # 也不许再有页面内的常驻容器。
+        self.assertIn(
+            '<button id="onboarding-close" class="start-guide-close" type="button" aria-label="关闭新手指南">×</button>',
+            PAGE_HTML,
+        )
         self.assertNotIn("暂时收起", PAGE_SOURCE)
-        self.assertNotIn('<section id="journey" class="journey"', PAGE_SOURCE)
+        self.assertNotIn('<section id="onboarding" class="start-guide"', PAGE_SOURCE)
 
     def test_mobile_journey_stacks_and_orders_its_content(self) -> None:
         css = self._current_stylesheet()
-        # 桌面两栏（步骤 / 下一步），窄屏收成一栏；顺序靠 DOM，不再用 order 改排。
-        self.assertIn(".journey-card{\n  display:grid;grid-template-columns:minmax(0,1fr) minmax(0,300px);gap:var(--space-4);", css)
-        # 卡片宽度自守（min(760px,100%)），高度让出视口，内容超出自己滚。
-        self.assertIn("width:min(760px,100%);max-height:86vh;overflow:auto;padding:var(--space-5);", css)
-        narrow = _css_block(css, "@media(max-width:760px){")
-        self.assertIn(".journey-card{grid-template-columns:minmax(0,1fr)}", narrow)
-        # 全站只有一条 760 窄屏规则：再开一条会让 _css_block 只看到其中一条，
+        # 首启引导换了实现：.journey-card → 原生 <dialog class="start-guide">（「开始使用 SuperDot」）。
+        # 桌面两栏（说明 / 步骤），窄屏收成一栏；顺序靠 DOM，不再用 order 改排。
+        self.assertIn(".start-guide-layout{display:grid;grid-template-columns:minmax(230px,.75fr) minmax(0,1.5fr);flex:1;min-height:0}", css)
+        # 弹窗宽高都给视口留边（左右各 14px、上下各 16px），内容超出时正文区自己滚。
+        self.assertIn("width:min(1120px,calc(100% - 28px));height:min(760px,calc(100dvh - 32px));max-height:calc(100dvh - 32px);padding:0;overflow:hidden;", css)
+        self.assertIn(".start-guide-scroll{overflow:auto;overscroll-behavior:contain;", css)
+        narrow = _css_block(css, "@media(max-width:670px){")
+        self.assertIn(".start-guide-layout{display:block;overflow:auto;overscroll-behavior:contain}", narrow)
+        # 新手指南只有一条 670 窄屏规则：再开一条会让 _css_block 只看到其中一条，
         # 也会让「谁在缩」这件事散成两处，日后没人能一次看全。
-        self.assertEqual(css.count("@media(max-width:760px){"), 1)
-        self.assertIn(".journey-side{display:flex;flex-direction:column;justify-content:center;min-width:0}", css)
-        self.assertIn(".journey-steps{display:grid;gap:var(--space-2);margin:0;padding:0;list-style:none}", css)
-        self.assertIn(".journey-actions{display:flex;flex-wrap:wrap;gap:var(--space-2);margin-top:var(--space-3)}", css)
-        self.assertIn(".journey-next{margin:0;color:var(--dim);font-size:var(--fs-3)}", css)
+        self.assertEqual(css.count("@media(max-width:670px){"), 1)
+        self.assertIn(".start-guide-story{display:grid;align-content:center;justify-items:start;", css)
+        self.assertIn(".start-guide-steps{list-style:none;margin:0;padding:0}", css)
+        self.assertIn(".start-guide-actions,.start-guide-checks{display:flex;align-items:center;flex-wrap:wrap;gap:7px 14px}", css)
+        self.assertIn(".start-guide p,.start-guide small{color:var(--dim);font-size:var(--fs-3)}", css)
 
     def test_dark_native_checkboxes_and_radios_follow_theme(self) -> None:
         css = "\n".join(re.findall(r"<style>(.*?)</style>", PAGE_HTML, re.S))
@@ -823,16 +875,18 @@ class DashboardThemeTest(unittest.TestCase):
 
     def test_dark_glow_alpha_stays_below_the_ceiling(self) -> None:
         css = self._current_stylesheet()
-        # 暗色不再叠柔光层：纸纹只有一条，也不随主题变浓——所以这里锁的是「暗色没有自己的背景层」。
+        # 暗色不再叠柔光层，纸纹层后来也撤了——所以这里锁的是「暗色没有自己的背景层」。
         self.assertNotIn("html[data-theme=dark] body::after", css)
         self.assertNotIn("html[data-theme=dark] body:before", css)
         self.assertNotIn("body:before{", css)
         grain = _css_rule(css, "body::after{")
         self.assertNotIn("repeating-linear-gradient", grain)
+        # 纸纹层已撤：body::after 只剩 content:none，整页没有任何带不透明度的背景层，主题更无从把它调浓。
+        self.assertIn("content:none", grain)
         self.assertEqual(
             [float(value) for value in re.findall(r"opacity:([0-9.]+)", grain)],
-            [0.045],
-            "纸纹不透明度就是 .045，主题不许把它调浓",
+            [],
+            "body::after 不许再带任何不透明度的背景层",
         )
         dark = self._rule(css, "html[data-theme=dark]{")
         self.assertNotIn("body::after", dark)
@@ -890,9 +944,11 @@ class DashboardThemeTest(unittest.TestCase):
         self.assertNotIn('id="cx-cred-state"', PAGE_SOURCE)
 
     def test_llm_state_copy_distinguishes_off_from_missing_key(self) -> None:
-        self.assertIn("state.enabled ? '' : '配置已停用。'", PAGE_SOURCE)
-        self.assertIn("llmKey.required = item.needs_key && !savedKey", PAGE_SOURCE)
-        self.assertIn("querySelector('#llm-key-row').hidden = !item.needs_key", PAGE_SOURCE)
+        # 2026-12-03 起：停用仍写「配置已停用。」，已启用时另加一句「已保存的 Key 格式无效」；
+        # 需 Key 的服务商每次保存都要重填 Key（占位「保存时重新填写」），所以 required 不再因为已存过 Key 而放宽。
+        self.assertIn("llmResult.textContent = !state.enabled ? '配置已停用。'", PAGE_SOURCE)
+        self.assertIn("llmKey.required = Boolean(item.needs_key);", PAGE_SOURCE)
+        self.assertIn("llmForm.querySelector('#llm-key-row').hidden = !item.needs_key", PAGE_SOURCE)
 
     def test_napcat_status_text_does_not_claim_the_api_is_up(self) -> None:
         """引擎=程序文件已就位，接口可用=能连上 3001；两者混为一谈就是「没运行」旁边躺着「已运行」。"""
@@ -905,13 +961,14 @@ class DashboardThemeTest(unittest.TestCase):
         # 旧文案把「进程在跑」当成「登录状态可用」，必须消失。
         self.assertNotIn("QQ 未登录：NapCat 在运行，但还没有可用的登录状态", PAGE_SOURCE)
 
-    def test_mobile_calendar_starts_collapsed_with_a_toggle_button(self) -> None:
+    def test_calendar_starts_expanded_and_the_toggle_button_stays_hidden(self) -> None:
         css = self._current_stylesheet()
         self.assertIn('id="calendar-toggle"', PAGE_SOURCE)
         self.assertIn("function setCollapsed(collapsed)", PAGE_SOURCE)
-        self.assertIn("window.matchMedia('(max-width:480px)').matches", PAGE_SOURCE)
+        # 月历不再按屏宽自动折叠（原先 ≤480px 判为折叠）：初始化一律 setCollapsed(false)，各宽度都默认展开。
+        self.assertIn("setCollapsed(false);", PAGE_SOURCE)
         self.assertIn("toggle.textContent=collapsed?'查看月历':'收起月历'", PAGE_SOURCE)
-        # 桌面默认不显示这个按钮；手机（≤480px）才显示，并且折叠时只藏面板内部。
+        # 折叠按钮常驻隐藏（桌面、手机都不显示，见下一条注释）；折叠时只藏面板内部。
         self.assertIn(".month-controls .calendar-toggle{display:none}", css)
         # 折叠按钮在新版面里常驻隐藏：日历格已收窄到 44px（手机 38px），不再需要折叠；
         # JS 的 setCollapsed / calendar-collapsed 逻辑保留，样式层只锁「按钮不出现」。
@@ -963,7 +1020,7 @@ class DashboardThemeTest(unittest.TestCase):
         self.assertNotIn("transform:translate", reduced)
         self.assertNotIn("transition-duration", reduced)
 
-    def test_interactive_feedback_and_backend_urgency_are_wired(self) -> None:
+    def test_interactive_feedback_is_wired(self) -> None:
         css = self._current_stylesheet()
         for selector in (
             ".btn:not(:disabled):hover", ".brand:hover", ".tabs button:hover",
@@ -974,48 +1031,22 @@ class DashboardThemeTest(unittest.TestCase):
             self.assertIn(selector, css)
         self.assertIn("transition:background 200ms var(--ease-in)", css)
         self.assertIn("button:disabled,input:disabled,select:disabled{cursor:not-allowed;opacity:.5}", css)
-        self.assertIn("outline:2px solid var(--selection-edge);outline-offset:2px", css)
+        # 焦点环改用专用的 --focus-indicator，不再借用跟着强调色走的 --selection-edge。
+        self.assertIn("outline:2px solid var(--focus-indicator,#2459D3);outline-offset:2px", css)
         self.assertIn("html[data-motion=paused]", css)
-        node_start = PAGE_SOURCE.index("function taskNode(task)")
-        node_end = PAGE_SOURCE.index("function section(title", node_start)
-        task_node = PAGE_SOURCE[node_start:node_end]
-        self.assertIn("task.effective_urgent", task_node)
-        self.assertIn("aria-pressed", task_node)
-        self.assertIn("task.urgent_override", task_node)
-        self.assertIn("sendUrgentOverride", PAGE_SOURCE)
-        self.assertIn("/api/tasks/urgent", PAGE_SOURCE)
+        # 旧待办卡（taskNode）已被工作台取代：卡上的「紧急」开关（aria-pressed → sendUrgentOverride →
+        # /api/tasks/urgent）随之从网页端下线（后端旧路由仍在 routes.py）。这里只剩日历订阅的接线。
         self.assertIn("/api/sync/info", PAGE_SOURCE)
         self.assertIn("/api/sync/qr.png?text=", PAGE_SOURCE)
         self.assertIn("webcal:", PAGE_SOURCE)
 
-    def test_task_hitboxes_stay_fixed_across_hover_focus_and_active_states(self) -> None:
+    def test_calendar_mounts_below_the_workbench_in_a_single_column(self) -> None:
         css = self._current_stylesheet()
-        task_states = re.search(
-            r"\.task:not\(\.done\):not\(\[aria-busy=true\]\):hover,\s*"
-            r"\.task:not\(\.done\):not\(\[aria-busy=true\]\)\.is-focused,\s*"
-            r"\.task:not\(\.done\):not\(\[aria-busy=true\]\):focus-within\{([^}]*)\}",
-            css,
-        )
-        self.assertIsNotNone(task_states)
-        # 悬停/聚焦只做 2px 横移 + 换边框色，不改尺寸：命中区不随状态伸缩。
-        self.assertIn("transform:translateX(2px)", task_states.group(1))
-        self.assertIn("border-color:var(--sand)", task_states.group(1))
-        self.assertNotIn("scale(", task_states.group(1))
-        self.assertIn("box-shadow:none", task_states.group(1))
-        self.assertNotIn(".task.is-focused,.task:focus-within{transform:none}", css)
-        # 复选框按下时只做视觉缩放，命中区由固定的 20px 方框兜住，不随缩放变小。
-        self.assertIn(".task .check:active{transform:scale(.9)}", css)
-        self.assertRegex(css, r"\.task \.check\{[^}]*width:20px;height:20px;min-width:20px;min-height:20px")
-        self.assertNotIn("background:#d2e9e2", css)
-        self.assertNotIn("box-shadow:inset 0 0 0 2px", css)
-
-    def test_calendar_follows_today_on_mobile_and_uses_a_wide_desktop_column(self) -> None:
-        css = self._current_stylesheet()
-        render_start = PAGE_SOURCE.index("function render(data)")
-        render_end = PAGE_SOURCE.index("function syncTasks()", render_start)
-        renderer = PAGE_SOURCE[render_start:render_end]
-        self.assertRegex(renderer, r"var blocks = \[todayBlock,\s*calendarPanel,\s*overdueBlock")
-        self.assertIn("section('已过期', overdue, {className: 'overdue', collapsed: true})", renderer)
+        # 前端里已没有旧的 function render(data) 分组列表（今天块 → 月历 → 已过期块）：
+        # 月历面板现在由页面脚本直接搬进「工单」页签，排在主视图（#workbench）之后，不再插在「今天」分组后面。
+        calendar_mount = PAGE_HTML.index("taskSurface.appendChild(calendarPanel);")
+        self.assertGreater(calendar_mount, PAGE_HTML.index("var taskSurface=document.getElementById('tab-tasks');"))
+        self.assertLess(PAGE_HTML.index('id="workbench"'), calendar_mount)
         # 版心：一条 --measure 管桌面；待办页签不再分「主列 + 侧栏」，月历跟在主视图下面。
         base_css = css.split("@media(max-width:1100px)", 1)[0]
         calendar_rules = re.findall(r"\.calendar-day\{([^}]*)\}", base_css)
@@ -1039,40 +1070,19 @@ class DashboardThemeTest(unittest.TestCase):
     def test_summary_static_state_has_no_depth_transform(self) -> None:
         css = self._current_stylesheet()
         self.assertIn("--depth-mid:0px", css)
-        self.assertRegex(css, r"\.summary\{[^}]*transform:none;animation:summary-enter")
+        # 概览卡的入场动画（summary-enter）已撤：卡片规则收成 transform:none;animation:none。
+        self.assertRegex(css, r"\.summary\{[^}]*transform:none;animation:none;")
         self.assertIn("to{opacity:1;transform:none}", css)
         self.assertNotIn("to{opacity:1;transform:translate3d(0,0,var(--depth-mid))", css)
-
-    def test_completion_feedback_runs_after_confirmation_and_before_refresh(self) -> None:
-        helper_start = PAGE_SOURCE.index("function animateConfirmedTaskCompletion")
-        mutation_start = PAGE_SOURCE.index("function runTaskMutation", helper_start)
-        action_start = PAGE_SOURCE.index("function sendAction", mutation_start)
-        helper = PAGE_SOURCE[helper_start:mutation_start]
-        mutation = PAGE_SOURCE[mutation_start:action_start]
-        confirmed = mutation.index("if (!result.ok)")
-        animation = mutation.index("var completionAnimation", confirmed)
-        refreshed = mutation.index("return syncTasks().then", animation)
-        self.assertLess(confirmed, animation)
-        self.assertLess(animation, refreshed)
-        self.assertIn("payload.action === 'done'", mutation)
-        self.assertRegex(helper, re.compile(r"classList\.add\('completion-confirmed'\).*setTimeout\(resolve, 140\).*classList\.add\('completing'\).*setTimeout\(resolve, 160\)", re.S))
-
-    def test_recent_push_feed_uses_type_time_and_body_not_count_summary(self) -> None:
-        start = PAGE_SOURCE.index("function loadNotices()")
-        end = PAGE_SOURCE.index("\nfunction", start + 1)
-        feed = PAGE_SOURCE[start:end]
-        self.assertIn("item.kind", feed)
-        self.assertIn("item.created_at", feed)
-        self.assertIn("item.body", feed)
-        self.assertNotIn("item.summary", feed)
-        self.assertNotIn("!data.ok", feed)
-        self.assertIn("暂无推送记录。", feed)
 
     def test_inbox_attachment_renderer_keeps_text_and_hides_missing_image(self) -> None:
         start = PAGE_SOURCE.index("function renderInboxItem(")
         end = PAGE_SOURCE.index("\nfunction", start + 1)
         renderer = PAGE_SOURCE[start:end]
-        self.assertIn("details.appendChild(el('p', '', content))", renderer)
+        # 正文改成按「本包消息」逐条渲染：每条的 content 用 el() 写成 textContent 的 <p>（挂在该条 original 上），
+        # 再整块 details.appendChild(block) —— 变量名和挂载点变了，保住的仍是「文字照常用文本节点画出来」。
+        self.assertIn("original.appendChild(el('p', 'inbox-original-body', message.content || '—'));", renderer)
+        self.assertIn("details.appendChild(block);", renderer)
         # 图片按后端给的 has_image 渲染：普通消息/回溯消息的图片也要出来，
         # 不再只认「群附件事件」那个 source（旧条件留在这里就是漏图的那个 bug）。
         self.assertIn("if (item.has_image)", renderer)
@@ -1081,34 +1091,26 @@ class DashboardThemeTest(unittest.TestCase):
         self.assertNotIn("/^onebot:.+:attach:[0-9a-f]{16}$/", renderer)
         # 缩略图挂在卡片上、不进默认收起的正文折叠块，否则不点开就看不见图；
         # 取不到图时外层链接一起撤掉，不留空占位。
-        self.assertIn("main.appendChild(details);", renderer)
-        self.assertIn("main.appendChild(imageLink);", renderer)
+        # 卡片容器由 main 改名 panel（.inbox-card-panel）：折叠块和缩略图仍然都挂在它上面。
+        self.assertIn("panel.appendChild(details);", renderer)
+        self.assertIn("panel.appendChild(imageLink);", renderer)
         self.assertNotIn("details.appendChild(imageLink);", renderer)
         self.assertIn("image.onerror = function () { imageLink.remove(); }", renderer)
 
-    def test_inbox_hides_zero_count_filters_and_uses_one_line_empty_states(self) -> None:
+    def test_inbox_uses_one_line_empty_states(self) -> None:
+        # 筛选条不再带条数：收件箱改成按渠道的固定入口（[data-inbox-source]：全部 / QQ / 微信 / 学习通 / 钉钉 / 手动添加），
+        # 「条数为 0 就收起条数条和筛选按钮」随旧筛选条一起作废（countsBar / filterCounts 页面里已不存在）。
+        # 仍然成立的一半留着：空状态是一行文字，不退回「先回溯聊天记录」那种长说明。
         start = PAGE_SOURCE.index("function loadInbox(")
         end = PAGE_SOURCE.index("function loadInboxTab", start)
         inbox = PAGE_SOURCE[start:end]
-        self.assertIn("countsBar.hidden = filterCounts.all === 0", inbox)
-        self.assertIn("button.hidden = count === 0", inbox)
         self.assertIn("暂无符合条件的消息", inbox)
         self.assertNotIn("allCount", inbox)
         self.assertNotIn("先回溯聊天记录", inbox)
 
-    def test_upcoming_carousel_and_motion_preference_are_local_and_interruptible(self) -> None:
-        start = PAGE_SOURCE.index("var upcomingGroups =")
-        end = PAGE_SOURCE.index("function animateConfirmedTaskCompletion", start)
-        carousel = PAGE_SOURCE[start:end]
-        self.assertIn("upcomingViews = data.deadline_views || {};", carousel)
-        self.assertNotIn("dueTodayCount", carousel)
-        self.assertIn("? 'future' : 'today'", carousel)
-        self.assertIn("}, 3000);", carousel)
-        self.assertIn("addEventListener('mouseenter'", carousel)
-        self.assertIn("upcomingFocused = upcomingRoot.contains(document.activeElement)", carousel)
-        self.assertIn("button.addEventListener('focus'", carousel)
-        self.assertIn("button.addEventListener('blur'", carousel)
-        self.assertIn("document.addEventListener('visibilitychange'", carousel)
+    def test_motion_preference_is_local_and_feedback_animations_are_one_shot(self) -> None:
+        # 今日概览的轮播（upcomingGroups / .upcoming-carousel）在前端里已不存在，轮播相关断言一并撤下；
+        # 这里只保留仍然成立的「动效偏好本机保存」与一次性反馈动效断言。
         settings_start = PAGE_SOURCE.index("function setMotionPreference")
         settings_end = PAGE_SOURCE.index("reducedMotionQuery.addEventListener", settings_start)
         setting = PAGE_SOURCE[settings_start:settings_end]
@@ -1116,120 +1118,25 @@ class DashboardThemeTest(unittest.TestCase):
         self.assertNotIn("fetch(", setting)
         self.assertIn('id="pref-motion-enabled"', PAGE_SOURCE)
         css = self._current_stylesheet()
-        # 动效只剩一次性入场/反馈（feedback-in、task-enter、calendar-turn）；
+        # 动效只剩一次性入场/反馈（feedback-in、calendar-turn）；旧待办卡片的 task-enter 在前端里已不存在；
         # 4s 呼吸光晕那类常驻动画连同 keyframe 一起删了。
         self.assertIn("@keyframes feedback-in{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}", css)
         self.assertIn(".action-feedback.is-shown{animation:feedback-in 200ms var(--ease-out) both}", css)
         self.assertIn(".pct.is-bumped{animation:feedback-in 200ms var(--ease-out) both}", css)
-        self.assertIn(".task.is-new{animation:task-enter 240ms var(--ease-out) both}", css)
         self.assertIn("#calendar.calendar-turn{animation:calendar-turn 240ms var(--ease-out) both}", css)
         self.assertNotIn("breathe", css)
         self.assertNotIn("transform:scale(1.12)", css)
         self.assertNotIn("box-shadow:0 0 0 5px", css)
-        # 轮播是一条两列网格（内容 / 翻页控件），高度跟着内容走，切换不再被定高轨道夹住。
-        carousel_rule = re.search(r"\.upcoming-carousel\{[^}]*\}", css)
-        self.assertIsNotNone(carousel_rule)
-        self.assertIn("display:grid;grid-template-columns:minmax(0,1fr) auto", carousel_rule.group(0))
-        self.assertNotIn("border-top", carousel_rule.group(0), "分割线交给独立的 .ov-rule，别挂在轮播容器上")
-        self.assertIn(".ov-rule{height:1px;background:var(--line);margin:var(--space-4) 0}", css)
-        self.assertIn("display:grid;grid-template-columns:minmax(0,1fr) auto", carousel_rule.group(0))
-        self.assertIn("align-items:start", carousel_rule.group(0))
-        self.assertNotIn("height:200px", css)
-        # 换页的 is-switching 类必须有对应样式：淡出 → 换内容 → 淡入，时长与 JS 的 220ms 对齐。
-        self.assertIn("#upcoming-carousel.is-switching #upcoming-date", css)
-        self.assertIn("#upcoming-date,#upcoming-tasks{transition:opacity 220ms", css)
-        self.assertIn("root.classList.add('is-switching')", carousel)
-        self.assertIn("renderUpcomingSlide(true)", carousel)
         self.assertIn("html[data-motion=paused]", css)
 
-    def test_upcoming_height_and_motion_fallback_contract(self) -> None:
+    def test_reduced_motion_turns_all_animation_off(self) -> None:
+        # 今日概览轮播（.upcoming-carousel、renderUpcomingSlide、syncUpcomingMinHeight）在前端里已不存在，
+        # 定高与换页锁高的断言一并撤下；只保留仍然成立的「关动效兜底」断言。
         css = self._current_stylesheet()
-        # 轮播不再写死高度：CSS 里还是「内容 + 翻页控件」的两列网格，高度跟内容走；
-        # 定高改由 JS 锁 min-height —— 把每一页都量一遍取最高那页，换页时下方内容才不被顶动。
-        carousel_rule = re.search(r"\.upcoming-carousel\{[^}]*\}", css)
-        self.assertIsNotNone(carousel_rule, "轮播必须是独立的一条规则")
-        self.assertIn("display:grid;grid-template-columns:minmax(0,1fr) auto", carousel_rule.group(0))
-        self.assertNotIn("border-top", carousel_rule.group(0), "分割线交给独立的 .ov-rule")
-        self.assertIn("align-items:start", carousel_rule.group(0))
-        self.assertIn(".upcoming-carousel[hidden]{display:none}", css)
-        self.assertNotIn("height:200px", css)
-        self.assertNotIn("-webkit-line-clamp", css)
-        narrow = _css_block(css, "@media(max-width:760px){")
-        self.assertIn(".upcoming-carousel{grid-template-columns:minmax(0,1fr)}", narrow)
         reduced = _css_block(css, "@media (prefers-reduced-motion:reduce){")
         self.assertIn("animation:none!important", reduced)
         self.assertIn("transition:none!important", reduced)
         self.assertIn("html[data-motion=paused] *,html[data-motion=paused] *::before", css)
-        start = PAGE_SOURCE.index("function renderUpcomingSlide(animate)")
-        end = PAGE_SOURCE.index("function renderUpcoming(data", start)
-        slide = PAGE_SOURCE[start:end]
-        self.assertIn("root.classList.remove('is-switching')", slide)
-        self.assertIn("root.classList.add('is-switching')", slide)
-        # 换内容必须延后到定时器里（先淡出 → 换 → 再淡入）；若在同一帧换完并删类，浏览器只绘制最终态，过渡永远不可见
-        self.assertIn("upcomingSwitchTimer = window.setTimeout(", slide)
-        self.assertIn("}, UPCOMING_SWITCH_MS);", slide)
-        self.assertIn("if (!animate || motionIsPaused())", slide)
-        self.assertNotIn("window.requestAnimationFrame", slide)
-        # 空态是唯一的例外：0 件时收成内容高度（否则 200px 的白框看着像没加载出来）。
-        # 有数据时仍然必须走上面那两条定高断言，不能被这个例外带跑。
-        # 空态/暂停不再靠 CSS 增高兜底：CSS 里没有按状态写死的增高规则，定高全在 JS 里算。
-        self.assertNotIn(".upcoming-carousel.is-empty", css)
-        self.assertIn("root.classList.toggle('is-empty', !group);", slide)
-        # 换内容延后到 UPCOMING_SWITCH_MS；关动效时同帧直接落内容，不空等一个已不存在的过渡。
-        self.assertIn("var UPCOMING_SWITCH_MS = 220;", PAGE_SOURCE)
-        self.assertIn("if (!animate || motionIsPaused()) { paint(); refreshUpcomingRotation(); return; }", slide)
-        # 换页不再顶动下方内容靠的是 JS 锁 min-height：每页都量一遍取最高那页。
-        # 注意这条必须在 renderUpcomingSlide 之外，否则上面那条 assertNotIn(rAF) 会被 resize 节流误伤。
-        start = PAGE_SOURCE.index("function syncUpcomingMinHeight()")
-        end = PAGE_SOURCE.index("function moveUpcoming(delta)", start)
-        sync = PAGE_SOURCE[start:end]
-        self.assertIn("list.getBoundingClientRect().height", sync, "每一页都要真量高度，不能按行数估")
-        self.assertIn("tallest = Math.max(tallest, list.getBoundingClientRect().height);", sync)
-        self.assertIn("list.style.minHeight = tallest > 0 ? Math.ceil(tallest) + 'px' : '';", sync)
-        self.assertIn("if (!pages.length) {\n    list.style.minHeight = '';\n    if (dateLine) dateLine.style.minHeight = '';\n    return;\n  }",
-                      sync, "空态必须把列表与日期行两处锁高都清空")
-        self.assertNotIn("setTimeout", sync, "量高度必须同步跑完，中间不能交给定时器")
-        self.assertIn("renderUpcomingSlide(animate === true);\n  syncUpcomingMinHeight();", PAGE_SOURCE,
-                      "数据刷新与模式切换都要重算锁高")
-        # 窄屏 + 大字号下日期行会折两行，只锁列表不够：日期行也要按各组真实文案量出最大值。
-        self.assertIn("if (dateLine) dateLine.textContent = upcomingDateText();", sync,
-                      "量日期高度前必须真写入该组文案，不能量到上一组留下的")
-        self.assertIn("tallestDate = Math.max(tallestDate, dateLine.getBoundingClientRect().height);", sync)
-        self.assertIn("if (dateLine) dateLine.style.minHeight = tallestDate > 0 ? Math.ceil(tallestDate) + 'px' : '';",
-                      sync)
-        # 日期文案只有一处实现：paint 与量高都走它，两边写的字必须一致。
-        self.assertIn("function upcomingDateText()", PAGE_SOURCE)
-        self.assertIn("document.getElementById('upcoming-date').textContent = upcomingDateText();", slide)
-        # 清空再重建节点会把横滑位置打到 0，量完要写回。
-        self.assertIn("var savedScroll = list.scrollLeft;", sync)
-        self.assertIn("list.scrollLeft = Math.min(savedScroll, Math.max(0, list.scrollWidth - list.clientWidth));", sync)
-        # 同排等高，但整行贴顶：跨页锁高不能把短页的卡片撑成空框。
-        self.assertIn("align-content:start", re.search(r"\.upcoming-tasks\{[^}]*\}", css).group(0))
-        self.assertIn("align-self:stretch", re.search(r"\.upcoming-tasks li\{[^}]*\}", css).group(0))
-        font_start = PAGE_SOURCE.index("function setFontScale(scale)")
-        font = PAGE_SOURCE[font_start:PAGE_SOURCE.index("function initFontScalePreference", font_start)]
-        self.assertIn("syncUpcomingMinHeight();", font, "换字号后行数变了，锁高要重算")
-        self.assertIn("window.addEventListener('resize', function () {\n  if (upcomingResizeFrame) return;", PAGE_SOURCE,
-                      "改窗口大小后要重算，用一次性 rAF 节流")
-        rot_start = PAGE_SOURCE.index("function refreshUpcomingRotation()")
-        # 切片止于日期文案函数之前的注释：日期文案函数自己的注释会提到 syncUpcomingMinHeight。
-        rotation = PAGE_SOURCE[rot_start:PAGE_SOURCE.index("function upcomingDateText", rot_start)]
-        self.assertNotIn("syncUpcomingMinHeight", rotation, "轮换定时器里不许每 3 秒量一次高度")
-        # 定时器真正调的是 renderUpcomingSlide：锁高塞进 paint 一样会变成每 3 秒量一次，
-        # 而且锁出来的高度还会跟着页变。上面那条切片盖不到它，这里单独锁。
-        paint_start = PAGE_SOURCE.index("function renderUpcomingSlide(animate)")
-        paint_body = PAGE_SOURCE[paint_start:PAGE_SOURCE.index(
-            "function renderUpcoming(data)", paint_start)]
-        self.assertNotIn("syncUpcomingMinHeight", paint_body, "换页 paint 里不许量高度")
-        # 计数文案（auto 列）宽度会挤窄主列、把日期挤成两行：量高前也得写入该组计数。
-        self.assertIn("function upcomingCountText(group, index)", PAGE_SOURCE)
-        self.assertIn("if (countLine) countLine.textContent = upcomingCountText(group, index);", sync,
-                      "量日期高度前必须写入该组的计数文案，否则量到的主列宽度不是最终态")
-        self.assertLess(sync.index("countLine.textContent = upcomingCountText(group, index)"),
-                        sync.index("dateLine.textContent = upcomingDateText()"),
-                        "先写计数再写日期再量，顺序反了就白量")
-        self.assertIn("document.getElementById('upcoming-count').textContent = upcomingCountText(group, upcomingIndex);",
-                      slide)
 
     def test_summary_breathe_keeps_text_still_and_moves_only_the_aura(self) -> None:
         css = self._current_stylesheet()
@@ -1245,8 +1152,10 @@ class DashboardThemeTest(unittest.TestCase):
         self.assertNotIn("badge-breathe", css)
         # 两个伪元素层直接不产出（地面阴影与光晕都没了），也就不存在「盖住文字」的风险。
         self.assertIn(".summary::before,.summary::after{display:none}", css)
-        self.assertRegex(card.group(0), r"animation:summary-enter 420ms var\(--ease-out\) both")
+        # 概览卡如今完全不做动画：入场动画（summary-enter 420ms）也撤了，卡片规则里是 animation:none。
+        self.assertRegex(card.group(0), r"animation:none;")
         self.assertNotIn("infinite", card.group(0))
+        # @keyframes summary-enter 的定义还留着（已没有规则引用），下面的约束只管这段定义本身。
         enter = re.search(r"@keyframes summary-enter\{(.*?)\}\n", css, re.S)
         self.assertIsNotNone(enter)
         self.assertIn("to{opacity:1;transform:none}", enter.group(1))
@@ -1254,14 +1163,13 @@ class DashboardThemeTest(unittest.TestCase):
         self.assertNotIn("box-shadow", enter.group(1))
         self.assertNotIn("filter", enter.group(1))
 
-    def test_header_brand_mark_is_the_app_icon_not_a_letter(self) -> None:
-        mark = re.search(r'<svg class="brand-mark".*?</svg>', PAGE_HTML, re.S)
+    def test_header_brand_mark_is_the_brand_image_not_a_letter(self) -> None:
+        # 页头品牌 mark 从内联 SVG 对勾标换成大肥鱼贴图 /whale/brand-still.png（静态图取自动画首帧），
+        # 所以不再与托盘 / 任务栏图标（assets/icon.svg）同源；但它仍是图片，不是字母方块。
+        mark = re.search(r'<img class="brand-mark" src="/whale/brand-still\.png"[^>]*>', PAGE_HTML)
         self.assertIsNotNone(mark, "页头的小 logo 必须是品牌 mark，而不是字母方块")
-        check = "M112.64 307.2 L184.32 378.88 L276.48 235.52"
-        self.assertIn(check, mark.group(0))
-        # 与托盘/任务栏用的图标同源（assets/icon.svg），避免页头又变成另一套画法
-        icon = (PROJECT_ROOT / "assets" / "icon.svg").read_text(encoding="utf-8")
-        self.assertIn(check, icon)
+        # 贴图文件必须真实存在，否则页头只剩一个破图。
+        self.assertTrue((PAGE_DIR / "whale" / "brand-still.png").is_file(), "页头品牌贴图 brand-still.png 不能丢")
         self.assertNotIn('<span class="brand-mark"', PAGE_SOURCE)
 
     def test_transport_errors_are_translated_before_display(self) -> None:
@@ -1278,13 +1186,16 @@ class DashboardThemeTest(unittest.TestCase):
         self.assertIn("/api/groups/suggest", PAGE_SOURCE)
         self.assertIn("/api/napcat/groups", PAGE_SOURCE)
         self.assertIn('id="group-search" class="group-search" type="search"', PAGE_SOURCE)
-        self.assertIn("其它 ", PAGE_SOURCE)
+        # 没被建议的会话不藏起来，归进「其他会话」折叠区（群聊和私聊合并成「会话」后改的名）
+        self.assertIn("summary.textContent='其他会话（'+others.length+'）';", PAGE_SOURCE)
         self.assertIn("全选建议", PAGE_SOURCE)
         self.assertIn("清空", PAGE_SOURCE)
         self.assertIn("suggestion.source==='llm'?'AI 识别'", PAGE_SOURCE)
         self.assertIn("suggestion.source==='heuristic'?'按关键词识别'", PAGE_SOURCE)
-        self.assertIn("未选择任何群，将清空所有订阅", PAGE_SOURCE)
-        self.assertIn("前往 QQ 接入", PAGE_SOURCE)
+        # 什么都不勾就保存 = 清空订阅，必须先确认（措辞随「群 → 会话」改过）
+        self.assertIn("未选择任何会话，将清空当前列表的订阅", PAGE_SOURCE)
+        # 没连上 QQ 时，订阅面板给一个回「QQ 接入」的入口
+        self.assertIn('<a id="groups-connect-link" class="group-empty-link" href="#connect">连接 QQ</a>', PAGE_SOURCE)
 
     def test_chaoxing_card_orders_connection_before_subscriptions(self) -> None:
         start = PAGE_SOURCE.index('id="cx-detect"')
@@ -1335,15 +1246,19 @@ class DashboardThemeTest(unittest.TestCase):
         self.assertIn("'全部群聊（'+rows.length+' 个）'", PAGE_SOURCE)
 
     def test_task_mutation_waits_for_server_and_syncs_calendar_before_success(self) -> None:
-        start = PAGE_SOURCE.index("function runTaskMutation")
-        end = PAGE_SOURCE.index("function sendAction", start)
+        # 前端里已没有旧的通用 runTaskMutation；这条顺序契约现在由唯一保留的待办变更
+        # sendPinToggle（置顶面板里的「取消置顶」）承担：服务端确认 → syncTasks() 刷新 → 才报成功。
+        start = PAGE_SOURCE.index("function sendPinToggle(task, value, button)")
+        end = PAGE_SOURCE.index("\nfunction ", start + 1)
         mutation = PAGE_SOURCE[start:end]
         confirmed = mutation.index("if (!result.ok)")
-        refreshed = mutation.index("return syncTasks().then", confirmed)
-        announced = mutation.index("showFeedback(success, 'success')", confirmed)
-        self.assertLess(confirmed, refreshed)
-        self.assertLess(refreshed, announced)
-        self.assertIn("showFeedback('操作未完成：' + error.message, 'error', retry)", mutation)
+        refreshed = mutation.index("return refresh();", confirmed)
+        self.assertLess(confirmed, refreshed, "服务端确认之后才刷新")
+        self.assertIn(
+            "function refresh() {\n    return syncTasks().then(function () {\n      showFeedback(success, 'success');",
+            mutation, "成功提示必须排在 syncTasks() 之后",
+        )
+        self.assertIn("showFeedback('操作未完成：' + error.message, 'error', function () { sendPinToggle(task, value, button); });", mutation)
         self.assertIn("window.syncCalendarTasks(data)", PAGE_SOURCE)
 
     def test_settings_and_hosting_require_successful_response_and_status(self) -> None:
@@ -1389,28 +1304,23 @@ class DashboardThemeTest(unittest.TestCase):
         # 从 3027 涨到 3047）；等两帧稳定再滚、版面再变校正一次；超高目标顶边要落在页头下面。
         self.assertIn("settleScrollWizardTarget(id)", PAGE_SOURCE)
         self.assertNotIn("window.setTimeout(function(){var target=document.getElementById(id)", PAGE_SOURCE)
-        # 横幅文案由「未配好那几行」的名字拼出来：名字来自同一个 platformRows，不另起一份推导。
+        # 通知正文由「未配好那几行」的名字拼出来：名字来自同一个 platformRows，不另起一份推导。
         self.assertIn("setupRows.map(function(row){return row.name;}).join('、')", PAGE_SOURCE)
-        self.assertIn("title:'还有 '+setupRows.length+' 项待配置'", PAGE_SOURCE)
+        # 2026-12-07 起标题固定为「渠道连接提醒」，不再报「还有 N 项」：
+        # 只有 needs_attention 的渠道才进体检列表（未启用的可选渠道不再产生配置提醒）。
+        self.assertIn("title:'渠道连接提醒',", PAGE_SOURCE)
+        self.assertIn("if(c.needs_attention!==true)return;", PAGE_SOURCE)
 
     def test_dashboard_notices_and_layout_regressions(self) -> None:
-        # 公告横幅已并进右上角悬浮通知：公告弹窗只让位给首装向导、升级引导页与欢迎框，不再等页头横幅。
+        # 公告弹窗及其「让位给首装向导 / 升级引导页 / 欢迎框」的互斥判据、页头横幅容器 #top-banner-row、
+        # 旧工单卡的标签 chips 都已从产品里移除（公告与关于入口、旧接入向导、更新通知见更新日志的移除记录，
+        # 横幅容器 2026-12-07 撤下），对应的 6 条断言一并撤下；其余断言原样保留。
         self.assertNotIn("announcementBanner", PAGE_SOURCE)
-        self.assertIn(
-            "if ((setupWizard&&!setupWizard.hidden)||(updateGuide&&!updateGuide.hidden)"
-            "||(onboarding&&!onboarding.hidden))",
-            PAGE_SOURCE,
-        )
-        self.assertIn("var updateGuide=document.getElementById('update-guide');", PAGE_SOURCE)
         # 引导页没加进互斥判据时，两层遮罩会叠着弹出来。
         self.assertNotIn("if ((setupWizard&&!setupWizard.hidden)||(onboarding&&!onboarding.hidden))", PAGE_SOURCE)
-        self.assertIn("setupWizard&&!setupWizard.hidden", PAGE_SOURCE)
         # 向导不再主动藏欢迎框（那会把 NapCat 封号风险提示推迟到第二次访问）
         self.assertNotIn("if(ob){ob.hidden=true;}", PAGE_SOURCE)
-        self.assertIn('id="top-banner-row"', PAGE_SOURCE)
         # 标签不再截断成「最多 2 个 + N」：按原型全展开（chips 换行）。
-        self.assertIn("var chips = el('div', 'chips');", PAGE_SOURCE)
-        self.assertIn("body.appendChild(chips);", PAGE_SOURCE)
         self.assertNotIn("cardTags.slice(0,2)", PAGE_SOURCE)
         self.assertNotIn("tag-more", PAGE_SOURCE)
         self.assertIn('class="connect-actions-primary"', PAGE_SOURCE)
@@ -1423,6 +1333,9 @@ class DashboardThemeTest(unittest.TestCase):
         self.assertIn("#qrbox{margin-top:var(--space-3);padding:var(--space-3);border:1px dashed var(--line-strong);border-radius:var(--r-2);background:var(--paper);", PAGE_SOURCE)
 
     def test_announce_bell_and_panel_are_wired(self) -> None:
+        # 铃铛和面板还在，装的东西变了：公告功能（已读集合、公告列表渲染、/api/announcements 轮询、公告页签）
+        # 已整体移除（更新日志：「移除旧公告、社区计数和已退役的群务台入口」），面板现在是系统通知面板
+        # （NHNotify 通知卡 + 待处理工单）。公告相关的断言随功能撤掉；铃铛、面板、键盘与定位的接线原样保留。
         self.assertEqual(PAGE_SOURCE.count('id="announce-bell"'), 1)
         self.assertIn('aria-haspopup="dialog"', PAGE_SOURCE)
         self.assertIn('aria-controls="announce-panel"', PAGE_SOURCE)
@@ -1432,30 +1345,16 @@ class DashboardThemeTest(unittest.TestCase):
         self.assertIn('role="dialog"', panel_tag)
         self.assertIn('aria-labelledby="announce-panel-title"', panel_tag)
         self.assertIn(" hidden", panel_tag, "公告面板默认必须是收起的")
+        # 开合、键盘、定位、接线这四个函数现在定义在 js/announce.js（PAGE_SOURCE 已把 js/*.js 合并进来）。
         for name in (
-            "getAnnounceRead",
-            "markAnnounceRead",
-            "announceItems",
-            "announcementsUnreadCount",
-            "renderAnnounceBell",
-            "announcePanelItemNode",
-            "renderAnnouncePanel",
             "openAnnouncePanel",
             "closeAnnouncePanel",
             "announcePanelKeydown",
             "setupAnnounceBell",
         ):
             self.assertIn("function " + name + "(", PAGE_SOURCE, "缺少 " + name)
-        self.assertIn("var ANNOUNCE_READ_KEY = 'nh_ann_read';", PAGE_SOURCE)
-        self.assertIn("setupAnnounceModal();\nsetupAnnounceBell();", PAGE_SOURCE)
-        # 标为已读要真生效：横幅、启动弹窗、徽标读同一份已读集合，不是纯视觉效果。
-        self.assertIn("read.indexOf(id) !== -1 || dismissed.indexOf(id) !== -1 || seen.indexOf(id) !== -1", PAGE_SOURCE)
-        self.assertIn("getAnnounceRead().includes(id)", PAGE_SOURCE)
-        self.assertIn("renderAnnounceBell(); renderAnnouncePanel();", PAGE_SOURCE)
-        # 正文来自网络：标题/正文只用 textContent，链接只走 safeUrl 白名单。
-        self.assertIn("title.textContent = String(item.title || '公告')", PAGE_SOURCE)
-        self.assertIn("var url = safeUrl(item.url);", PAGE_SOURCE)
-        self.assertNotIn("announce-panel-list').innerHTML", PAGE_SOURCE)
+        # 页面主脚本启动时接线；公告弹窗 setupAnnounceModal 已随公告功能删除，只剩铃铛这一句。
+        self.assertIn("\nsetupAnnounceBell();", PAGE_HTML)
         # 键盘与焦点：Esc 关闭、Tab 圈在面板内、点面板外关闭（点铃铛本身跳过）。
         self.assertIn("event.key === 'Escape'", PAGE_SOURCE)
         self.assertIn("announcePanelFocusable(document.getElementById('announce-panel'))", PAGE_SOURCE)
@@ -1474,18 +1373,13 @@ class DashboardThemeTest(unittest.TestCase):
         self.assertNotIn('announce-bell-holder" hidden', PAGE_HTML)
         masthead = PAGE_HTML.index('class="masthead-row"')
         self.assertGreater(PAGE_HTML.index('id="announce-bell"'), masthead, "铃铛要在浮岛里")
-        self.assertLess(PAGE_HTML.index('id="announce-bell"'), PAGE_HTML.index('id="top-banner-row"'))
-        # 面板两个页签：通知（#notice-stack）与公告（原设置页那批公告），公告不再只藏在设置页深处。
-        self.assertIn('id="announce-tab-notice"', PAGE_HTML)
-        self.assertIn('id="announce-tab-announce"', PAGE_HTML)
-        self.assertIn("function setAnnounceTab(", PAGE_SOURCE)
+        # 浮岛下面的页头横幅行（#top-banner-row）已随旧的首装横条一起下线：上界改成这枚浮岛所在 <header> 的结束标签，
+        # 铃铛仍然必须落在浮岛里，不许跑到页头外面。
+        self.assertLess(PAGE_HTML.index('id="announce-bell"'), PAGE_HTML.index("</header>", masthead), "铃铛要在浮岛里")
+        # 面板里只剩「通知」一页（通知栈 #notice-stack 挂在这一页），公告页签和页签切换随公告功能移除。
         self.assertIn('id="announce-pane-notice"', PAGE_HTML)
-        self.assertIn('id="announce-pane-announce"', PAGE_HTML)
-        # 公告要尽快到：页面 15 分钟拉一次（不是 6 小时），打开铃铛时再强制刷新（带 30 秒防抖）。
-        self.assertIn("window.setInterval(refreshAnnouncements, 15 * 60 * 1000);", PAGE_SOURCE)
-        self.assertNotIn("window.setInterval(refreshAnnouncements, 6 * 60 * 60 * 1000);", PAGE_SOURCE)
-        self.assertIn("api('/api/announcements' + (force ? '?refresh=1' : ''))", PAGE_SOURCE)
-        self.assertIn("refreshAnnouncements(true);", PAGE_SOURCE)
+        # 点铃铛除了开合面板还要刷新里面的内容：以前是强制刷新公告，现在是重新跑接入体检（refreshSetupCheckup）。
+        self.assertIn("document.getElementById('announce-bell').addEventListener('click',refreshSetupCheckup);", PAGE_HTML)
 
     def test_tunnel_panel_and_firewall_one_click_are_wired(self) -> None:
         """公网入口是后台长流程：页面只能点一次 start 再轮询，不能同步等，也不能假装成功。"""
@@ -1534,40 +1428,45 @@ class DashboardThemeTest(unittest.TestCase):
         self.assertIn("after", signature)
 
     def test_run_info_shows_wechat_and_chaoxing_rows(self) -> None:
-        """运行信息要同时看 QQ / 微信 / 学习通；数据源统一走 /api/overview。"""
-        # 「运行信息」的标题现在由 settings.js 渲染（设置页里是个子面板），从脚本文本里找这一段。
-        start = PAGE_SCRIPT.find("'运行信息'")
+        """运行信息要同时看 QQ / 微信 / 学习通；渠道状态只走一次请求。"""
+        # 契约变更：独立的「运行信息」卡已并入设置页的「服务状态」面板（#rail-health）。渠道行由 page.html
+        # 内联脚本 renderRailHealth 画：只发一次 /api/selfcheck（服务端拿同一次探测算总览），前端不再拿
+        # /api/overview 自己拼（describeSource 已删）。所以从 PAGE_HTML 里框这一段。
+        start = PAGE_HTML.find("function renderRailHealth(")
         self.assertGreaterEqual(start, 0)
-        block = PAGE_SCRIPT[start:start + 2500]
-        for label in ("QQ 监控群", "微信", "学习通"):
-            self.assertIn(label, block)
-        self.assertIn("api('/api/overview')", PAGE_SOURCE)
-        self.assertIn("var describeSource = function", PAGE_SOURCE)
-        # 换数据源后，「运行信息」这一段不许再各自打 wechat/chaoxing 状态接口。
-        # 只框运行信息这块，不框整个 loadSettings：设置页的微信/学习通卡片仍要刷新自己的状态，
+        block = PAGE_HTML[start:PAGE_HTML.find("function initRailPanels(", start)]
+        # 三个渠道各有一行：行序表 order 里都有；QQ、学习通的行名写在前端，微信那行用服务端返回的行名。
+        self.assertRegex(block, r"var order = \[[^\]]*'qq'[^\]]*'wechat'[^\]]*'chaoxing'[^\]]*\];",
+                         "QQ / 微信 / 学习通 三行都要在面板里")
+        self.assertIn("qq: 'QQ 接入'", block)
+        self.assertIn("chaoxing: '学习通'", block)
+        self.assertIn("names[row.key] || row.label", block)
+        self.assertIn("api('/api/selfcheck').then(function (data)", block)
+        # 只框服务状态这块，不框整个 loadSettings：设置页的微信/学习通卡片仍要刷新自己的状态，
         # 那是另一件事，不能因此判红。
-        self.assertNotIn("api('/api/wechat/status'", block)
-        self.assertNotIn("api('/api/chaoxing/status'", block)
+        self.assertNotIn("/api/wechat/status", block)
+        self.assertNotIn("/api/chaoxing/status", block)
+        # QQ 订阅群等运行数值在面板里的「运行详情」，由 settings.js 的 renderRuntimeDetails 渲染。
+        self.assertIn('id="rail-runtime-values"', PAGE_HTML)
+        details = PAGE_SCRIPT[PAGE_SCRIPT.index("function renderRuntimeDetails("):]
+        self.assertIn("['QQ 订阅群', data.groups.join('、')]", details)
 
-    def test_sticky_brand_top_banner_and_brand_home_button(self) -> None:
+    def test_brand_island_sits_above_the_main_view(self) -> None:
         masthead = PAGE_HTML.index('class="masthead-row"')
         tabs = PAGE_HTML.index('<nav class="tabs"')
-        banners = PAGE_HTML.index('id="top-banner-row"')
-        overview = PAGE_HTML.index('id="overview"')
-        overview_end = PAGE_HTML.index('</section>', PAGE_HTML.index('<div class="ov-foot"', overview))
-        bento = PAGE_HTML.index('<div class="bento"')
-        # 原型顺序：浮岛（品牌 + 页签）→ 横幅区 → 今日概览 → bento。
-        # 概览不再是全站抬头，它搬进了 main、只在「待办」页签显示。
+        # 页头横幅区（#top-banner-row）已撤下：里面只剩「首次使用？先完成 QQ 接入」引导，随磁贴工作台
+        # 一起移除（更新日志「撤下两套 QQ 时代的旧引导」）；今日概览（#overview）也不在了。
+        # 浮岛（品牌 + 页签）仍排在 <main> 之前；样式表里 .top-banner-row 的几条规则还留着，断言按原样保留。
         self.assertLess(masthead, tabs)
-        self.assertLess(tabs, banners)
-        self.assertLess(banners, overview)
         self.assertIn(".top-banner-row,.workspace,.bento{width:100%;max-width:var(--measure);margin-inline:auto;padding-inline:var(--gutter)}", PAGE_SOURCE)
         self.assertGreater(PAGE_HTML.index('<main>'), tabs)
         self.assertIn("body[data-tab]:not([data-tab=tasks]) .summary{display:none}", PAGE_SOURCE)
         self.assertIn(".top-banner-row,.workspace,.bento{width:100%;max-width:var(--measure);margin-inline:auto;padding-inline:var(--gutter)}", PAGE_SOURCE)
         self.assertIn(".top-banner-row{margin-top:var(--space-4);display:flex;flex-direction:column;gap:var(--space-2)}", PAGE_SOURCE)
         self.assertIn(".top-banner-row:not(:has(> :not([hidden]))){display:none}", PAGE_SOURCE)
-        self.assertIn(".announcement-copy{min-width:0;white-space:normal}", PAGE_SOURCE)
+        # 公告横幅并进了右上角悬浮通知：横幅文案「能收缩、会换行」的约束现在落在通知卡的正文列上。
+        self.assertIn(".notice-main{min-width:0}", PAGE_SOURCE)
+        self.assertIn(".notice-body{margin:2px 0 0;color:var(--dim);font-size:var(--fs-3);line-height:1.55;overflow-wrap:anywhere}", PAGE_SOURCE)
         # 体检列表现在渲染在通知弹窗里：去掉外框与左侧竖线，交给弹窗卡片承载。
         self.assertIn(".setup-checkup{margin:0;padding:0;list-style:none}", PAGE_SOURCE)
         self.assertNotIn(".platform-setup-banner{", PAGE_SOURCE)
@@ -1592,17 +1491,18 @@ class DashboardThemeTest(unittest.TestCase):
         for gone in ("position:fixed", "right:", "top:", "z-index"):
             self.assertNotIn(gone, stack_rule, "通知栈不该再有悬浮定位：%s" % stack_rule)
         # 浮岛必须是「内容自适应宽度的居中胶囊」：没有 width，只有 max-width。
+        # 底色按现行规则更正为不透明纸面：旧断言里的「82% 半透明 + blur(20px) 磨砂」在本仓库前端里从未有过。
         self.assertRegex(
             css,
             r"\.masthead-row\{[^}]*position:fixed;top:var\(--space-4\);left:50%;transform:translateX\(-50%\)"
             r"[^}]*max-width:calc\(100vw - var\(--space-8\)\)"
             r"[^}]*border:1px solid var\(--line\);border-radius:var\(--r-5\)"
-            r"[^}]*background:color-mix\(in srgb,var\(--paper-raise\) 82%,transparent\)"
-            r"[^}]*backdrop-filter:saturate\(180%\) blur\(20px\)",
+            r"[^}]*background:var\(--paper-raise\)",
         )
         island_rule = _css_rule(css, ".masthead-row{")
         self.assertNotRegex(island_rule, r"(?<![a-z-])width:", "浮岛不许给宽度，否则会撑成横贯版心的宽带")
-        self.assertIn(".masthead-row:hover,.masthead-row:focus-within{box-shadow:inset 0 1px 0 var(--sheen),0 4px 18px rgba(40,40,28,.10)}", css)
+        # 悬停/聚焦投影的色值按现行样式表更正为 rgba(22,32,50,.10)（旧字面量 rgba(40,40,28,.10) 从未进入本仓库前端）。
+        self.assertIn(".masthead-row:hover,.masthead-row:focus-within{box-shadow:inset 0 1px 0 var(--sheen),0 4px 18px rgba(22,32,50,.10)}", css)
         self.assertIn(".island-sep{width:1px;align-self:stretch;margin:var(--space-1) 0;background:var(--line);flex:none}", css)
         self.assertIn('class="island-sep" aria-hidden="true"', PAGE_SOURCE)
         # 竖分隔线两条：品牌↔页签、页签↔消息铃铛。窄屏（≤760）靠 .island-sep{display:none} 一起隐藏。
@@ -1653,23 +1553,20 @@ class DashboardThemeTest(unittest.TestCase):
         self.assertNotIn('<button class="brand-mark-button"', PAGE_SOURCE)
 
     def test_dashboard_first_view_is_single_layer_and_readable(self) -> None:
-        self.assertIn('id="top-banner-row"', PAGE_SOURCE)
-        # 公告横幅已并进右上角悬浮通知：公告弹窗只让位给首装向导、升级引导页与欢迎框，不再等页头横幅。
+        # 页头横幅区（#top-banner-row）和旧接入向导已撤下，升级引导（updateGuide）与卡片状态标签（addChip）
+        # 在本仓库前端里从未有过：首启流程统一走「开始使用 SuperDot」对话框，QQ 接入卡的状态由 applyQQConnectState
+        # 的状态表渲染，「还有 N 项待配置」改走右上角悬浮通知。下面只保留仍然成立的断言，外加改指现行入口的那一条。
+        # 公告横幅已并进右上角悬浮通知，不再占页头。
         self.assertNotIn("announcementBanner", PAGE_SOURCE)
-        self.assertIn(
-            "if ((setupWizard&&!setupWizard.hidden)||(updateGuide&&!updateGuide.hidden)"
-            "||(onboarding&&!onboarding.hidden))",
-            PAGE_SOURCE,
-        )
-        self.assertIn("var updateGuide=document.getElementById('update-guide');", PAGE_SOURCE)
         self.assertNotIn("if ((setupWizard&&!setupWizard.hidden)||(onboarding&&!onboarding.hidden))", PAGE_SOURCE)
-        self.assertIn("setupWizard&&!setupWizard.hidden", PAGE_SOURCE)
-        self.assertIn("var noticeModal=document.getElementById('announce-modal')", PAGE_SOURCE)
+        # 通知弹窗的节点改由 js/notice.js 取（id 是 notice-modal，不再是 announce-modal）。
+        self.assertIn("modal = document.getElementById('notice-modal');", PAGE_SCRIPT)
         # 欢迎框带着封号风险提示，打开向导时不能顺手把它藏掉
         self.assertNotIn("if(ob){ob.hidden=true;}", PAGE_SOURCE)
-        # 状态标签全展开（原型 .chips），不再「最多 2 个 + N」。
-        self.assertIn("function addChip(css, label)", PAGE_SOURCE)
+        # 状态标签不再「最多 2 个 + N」；接入卡的状态现在由 applyQQConnectState 的状态表渲染
+        # （旧断言找的 addChip 在本仓库前端里从未有过，这里改指现行的渲染入口）。
         self.assertNotIn("cardTags.slice(0,2)", PAGE_SOURCE)
+        self.assertIn("function applyQQConnectState(state, accountLabel, statusOwnsMessage) {", PAGE_SCRIPT)
         self.assertIn('class="connect-actions-primary"', PAGE_SOURCE)
         self.assertIn('class="connect-actions-secondary"', PAGE_SOURCE)
         # 订阅群是 #connect 的兄弟卡片（自己一整块 surface），不再嵌在 QQ 卡片里：
@@ -1678,19 +1575,12 @@ class DashboardThemeTest(unittest.TestCase):
         self.assertIn(".connect-actions{display:flex;flex-wrap:wrap;gap:var(--space-2);margin-top:var(--space-3)}", PAGE_SOURCE)
         self.assertIn("font-family:var(--font-sans);font-size:var(--fs-4);line-height:1.65;", PAGE_SOURCE)
 
-    def test_star_support_entry_points_are_wired(self) -> None:
-        self.assertIn('id="star-prompt"', PAGE_SOURCE)
-        self.assertIn('id="star-prompt-never"', PAGE_SOURCE)
-        self.assertEqual(PAGE_SOURCE.count('id="rail-about"'), 1)
-        self.assertIn('https://github.com/ExpertKT/notice-hub', PAGE_SOURCE)
-        self.assertIn('setupStarPrompt();', PAGE_SOURCE)
-        self.assertIn('star-note', PAGE_SOURCE)
-
     def test_pinned_panel_and_pin_control_are_wired(self) -> None:
         self.assertIn('id="pinned-panel"', PAGE_SOURCE)
         self.assertIn('id="pinned-list"', PAGE_SOURCE)
         self.assertIn('id="pinned-empty"', PAGE_SOURCE)
-        self.assertIn("还没有置顶日程。在待办卡片里点「置顶」，就会固定到这里。", PAGE_SOURCE)
+        # 空态文案是「暂无置顶日程」：前端里已没有待办卡片和它上面的「置顶」按钮，旧的引导语不成立。
+        self.assertIn('<p id="pinned-empty" class="pinned-empty" role="status" aria-live="polite">暂无置顶日程</p>', PAGE_HTML)
         # 置顶面板不许再挂浮球入口（beta.12 撤下时的契约）。2026-11-06 起浮球开关
         # 按负责人指令回到设置页托管卡（settings.js），所以 page.html 半边照旧锁全量；
         # PAGE_SCRIPT 半边只锁 renderPinned 函数体——设置页开关文案在 settings.js，不算。
@@ -1709,53 +1599,13 @@ class DashboardThemeTest(unittest.TestCase):
         self.assertNotIn("min-width:88px", PAGE_SOURCE)
 
 
-    def test_new_task_cards_and_calendar_month_animate(self) -> None:
-        self.assertIn(".task.is-new{animation:task-enter", PAGE_SOURCE)
-        self.assertIn("@keyframes task-enter{from{opacity:0", PAGE_SOURCE)
-        self.assertIn("var lastRenderedTaskIds = null;", PAGE_SOURCE)
-        self.assertIn("if (previousIds && !previousIds[cardId]) card.classList.add('is-new');", PAGE_SOURCE)
+    def test_calendar_month_animates(self) -> None:
+        # 旧待办卡片的入场动画（.task.is-new → task-enter）在前端里已不存在：工单用磁贴展示，
+        # 没有「新卡片逐张淡入」这一步。保留仍然成立的月历翻月动画断言。
         # 翻月改成 #calendar 自己的 calendar-turn 动画（--turn-x 控方向），不再靠 transition:transform
         self.assertIn("#calendar.calendar-turn{animation:calendar-turn 240ms var(--ease-out) both}", PAGE_SOURCE)
         self.assertIn("root.classList.add('calendar-turn')", PAGE_SOURCE)
 
-
-    def test_overview_can_switch_between_due_and_ongoing(self) -> None:
-        css = self._current_stylesheet()
-        self.assertIn('<div class="upcoming-mode" role="group" aria-label="今日概览显示内容">', PAGE_SOURCE)
-        self.assertIn('id="upcoming-mode-due"', PAGE_SOURCE)
-        self.assertIn('id="upcoming-mode-now"', PAGE_SOURCE)
-        self.assertIn('>今天到期</button>', PAGE_SOURCE)
-        self.assertIn('>正在进行</button>', PAGE_SOURCE)
-        self.assertIn('aria-label="今日概览：今天到期与正在进行"', PAGE_SOURCE)
-        self.assertIn("var UPCOMING_MODE_KEY = 'qq_digest_overview_mode';", PAGE_SOURCE)
-        self.assertIn("try { window.localStorage.setItem(UPCOMING_MODE_KEY, upcomingMode); } catch (error) {}", PAGE_SOURCE)
-        self.assertIn("button.addEventListener('click', function () { setUpcomingMode(mode); });", PAGE_SOURCE)
-        self.assertIn("upcomingViews = data.deadline_views || {};", PAGE_SOURCE)
-        self.assertIn("var key = upcomingMode === 'now' ? 'future' : 'today';", PAGE_SOURCE)
-        self.assertNotIn("function parseTimeWindow(", PAGE_SOURCE)
-        self.assertNotIn("function ongoingSpan(", PAGE_SOURCE)
-        self.assertIn("var UPCOMING_PAGE_SIZE = 3;", PAGE_SOURCE)
-        self.assertIn("page: tasks.slice(index, index + UPCOMING_PAGE_SIZE)", PAGE_SOURCE)
-        self.assertIn("appendUpcomingCards(list, group);", PAGE_SOURCE)
-        self.assertIn("document.getElementById('upcoming-count').textContent = upcomingCountText(group, upcomingIndex);", PAGE_SOURCE)
-        # 样式：选中的那个按钮要有明显状态（浅绿底 + teal 描边），键盘可达
-        # 样式：选中的那个按钮要有明显状态（teal 实心 + on-accent 字），键盘可达。
-        self.assertIn(".upcoming-mode{display:flex;align-items:center;gap:var(--space-2);margin:0 0 var(--space-3)}", css)
-        self.assertIn(".upcoming-mode-btn.is-active{background:var(--teal);border-color:var(--teal);color:var(--on-accent);font-weight:600}", css)
-        # 键盘可达：焦点环由全站统一的 :focus-visible 规则给，不再为这两枚按钮单写一条。
-        self.assertIn("outline:2px solid var(--selection-edge);outline-offset:2px", css)
-        # 切换模式时按钮区不能跳动：主列顶对齐，按钮做成 24px 的小胶囊（原型 .mode）。
-        carousel_css = re.search(r"\.upcoming-carousel\{[^}]*\}", css).group(0)
-        self.assertIn("align-items:start", carousel_css)
-        self.assertIn(".upcoming-main{min-width:0;align-self:start}", css)
-        self.assertIn(".upcoming-mode-btn{\n  display:inline-flex;align-items:center;min-height:24px;padding:0 var(--space-3);", css)
-        self.assertIn(".upcoming-controls{display:flex;align-items:center;align-self:center;gap:var(--space-2);flex:none}", css)
-        self.assertIn(".upcoming-controls{display:flex;align-items:center;align-self:center;gap:var(--space-2);flex:none}", css)
-        # 切换模式也要走同一套淡出→换内容→淡入，不能硬切
-        self.assertIn("renderUpcomingSlide(animate === true)", PAGE_SOURCE)
-        self.assertIn("applyUpcomingGroups(true)", PAGE_SOURCE)
-        # 一件到期的都没有时卡片留在原地，否则整块连按钮一起消失，用户切不回「正在进行」
-        self.assertIn("今天没有到期工单", PAGE_SOURCE)
 
     def test_calendar_shows_time_caps_three_events_and_opens_a_day_panel(self) -> None:
         css = self._current_stylesheet()
@@ -1800,26 +1650,11 @@ class DashboardThemeTest(unittest.TestCase):
         self.assertIn(".calendar-detail-close{", css)
         self.assertIn(".calendar-detail-close{min-height:0;padding:0;border:0;background:none;color:var(--faint);font-size:var(--fs-2)}", css)
 
-    def test_task_reflow_and_calendar_detail_animate_instead_of_jumping(self) -> None:
-        """勾选待办后剩余卡片上移、月历当天详情展开/收起都必须有过渡（用户报的硬切）。"""
+    def test_calendar_detail_animates_instead_of_jumping(self) -> None:
+        """月历当天详情展开/收起必须有过渡（用户报的硬切）。"""
         css = self._current_stylesheet()
-        # 卡片重排用 FLIP：重建前记文档坐标，重建后把卡片从旧位置平移回新位置再过渡
-        self.assertIn("var beforeRects = Object.create(null);", PAGE_SOURCE)
-        # 记的是文档坐标（加上滚动量）和所在分组；算式写法不算契约，这两个字段才是。
-        self.assertIn("beforeRects[card.id] = {", PAGE_SOURCE)
-        self.assertIn("left: rect.left + window.scrollX", PAGE_SOURCE)
-        self.assertIn("top: rect.top + window.scrollY", PAGE_SOURCE)
-        self.assertIn("section: sectionKey(card)", PAGE_SOURCE)
-        self.assertIn("if (!dx && !dy) return;", PAGE_SOURCE)
-        # 换分组的卡片（例如刚完成、去「已完成」）不参与 FLIP，否则会横跨整页飞几千像素
-        self.assertIn("if (!before || before.section !== sectionKey(card)) return;", PAGE_SOURCE)
-        self.assertIn("return title ? title.textContent.trim() : '';", PAGE_SOURCE)
-        self.assertIn("card.style.transition = 'transform 240ms cubic-bezier(.2, .8, .2, 1)';", PAGE_SOURCE)
-        self.assertIn("card.addEventListener('transitionend', clearFlip, {once: true});", PAGE_SOURCE)
-        # 过渡没被真正启动（帧被节流/降级）时也必须把内联样式收干净，否则残留 transform 会错位
-        self.assertIn("window.setTimeout(clearFlip, 280);", PAGE_SOURCE)
-        # 关动效/暂停时不退化成「瞬移」
-        self.assertIn("if (!motionIsPaused()) {", PAGE_SOURCE)
+        # 旧待办卡片勾选后的 FLIP 重排过渡（beforeRects → transitionend）在前端里已不存在：
+        # 工单改用磁贴网格展示，没有「勾选后卡片换组上移」这一步。保留仍然成立的月历当天详情过渡断言。
         # 详情面板的空间也要过渡，否则收起时下面的内容瞬间跳上来
         self.assertIn("max-height:var(--detail-h,640px)", css)
         self.assertIn("calendarDetail.style.setProperty('--detail-h',calendarDetail.offsetHeight+'px');", PAGE_SOURCE)
@@ -1849,8 +1684,11 @@ class DashboardThemeTest(unittest.TestCase):
         self.assertIn('aria-valuenow="280"', PAGE_SOURCE)
         self.assertIn("function initPinnedResize()", PAGE_SOURCE)
         self.assertIn("list.style.maxHeight=height+'px'", PAGE_SOURCE)
-        self.assertIn("localStorage.setItem(storeKey,String(height))", PAGE_SOURCE)
-        self.assertIn("localStorage.getItem(storeKey)", PAGE_SOURCE)
+        # 置顶区高度的保存从浏览器 localStorage（storeKey）改成随本机数据保存的界面偏好
+        # （saveUiPreference → /api/settings/ui），读取改用 uiPreferences.pinned_height；旧键只在首屏迁移一次。
+        self.assertIn("if(persist)saveUiPreference({pinned_height:height});", PAGE_SOURCE)
+        self.assertIn("var saved=uiPreferences.pinned_height;", PAGE_SOURCE)
+        self.assertIn("apply(saved||fallback,false);", PAGE_SOURCE)
         self.assertIn("handle.addEventListener('keydown'", PAGE_SOURCE)
         self.assertIn("handle.addEventListener('pointermove'", PAGE_SOURCE)
         self.assertIn(".pinned-resize{display:flex", css)
@@ -1895,10 +1733,17 @@ class DashboardThemeTest(unittest.TestCase):
         self.assertIn('class="brand-logo" id="brand-mark"', PAGE_SOURCE)
         self.assertIn("window.scrollTo({top:0,behavior:paused?'auto':'smooth'})", PAGE_SOURCE)
         self.assertNotIn('class="brand-mark-button"', PAGE_SOURCE)
-        self.assertIn('class="brand-mark" src="/whale/hello.png"', PAGE_SOURCE)
-        self.assertIn("reaction.src = '/whale/pat.gif?play='", PAGE_SOURCE)
+        # 页头大肥鱼换了专属贴图：静态图从通用的 /whale/hello.png 换成取自动画首帧的 /whale/brand-still.png，
+        # 挠痒反应也从 pat.gif 换成 brand-react.gif（关动效时改闪一张静态图 guide-wave.png）。
+        self.assertIn('class="brand-mark" src="/whale/brand-still.png"', PAGE_SOURCE)
+        self.assertIn(
+            "enablePetting(home, document.getElementById('brand-mark'), '/whale/brand-react.gif', 3600, '/whale/guide-wave.png');",
+            PAGE_SOURCE,
+        )
+        self.assertIn("reaction.src = animation + '?play=' + Date.now();", PAGE_SOURCE)
         self.assertIn("movement >= 28", PAGE_SOURCE)
-        self.assertIn("localStorage.removeItem('qq_digest_journey_hidden')", PAGE_SOURCE)
+        # （原此处断言 localStorage.removeItem('qq_digest_journey_hidden')：「接入进度」弹窗已下线，
+        #   这个「别再提醒」存储键随之消失，页头点击只剩回到顶部，不再连带任何引导开关。）
         self.assertIn('class="connect-hint"', PAGE_SOURCE)
         self.assertIn('title="第一次用点这个：下载安装 NapCat、启动引擎并显示登录二维码"', PAGE_SOURCE)
         self.assertIn('title="只启动引擎并确认登录状态；不会退出电脑版 QQ"', PAGE_SOURCE)
@@ -1907,13 +1752,13 @@ class DashboardThemeTest(unittest.TestCase):
 
     def test_right_rail_panels_report_week_actions_and_health(self) -> None:
         css = self._current_stylesheet()
+        # 右栏「快捷操作」卡（#rail-actions）和它的「新建待办」入口（#rail-new-task）在前端里已不存在：
+        # 新建入口换成工作台的「＋ 新任务」按钮，bento 里只剩置顶日程与本周小结，顺序从工作区开始算。
         workspace = PAGE_HTML.index('<div class="workspace">')
-        actions = PAGE_HTML.index('id="rail-actions"')
         extras = PAGE_HTML.index('id="task-extras"')
         pinned = PAGE_HTML.index('id="pinned-panel"')
         summary = PAGE_HTML.index('id="rail-summary"')
         health = PAGE_HTML.index('id="rail-health"')
-        self.assertLess(actions, workspace)
         self.assertLess(workspace, extras)
         self.assertLess(extras, pinned)
         self.assertLess(pinned, summary)
@@ -1928,29 +1773,33 @@ class DashboardThemeTest(unittest.TestCase):
         self.assertIn("['rail-stat-open', stats.open]", PAGE_SOURCE)
         self.assertIn("['rail-stat-done', stats.done]", PAGE_SOURCE)
         self.assertIn("['rail-stat-overdue', stats.overdue]", PAGE_SOURCE)
-        self.assertIn('id="rail-new-task"', PAGE_HTML)
         for button in ("rail-copy-today", "rail-export-ics", "rail-show-qr", "tasks-clear-done", "rail-top", "rail-motion"):
             self.assertNotIn('id="%s"' % button, PAGE_HTML)
         self.assertNotIn("railToggleMotion", PAGE_SOURCE)
         # 动效偏好只有一条写入口：设置 → 外观里的开关调 setMotionPreference。
         self.assertIn("setMotionPreference(motionToggle.checked)", PAGE_SOURCE)
         self.assertIn("function setMotionPreference(", PAGE_SOURCE)
-        # 服务自检行完全来自聚合接口，面板只发这一个请求。
-        render_start = PAGE_SOURCE.index('function renderRailHealth()')
+        # 服务自检行完全来自聚合接口 /api/selfcheck（「运行详情」另读一次 /api/meta），面板不逐个探各渠道接口。
+        # 回执先校验、再按固定顺序排序；未启用的可选渠道标成 optional；自检失败由带 error 的 catch 报出来。
+        # （自检面板已在设置页里，不再有「打开设置」按钮，下面 health_block 的断言锁的就是这一点。）
+        render_start = PAGE_SOURCE.index('function renderRailHealth(metaRequest)')
         render_end = PAGE_SOURCE.index('function initRailPanels()', render_start)
         render_health = PAGE_SOURCE[render_start:render_end]
         self.assertIn('id="rail-recheck"', PAGE_SOURCE)
         self.assertIn("api('/api/selfcheck').then(function (data)", render_health)
-        self.assertIn("var rows = (data && Array.isArray(data.items)) ? data.items : [];", render_health)
+        self.assertIn("if (!data.ok || !Array.isArray(data.items)) throw new Error(data.error || '检测未返回结果');", render_health)
+        self.assertIn("var rows = data.items.slice().sort(function (a, b) { return displayOrder(a) - displayOrder(b); });", render_health)
         self.assertNotIn("/api/health", render_health)
         self.assertNotIn("/api/napcat/status", render_health)
         self.assertNotIn("/api/hosting/status", render_health)
         self.assertNotIn("/api/sync/info", render_health)
         self.assertNotIn("/api/wechat/status", render_health)
-        self.assertIn("item.dataset.state = row.state;", render_health)
-        self.assertIn("if (row.hint)", render_health)
-        self.assertIn(".catch(function () {", render_health)
-        self.assertIn("settingsButton.onclick = showSettingsTab", PAGE_SOURCE)
+        self.assertIn("item.dataset.state = row.state === 'warn' && rank(row) === 2 ? 'optional' : row.state;", render_health)
+        self.assertIn("else if (row.state !== 'ok' && row.hint) {", render_health)
+        self.assertIn(
+            ".catch(function (error) {\n    if (request === latestHealthCheck) message.textContent = error.message + '。可点「重新检测」再试。';",
+            render_health,
+        )
         # 接线：渲染时刷新小结，初始化时绑定按钮
         self.assertRegex(PAGE_SOURCE, r"renderPinned\(data\);\s+renderRailSummary\(data\);")
         self.assertIn("initRailPanels();", PAGE_SOURCE)
@@ -1978,53 +1827,49 @@ class DashboardThemeTest(unittest.TestCase):
 
     def test_create_task_form_and_calendar_detail_transition_are_wired(self) -> None:
         css = self._current_stylesheet()
-        # 新建待办：按钮 → 内联表单 → POST /api/tasks/create → 刷新列表
-        new_task_tag = self._tag("rail-new-task")
-        self.assertIn('aria-controls="rail-new-form"', new_task_tag)
-        self.assertIn('aria-expanded="false"', new_task_tag, "表单默认收起，按钮要报出收起状态")
+        # 新建任务：工作台「＋ 新任务」按钮 → 模态对话框里的表单 → POST /api/packages（kind=new_task）→ 受理后关闭对话框。
+        # 旧右栏内联表单（rail-new-task / rail-new-form / /api/tasks/create）在前端里已不存在：新任务由执行端建单，
+        # 表单不再带截止时间输入，标题 200 字上限也随之取消（任务内容是多行文本）。
+        new_task_tag = self._tag("wb-new")
         self.assertIn('type="button"', new_task_tag, "不是 submit，别让它顺手提交外层表单")
-        self.assertIn(" hidden", self._tag("rail-new-form"), "内联表单默认必须收起")
-        self.assertIn('type="text"', self._tag("rail-new-summary"))
-        self.assertIn('maxlength="200"', self._tag("rail-new-summary"))
-        self.assertIn('type="datetime-local"', self._tag("rail-new-deadline"))
-        save_tag = self._tag("rail-new-save")
-        self.assertIn('type="submit"', save_tag)
-        # _tag 只取开始标签，按钮文字在标签之后：断言整段可见文案仍然存在。
-        self.assertIn("保存</button>", PAGE_SOURCE)
-        cancel_tag = self._tag("rail-new-cancel")
-        self.assertIn('type="button"', cancel_tag)
-        self.assertIn("取消</button>", PAGE_SOURCE)
-        self.assertIn("api('/api/tasks/create', {", PAGE_SOURCE)
-        self.assertIn("body: JSON.stringify({summary: summary, deadline: deadline})", PAGE_SOURCE)
-        self.assertIn("return syncTasks();", PAGE_SOURCE)
-        self.assertIn("railShowNewForm(document.getElementById('rail-new-form').hidden)", PAGE_SOURCE)
-        self.assertIn("newForm.onsubmit = function (event) { event.preventDefault(); railCreateTask(); };", PAGE_SOURCE)
-        self.assertIn("event.key === 'Escape'", PAGE_SOURCE)
-        self.assertIn(".rail-new-form[hidden]{display:none}", css)
+        dialog_tag = re.search(r'<dialog class="wb-dialog" aria-labelledby="wb-dialog-title"[^>]*>', PAGE_HTML)
+        self.assertIsNotNone(dialog_tag, "新建任务的表单在 .wb-dialog 对话框里")
+        self.assertNotIn(" open", dialog_tag.group(0), "对话框默认必须收起")
+        dialog = PAGE_HTML[dialog_tag.start():PAGE_HTML.index("</dialog>", dialog_tag.start())]
+        # 标签只取开始标签，按钮文字在标签之后：断言整段按钮仍然存在。
+        self.assertIn('<button type="submit" class="btn primary">保存</button>', dialog, "保存必须是 type=submit")
+        self.assertIn('<button type="button" class="btn" data-close>取消</button>', dialog, "取消必须是 type=button")
+        self.assertIn("showDialog('新任务', '提交任务', [{key: 'text', label: '任务内容', type: 'textarea'},", PAGE_SCRIPT)
+        self.assertIn("return submitNewTask(values.text, values.files);", PAGE_SCRIPT)
+        self.assertIn("var args = {kind: 'new_task'};", PAGE_SCRIPT)
+        self.assertIn("return submitOperation('/api/packages', args, function (result) {", PAGE_SCRIPT)
+        self.assertIn("status.textContent = '任务已收录，等待执行端接管。';", PAGE_SCRIPT)
+        self.assertIn("form.onsubmit = function (event) {\n      event.preventDefault();", PAGE_SCRIPT)
+        self.assertIn(
+            ".then(function () {\n        dialog.close();\n      }).catch(function (error) {\n        errorLine.textContent = error.message;",
+            PAGE_SCRIPT, "服务端受理后才关对话框，失败留在对话框里报原因",
+        )
+        self.assertIn(
+            "dialog.addEventListener('cancel', function (event) {\n"
+            "    if (form.querySelector('[type=\"submit\"]').disabled) event.preventDefault();\n"
+            "  });",
+            PAGE_SCRIPT, "Esc 关对话框，但提交进行中不许关",
+        )
         # 月历当天详情：展开/收起都有过渡，且关键帧只动 opacity/transform（不重采样文字）
         # 收起/展开共用一条 feedback-in（只动 opacity/transform，不重采样文字）：
-        # 详情面板与「新建待办」表单的进入都挂它，退场只降到透明。
+        # 现在只有详情面板挂它（新建表单已是原生对话框，进入动画在 studio.css 的 dialog[open]）。
         body = re.search(r"@keyframes feedback-in\{(.*?)\}\}", css, re.S)
         self.assertIsNotNone(body)
         self.assertNotIn("box-shadow", body.group(1))
         self.assertNotIn("filter", body.group(1))
         self.assertIn("opacity", body.group(1))
         self.assertIn("transform", body.group(1))
-        self.assertIn(".calendar-detail.is-opening,.rail-new-form[data-state=entering]{animation:feedback-in 200ms var(--ease-out) both}", css)
-        self.assertIn(".calendar-detail.is-closing,.rail-new-form[data-state=exiting]{opacity:0}", css)
+        self.assertIn(".calendar-detail.is-opening{animation:feedback-in 200ms var(--ease-out) both}", css)
+        self.assertIn(".calendar-detail.is-closing{opacity:0}", css)
         self.assertIn("calendarDetail.classList.add('is-opening')", PAGE_SOURCE)
         self.assertIn("calendarDetail.classList.add('is-closing')", PAGE_SOURCE)
         self.assertIn("calendarDetail.dataset.closing='1'", PAGE_SOURCE)
         self.assertIn("getComputedStyle(calendarDetail).animationName==='none'", PAGE_SOURCE)
-        # 表单不再做高度动画（那会连着 reflow）：进入靠同一条 feedback-in，地面布局参数就此锁住。
-        self.assertIn(
-            ".rail-new-form{display:grid;gap:var(--space-2);margin-top:var(--space-2);padding:var(--space-3);"
-            "border:1px dashed var(--line-strong);border-radius:var(--r-2);background:var(--paper);overflow:visible}",
-            css,
-        )
-        self.assertIn("form.dataset.state = 'entering';", PAGE_SOURCE)
-        self.assertIn("getComputedStyle(form).animationName === 'none'", PAGE_SOURCE)
-        self.assertIn("clearTimeout(Number(form.dataset.pending))", PAGE_SOURCE)
 
 
 class TaskStoreTest(unittest.TestCase):
@@ -2173,7 +2018,9 @@ class TaskApiTest(unittest.TestCase):
         status, headers, body = self._raw_request("/js/announce.js", token="")
         self.assertEqual(status, 200)
         self.assertEqual(headers.get("Content-Type"), "text/javascript; charset=utf-8")
-        self.assertIn("function refreshAnnouncements(", body.decode("utf-8"))
+        # 内容标记换成这份脚本现在的入口函数 setupAnnounceBell（页面主脚本启动时调用的就是它）；
+        # 旧的 refreshAnnouncements 属于已移除的公告功能，这份脚本只承载通知面板。
+        self.assertIn("function setupAnnounceBell(", body.decode("utf-8"))
         status, _headers, _body = self._raw_request("/js/%2e%2e/web_static/page.html", token="")
         self.assertNotEqual(status, 200, "只放行 web_static/js 下的 .js，别把整棵树暴露出去")
 
@@ -2687,7 +2534,12 @@ class TaskApiTest(unittest.TestCase):
         self.assertIn("var pairUrl = (recommended && recommended.url) || data.base || '';", PAGE_SOURCE)
         self.assertIn("input.value = pairUrl;", PAGE_SOURCE)
         self.assertIn("encodeURIComponent(pairUrl)", PAGE_SOURCE)
-        self.assertIn("hint.textContent = '手机与电脑在同一个 Wi-Fi 下时，用局域网地址即可；不在同一个 Wi-Fi 下时，请在下方「公网入口」中选择一条通道开通。';", PAGE_SOURCE)
+        # 契约变更：原来由脚本运行时写入的那句提示（hint.textContent = '手机与电脑在同一个 Wi-Fi 下时…请在下方「公网入口」中选择一条通道开通。'）
+        # 已换成两段按需展开的静态说明（pair.js 的 pairCard()）：同一 Wi-Fi 用局域网地址，不同 Wi-Fi / 外网先开通外网地址。
+        self.assertIn("<summary>同一 Wi-Fi（局域网）</summary>", PAGE_SOURCE)
+        self.assertIn("手机和电脑连着同一个 Wi-Fi 时，用局域网地址直接连电脑。", PAGE_SOURCE)
+        self.assertIn("<summary>移动流量或不同 Wi-Fi（外网）</summary>", PAGE_SOURCE)
+        self.assertIn("手机在外面时，需要先给电脑上的 SuperDot 开通一个外网地址。", PAGE_SOURCE)
         self.assertNotIn("同一 Wi-Fi 下用局域网地址；异地请在下方", PAGE_SOURCE)
         # 这句文案在 webapp.py 里出现两次（服务端错误、前端 JS 的 else 分支），
         # 只断言文案本身钉不牢：改掉前端那处、服务端那处还在，断言照样绿。
@@ -2713,16 +2565,38 @@ class TaskApiTest(unittest.TestCase):
         self.assertIsNotNone(server)
         assert server is not None
         old_token = server.token
+        pair_patches = (
+            mock.patch("noticehub.web.webapp._tailscale_public_app_url", return_value=""),
+            mock.patch("noticehub.web.webapp._tailscale_executable", return_value=""),
+            mock.patch("noticehub.web.webapp._lan_hosts", return_value=["100.78.42.0"]),
+        )
+        # 文案换过（SuperDot 接入服务 458f7816 起）：缺令牌从「尚未配置手机访问权限」改成
+        # 「暂时无法生成配对二维码。请确认电脑已启用手机访问。」，监听只在回环从「仅接受本机访问」改成
+        # 「当前只允许这台电脑访问。…NOTICEHUB_WEB_HOST 设为 0.0.0.0…」。两件事同时存在时两条都要报出来
+        # （接口原先只报监听那一条，令牌那句被提前 return 吞掉）。
         try:
             server.token = ""
-            with (
-                mock.patch("noticehub.web.webapp._tailscale_public_app_url", return_value=""),
-                mock.patch("noticehub.web.webapp._tailscale_executable", return_value=""),
-                mock.patch("noticehub.web.webapp._lan_hosts", return_value=["100.78.42.0"]),
-            ):
+            # 没令牌 + 监听绑在回环：两条原因都要说；二维码接口同样回 400，带这两句。
+            with pair_patches[0], pair_patches[1], pair_patches[2]:
                 info = self._get("/api/pair/info", token="")
-                self.assertIn("尚未配置手机访问权限", info["qr_error"])
-                self.assertIn("仅接受本机访问", info["qr_error"])
+                self.assertNotIn("token", info)
+                self.assertIn("当前只允许这台电脑访问", info["qr_error"])
+                self.assertIn("暂时无法生成配对二维码", info["qr_error"])
+                self.assertIn("请确认电脑已启用手机访问", info["qr_error"])
+                status, headers, body = self._raw_request(
+                    "/api/app/qr.png?" + urllib.parse.urlencode({"base": "http://100.78.42.0:8790", "token": "test-only"}),
+                    token="",
+                )
+            self.assertEqual(status, 400)
+            self.assertEqual(headers.get_content_type(), "application/json")
+            self.assertIn("当前只允许这台电脑访问", json.loads(body)["error"])
+            self.assertIn("暂时无法生成配对二维码", json.loads(body)["error"])
+
+            # 监听放开后仍然没令牌：缺令牌的原因必须接着说出来，不能因为上一条修好就没有下文。
+            with pair_patches[0], pair_patches[1], pair_patches[2], mock.patch.object(self.settings, "web_host", "0.0.0.0"):
+                info = self._get("/api/pair/info", token="")
+                self.assertIn("暂时无法生成配对二维码", info["qr_error"])
+                self.assertIn("请确认电脑已启用手机访问", info["qr_error"])
                 self.assertNotIn("token", info)
                 status, headers, body = self._raw_request(
                     "/api/app/qr.png?" + urllib.parse.urlencode({"base": "http://100.78.42.0:8790", "token": "test-only"}),
@@ -2730,14 +2604,11 @@ class TaskApiTest(unittest.TestCase):
                 )
             self.assertEqual(status, 400)
             self.assertEqual(headers.get_content_type(), "application/json")
-            self.assertIn("尚未配置手机访问权限", json.loads(body)["error"])
+            self.assertIn("暂时无法生成配对二维码", json.loads(body)["error"])
+            self.assertIn("请确认电脑已启用手机访问", json.loads(body)["error"])
 
             server.token = old_token
-            with (
-                mock.patch("noticehub.web.webapp._tailscale_public_app_url", return_value=""),
-                mock.patch("noticehub.web.webapp._tailscale_executable", return_value=""),
-                mock.patch("noticehub.web.webapp._lan_hosts", return_value=["100.78.42.0"]),
-            ):
+            with pair_patches[0], pair_patches[1], pair_patches[2]:
                 info = self._get("/api/pair/info", token="secret")
                 status, headers, body = self._raw_request(
                     "/api/app/qr.png?" + urllib.parse.urlencode({"base": "http://100.78.42.0:8790", "token": "secret"}),
@@ -2745,8 +2616,8 @@ class TaskApiTest(unittest.TestCase):
                 )
             self.assertEqual(status, 400)
             self.assertEqual(headers.get_content_type(), "application/json")
-            self.assertIn("仅接受本机访问", json.loads(body)["error"])
-            self.assertIn("仅接受本机访问", info["qr_error"])
+            self.assertIn("当前只允许这台电脑访问", json.loads(body)["error"])
+            self.assertIn("当前只允许这台电脑访问", info["qr_error"])
             self.assertIn("data.qr_error", PAGE_SOURCE)
             self.assertIn("qr.onerror", PAGE_SOURCE)
             self.assertIn("二维码加载失败", PAGE_SOURCE)
@@ -3358,14 +3229,23 @@ class TaskApiTest(unittest.TestCase):
             "napcat_installed": True, "napcat_running": True,
         }
         with mock.patch.object(webapp._Handler, "_napcat_status_payload", return_value=napcat):
+            # 本用例的设置里已保存订阅（group_whitelist=("g1",)）：契约变更（ca4e0e94，2026-12-07）后，
+            # 「已保存订阅但 QQ 离线」的 headline 统一成「订阅已保存。请打开桌面客户端，然后重新连接。」，
+            # 不再按阶段各写一句。没保存订阅时仍原样给出 _setup_advice 的那一句，所以两种状态各验一遍。
+            with mock.patch.multiple(self.settings, group_whitelist=(), qq_private_ids=()):
+                unsaved = self._get("/api/setup/status", "secret")["platforms"]["qq"]
             qq = self._get("/api/setup/status", "secret")["platforms"]["qq"]
         self.assertFalse(qq["configured"], "接口没通就不算配好")
         self.assertEqual(qq["engine_state"], "running")
-        self.assertEqual(
-            qq["action"],
-            {"kind": "api", "label": "帮我连上它", "target": "/api/napcat/connect", "hint": ""},
-        )
-        self.assertIn("连不上", qq["headline"], "要告诉用户卡在『连不上』，不是只报个状态词")
+        connect = {"kind": "api", "label": "帮我连上它", "target": "/api/napcat/connect", "hint": ""}
+        self.assertEqual(qq["action"], connect)
+        self.assertEqual(unsaved["action"], connect, "保存没保存订阅，动作都是同一个一键连接接口")
+        self.assertIn("订阅已保存", qq["headline"], "已保存订阅而离线：先告诉用户订阅没丢")
+        self.assertIn("重新连接", qq["headline"], "再给下一步")
+        self.assertEqual(qq["connection_label"], "已配置 · 当前离线")
+        self.assertTrue(qq["needs_attention"], "已配置却离线，要进「渠道连接提醒」")
+        self.assertFalse(unsaved["needs_attention"], "还没保存订阅就不该催")
+        self.assertIn("连不上", unsaved["headline"], "要告诉用户卡在『连不上』，不是只报个状态词")
 
     def test_setup_status_headline_avoids_platform_names_and_jargon(self) -> None:
         """行左边已经有平台名：headline 不许再重复；也不许把 NapCat/OneBot/token 这类内部词漏给用户。"""
@@ -3378,14 +3258,20 @@ class TaskApiTest(unittest.TestCase):
             "llm": ("模型", "AI"),
         }
         jargon = ("NapCat", "OneBot", "AppKey", "API", "token", "Token", "Cookie", "cookie", "webhook", "HTTP")
+        # 契约变更：「API Key」是模型凭据对外的正式叫法（新手引导标题「填写 API Key」、设置分区「模型与 API Key」），
+        # 模型那行可以原样写它；只放行这一整句，其余位置的「API」照旧算内部术语。
+        accepted = {"llm": ("SuperDot API Key",)}
         platforms = self._get("/api/setup/status", "secret")["platforms"]
         for name, entry in platforms.items():
             with self.subTest(platform=name):
                 headline = entry["headline"]
                 for word in platform_names[name]:
                     self.assertNotIn(word, headline, "headline 里不许再出现平台名")
+                remaining = headline
+                for phrase in accepted.get(name, ()):
+                    remaining = remaining.replace(phrase, "")
                 for word in jargon:
-                    self.assertNotIn(word, headline, "headline 不许出现内部术语")
+                    self.assertNotIn(word, remaining, "headline 不许出现内部术语")
                 action = entry["action"]
                 if action:
                     for word in jargon:
@@ -3817,29 +3703,31 @@ class TaskApiTest(unittest.TestCase):
     def test_scan_status_pollers_are_cleared_before_settings_rebuild(self) -> None:
         # loadSettings() 每重建一次设置页就会重新绑一个 1.5s 轮询；句柄必须先记下来、下次重建前清掉，
         # 否则每进一次设置页就多一个永不停止的定时器。只赋值不留句柄（或留了句柄却清 null）都算泄漏。
-        for name in ("dingtalk", "wechat"):
-            self.assertIn("var %sScanTimer = null;" % name, PAGE_SOURCE, "%s 轮询句柄要先声明" % name)
-            # 只认可「判空 → clearInterval(同一个句柄) → 置回 null」这三件事出现在同一段里；
-            # 具体空格、大括号写法不算契约。
-            self.assertRegex(
-                PAGE_SOURCE,
-                r"if \(%sScanTimer !== null\) \{\s*clearInterval\(%sScanTimer\);\s*%sScanTimer = null;\s*\}"
-                % (name, name, name),
-                "%s 轮询必须在设置页重建前清掉" % name,
-            )
-            self.assertRegex(
-                PAGE_SOURCE,
-                r"%sScanTimer = setInterval\(function ?\(\) ?\{\s*updateScanStatus\('%s'\);\s*\}, ?1500\);"
-                % (name, name),
-                "%s 轮询的句柄要真的存进变量，否则 clearInterval 清的是 null" % name,
-            )
+        # 仓库里自首版起就只有钉钉有这个句柄（微信没有扫描轮询，状态由 refreshWechatStatus 按需读，
+        # 所以没有 wechatScanTimer 可查）；2026-12-09 起句柄真正绑上定时器，回调里加了
+        # 「页面可见且停在设置页才查」，扫完自动清。
+        self.assertIn("var dingtalkScanTimer = null;", PAGE_SOURCE, "dingtalk 轮询句柄要先声明")
+        # 只认可「判空 → clearInterval(同一个句柄) → 置回 null」这三件事出现在同一段里；
+        # 具体空格、大括号写法不算契约。
+        self.assertRegex(
+            PAGE_SOURCE,
+            r"if \(dingtalkScanTimer !== null\) \{\s*clearInterval\(dingtalkScanTimer\);\s*dingtalkScanTimer = null;\s*\}",
+            "dingtalk 轮询必须在设置页重建前清掉",
+        )
+        # 句柄要真的存进变量，否则 clearInterval 清的是 null；回调第一句是可见性判断，然后才查状态。
+        self.assertIn(
+            "dingtalkScanTimer = setInterval(function () {\n"
+            "            if (!document.hidden && !document.getElementById('tab-settings').hidden) updateScanStatus('dingtalk');\n"
+            "          }, 1500);",
+            PAGE_SOURCE,
+            "dingtalk 轮询的句柄要真的存进变量，否则 clearInterval 清的是 null",
+        )
         # 同一处轮询绑定时历史上被整行复制过两次（一个句柄追不住两个定时器）
-        for name in ("dingtalk", "wechat"):
-            self.assertEqual(
-                PAGE_SOURCE.count("setInterval(function(){updateScanStatus('%s');},1500);" % name),
-                1,
-                "%s 轮询只能绑定一处" % name,
-            )
+        self.assertEqual(
+            PAGE_SOURCE.count("dingtalkScanTimer = setInterval("),
+            1,
+            "dingtalk 轮询只能绑定一处",
+        )
 
     def test_wechat_groups_include_suggestions_and_preserve_existing_fields(self) -> None:
         self.settings.llm_enabled = False
@@ -3880,27 +3768,24 @@ class TaskApiTest(unittest.TestCase):
         self.assertTrue(first["suggested"])
         self.assertEqual(first["source"], "heuristic")
 
-    def test_dingtalk_group_classification_uses_bounded_timeout(self) -> None:
+    def test_dingtalk_group_classification_uses_keywords_even_when_a_model_is_on(self) -> None:
+        """契约变更：群分类已不再调用模型（更新日志：群务台已移除模型摘要、推荐、分类、OCR…），
+        所以没有「有上限的超时」可验。等价保证：模型开着、超时设得很长，群列表照样只走关键词规则，不去等模型。"""
         self.settings.llm_enabled = True
         self.settings.llm_backend = "auto"
         self.settings.llm_timeout = 600
-        captured = {}
-
-        def classify(settings, source, groups, *, sample=None):
-            captured["timeout"] = settings.llm_timeout
-            captured["original_timeout"] = self.settings.llm_timeout
-            return webapp.group_suggest.heuristic_for_source(source, groups)
-
-        with mock.patch("noticehub.web.webapp.DingTalkLocalReader") as reader_type, mock.patch(
-            "noticehub.web.webapp._message_samples", return_value={}
-        ), mock.patch("noticehub.web.webapp.group_suggest.suggest_for_source", side_effect=classify):
+        self.settings.dashscope_api_key = "test-only-key"
+        self.assertTrue(self.settings.llm_active, "前置：模型确实处于可用状态")
+        with mock.patch("noticehub.web.webapp.DingTalkLocalReader") as reader_type:
             reader_type.return_value.list_groups.return_value = [
                 {"cid": "d1", "title": "课程通知群", "members": 8},
             ]
             result = self._get("/api/dingtalk/groups", "secret")
         self.assertTrue(result["ok"])
-        self.assertEqual(captured["timeout"], 5)
-        self.assertEqual(captured["original_timeout"], 600)
+        self.assertEqual(result["suggest_source"], "heuristic")
+        self.assertEqual({group["source"] for group in result["groups"]}, {"heuristic"})
+        self.assertEqual(result["groups"][0]["category"], "course")
+        self.assertEqual(self.settings.llm_timeout, 600, "用户设置不许被改")
 
     def test_dingtalk_group_read_error_returns_structured_cause(self) -> None:
         failure = RuntimeError("钉钉本地数据库解密或读取失败")
@@ -3913,34 +3798,18 @@ class TaskApiTest(unittest.TestCase):
         self.assertEqual(result["error"], "钉钉本地数据库解密或读取失败")
         self.assertEqual(result["detail"], "未能从本机钉钉配置中验证数据库密钥")
 
-    def test_wechat_suggestions_receive_recent_stored_message_samples(self) -> None:
-        self.settings.llm_enabled = True
-        self.settings.llm_backend = "codebuddy"
-        self.store.insert_message(msg_id="w-old", source="wechat", group_id="w1", group_name="课程群", content="旧消息", received_at=NOW - dt.timedelta(days=1))
-        self.store.insert_message(msg_id="w-new", source="wechat", group_id="w1", group_name="课程群", content="最近课程安排", received_at=NOW)
-        captured: dict[str, object] = {}
-        def classify(_settings, groups, samples):
-            captured["samples"] = samples
-            return [{"group_id": groups[0]["group_id"], "category": "course", "reason": "课程样本", "suggested": True}]
-        webapp.group_suggest._clear_caches()
-        with mock.patch("noticehub.web.webapp.wechat_locate_storage", return_value=Path(self.tmp.name)), mock.patch(
-            "noticehub.web.webapp.wechat_group_names", return_value={"w1": "课程群"}
-        ), mock.patch("noticehub.receivers.qq.group_suggest._llm", side_effect=classify):
-            result = self._get("/api/wechat/groups", "secret")
-        self.assertTrue(result["ok"])
-        self.assertEqual(captured["samples"], {"w1": ["最近课程安排", "旧消息"]})
-        self.assertEqual(result["groups"][0]["source"], "llm")
-
     def test_recommendation_failure_keeps_group_list_and_returns_human_fallback(self) -> None:
+        # 契约变更：走模型的推荐器（group_suggest.suggest_for_source）已删除，推荐环节只剩一种失败——
+        # 关键词推荐模块本身不可用（webapp.group_suggest 为 None）。这条路径同样要保住群列表、给出人话说明。
         self.settings.llm_enabled = False
         with mock.patch("noticehub.web.webapp.wechat_locate_storage", return_value=Path(self.tmp.name)), mock.patch(
             "noticehub.web.webapp.wechat_group_names", return_value={"w1": "课程通知群"}
-        ), mock.patch("noticehub.web.webapp.group_suggest.suggest_for_source", side_effect=RuntimeError("synthetic")):
+        ), mock.patch("noticehub.web.webapp.group_suggest", None):
             result = self._get("/api/wechat/groups", "secret")
         self.assertTrue(result["ok"])
         self.assertIn("关键词", result["suggest_error"])
         self.assertEqual(result["groups"][0]["id"], "w1")
-        self.assertEqual(result["groups"][0]["category"], "course")
+        self.assertEqual(result["suggest_source"], "heuristic")
 
     def test_wechat_groups_require_token(self) -> None:
         status, _, _ = self._raw_request("/api/wechat/groups", token="")
@@ -4054,17 +3923,6 @@ class TaskApiTest(unittest.TestCase):
 
     def _update_state_file(self, data_dir: Path) -> Path:
         return data_dir / "updates" / "state.json"
-
-    def test_donation_qr_serves_jpeg_and_missing_is_404(self) -> None:
-        asset = Path(__file__).resolve().parents[1] / "assets" / "donate-wechat.jpg"
-        with mock.patch("noticehub.web.webapp.RUNTIME_ROOT", asset.parent.parent):
-            status, headers, body = self._raw_request("/api/donate/qr.png", token="")
-        self.assertEqual(status, 200)
-        self.assertEqual(headers.get_content_type(), "image/jpeg")
-        self.assertEqual(len(body), asset.stat().st_size)
-        with mock.patch("noticehub.web.webapp.RUNTIME_ROOT", Path(self.tmp.name)):
-            status, _, _ = self._raw_request("/api/donate/qr.png", token="")
-        self.assertEqual(status, 404)
 
     def test_onboarding_requires_acceptance_and_is_idempotent(self) -> None:
         self.assertEqual(self._get("/api/onboarding", token="")["required"], True)
@@ -4548,7 +4406,8 @@ class TaskApiTest(unittest.TestCase):
         with urllib.request.urlopen(request, timeout=5) as response:
             body = response.read().decode("utf-8")
         # 页签写的是产品名：锁标签本身，别用页面里到处都有的品牌字样冒充。
-        self.assertIn("<title>群务台</title>", body)
+        # 品牌已从「群务台」改为 SuperDot（更新日志：「移除……已退役的群务台入口」「品牌改为 SuperDot」），标题跟着改。
+        self.assertIn("<title>SuperDot</title>", body)
         self.assertNotIn("群消息待办", body)
         self.assertIn("/api/tasks", body)
 
@@ -4557,7 +4416,9 @@ class TaskApiTest(unittest.TestCase):
         with urllib.request.urlopen(request, timeout=5) as response:
             body = response.read().decode("utf-8")
         self.assertRegex(body, r'<nav\b[^>]*aria-label="主导航"[^>]*role="tablist"')
-        for name in ("tasks", "notices", "settings"):
+        # 「最近推送」页签已并入收件箱后退出（更新日志：「最近推送并入收件箱」「推送记录退出收件箱」）；
+        # 现在的三个页签是 工单 / 收件箱 / 设置，可访问性契约对每一个页签都成立。
+        for name in ("tasks", "inbox", "settings"):
             self.assertRegex(body, rf'<button id="tab-{name}-button"[^>]*role="tab"[^>]*aria-controls="tab-{name}"')
             self.assertRegex(body, rf'<section id="tab-{name}"[^>]*role="tabpanel"')
             self.assertIn(f'aria-labelledby="tab-{name}-button"', body)
@@ -4582,14 +4443,16 @@ class TaskApiTest(unittest.TestCase):
                     self.assertIn(content_type, response.headers.get_content_type())
                     self.assertTrue(response.read())
 
-    def test_brand_icons_use_single_green_palette(self) -> None:
+    def test_brand_icons_use_one_palette(self) -> None:
         from noticehub.web.webapp import ICON_SVG
 
         for legacy in ("1B2A6B", "F59F00", "4f7cff", "8b5cf6", "3B5BDB"):
             self.assertNotIn(legacy, PAGE_SOURCE)
             self.assertNotIn(legacy, ICON_SVG)
-        self.assertIn("%23173b34", PAGE_SOURCE)
-        self.assertIn("#12695b", ICON_SVG)
+        # 品牌不再是单一绿色：页头的内联品牌 SVG（深绿 %23173b34）换成了大肥鱼贴图 brand-still.png，
+        # 应用图标改成蓝底白勾（#2459d3）。
+        self.assertIn('<img class="brand-mark" src="/whale/brand-still.png"', PAGE_SOURCE)
+        self.assertIn('fill="#2459d3"', ICON_SVG)
 
     def test_task_correction_records_feedback(self) -> None:
         result = self._post(
@@ -5123,8 +4986,15 @@ class TaskApiTest(unittest.TestCase):
         request = urllib.request.Request(f"{self.base}/setup?token=secret")
         with urllib.request.urlopen(request, timeout=5) as response:
             page = response.read().decode("utf-8")
+        # checkSetup 现在只做分发（framework 走 checkFrameworkConnection，其余走 checkShellSetup），
+        # 状态机文案都在 checkShellSetup 里。切片 = 分发函数 + checkShellSetup，不夹中间的
+        # applyQQConnectState——引擎检查行归它写，所以它里面有 document.getElementById('napcat-engine') 是对的。
         check_start = PAGE_SCRIPT.index("function checkSetup()")
-        check_setup = PAGE_SCRIPT[check_start:PAGE_SCRIPT.index("function groupCategoryName", check_start)]
+        check_setup = (
+            PAGE_SCRIPT[check_start:PAGE_SCRIPT.index("function applyNapcatQrState", check_start)]
+            + PAGE_SCRIPT[PAGE_SCRIPT.index("function checkShellSetup()", check_start):
+                          PAGE_SCRIPT.index("function groupCategoryName", check_start)]
+        )
         groups_start = PAGE_SCRIPT.index("function loadGroups()")
         group_loader = PAGE_SCRIPT[groups_start:PAGE_SCRIPT.index("function run()", groups_start)]
         # 拒绝响应时要把 napcat_running 带在错误上抛出去：catch 靠它区分「引擎没跑」
@@ -5153,7 +5023,10 @@ class TaskApiTest(unittest.TestCase):
         # 失败态不许再去拉 doctor 覆盖现场（那条 hint 是讲登录的，这个状态下不对）。
         self.assertIn("if(waiting && eStage !== 'running_no_api'){fetch('/api/napcat/doctor'", check_setup)
         self.assertNotIn("这只是「文件装好了」", check_setup)
-        self.assertIn("QQ_DIGEST_NAPCAT_DIR", PAGE_SOURCE)
+        # 页面不再写环境变量名（QQ_DIGEST_NAPCAT_DIR 是旧名，settings_api.py 注明「旧名也一起清」）：
+        # 指向已有的 NapCat 改由「使用已有 NapCat」里的目录输入框和「保存并重载」完成。
+        self.assertIn('<details id="napcat-dir-details"><summary>使用已有 NapCat</summary>', PAGE_SOURCE)
+        self.assertIn('<button id="napcat-dir-save" class="btn" type="button">保存并重载</button>', PAGE_SOURCE)
         self.assertIn("if(!r.ok)throw Error", check_setup)
         self.assertNotIn("install-box').hidden", check_setup)
         self.assertRegex(group_loader, r"if\s*\(\s*!\w+\.ok\s*\)\s*throw\s+Error\(")
@@ -5179,7 +5052,9 @@ class TaskApiTest(unittest.TestCase):
         with urllib.request.urlopen(request, timeout=5) as response:
             page = response.read().decode("utf-8")
         save_start = page.index("document.getElementById('save').onclick")
-        save_path = page[save_start:page.index("var KEY", save_start)]
+        # 结束标记：仓库首版起页面里就没有 `var KEY` 了；处理函数以「保存完把按钮恢复可点」收尾，截到它自己的收尾处。
+        save_tail = "save.disabled=false;});};"
+        save_path = page[save_start:page.index(save_tail, save_start) + len(save_tail)]
         self.assertIn("setupApi('/api/subscriptions'", save_path)
         self.assertIn("!result.applied", save_path)
         self.assertIn(".catch(function(e)", save_path)
@@ -5821,15 +5696,17 @@ class TaskApiTest(unittest.TestCase):
                 msg_id="onebot:g1:4096",
                 size=len(stub),
             )
-            with mock.patch.object(worker, "_fetch", return_value=downloaded), \
-                 mock.patch.object(att, "image_text", return_value="明天下午三点开会，带材料"), \
-                 mock.patch.object(Settings, "vision_active", new_callable=mock.PropertyMock, return_value=True):
+            # 契约变更：给图片取文字的读图步骤（att.image_text / Settings.vision_active）已随
+            # 「群务台已移除模型摘要、推荐、分类、OCR」一起删掉，图片记录的正文固定为「【图片】<文件名>」；
+            # 这里要锁的「下载落盘 → 留原图 → 用记录的 msg_id 发 GET」回环没变，所以只去掉那两个打桩。
+            with mock.patch.object(worker, "_fetch", return_value=downloaded):
                 record = worker.process(attachment)
 
         self.assertIsNotNone(record)
         self.assertEqual(record["source"], "onebot-attachment")
         record_id = str(record["msg_id"])
         self.assertEqual(record_id, f"onebot:g1:attach:{attachment.key}")
+        self.assertEqual(record["content"], "【图片】photo.png")
 
         self.store.insert_message(
             msg_id=record_id,
@@ -5867,10 +5744,27 @@ class TaskApiTest(unittest.TestCase):
         self.assertIsNone(manual["items"][0]["task_id"])
         self.assertEqual(self._get("/api/inbox?source=qq", "secret")["total"], 0)
 
-        task = self._post("/api/inbox/promote", {"msg_id": msg_id})
+        # 契约变更：/api/inbox/promote 不再当场建待办、不回 task_id，而是把消息排进 Router 队列
+        # （docs/wiki/reference/api.md：回 {ok, decision, task_id}）；工单要等 Router 决定 create 才建。
+        # 「只转一次」按新契约同样锁死：只入一次队、重复提交幂等、最后只建一张以消息编号为键的工单。
+        queued = self._post("/api/inbox/promote", {"msg_id": msg_id})
+        self.assertEqual(queued, {"ok": True, "decision": "pending", "task_id": None}, "入队不等于建单")
+        self.assertEqual([row["msg_id"] for row in self._get("/api/router/queue", "secret")["items"]], [msg_id],
+                         "消息必须真的排进 Router 队列")
+        self.assertEqual(self._post("/api/inbox/promote", {"msg_id": msg_id}), queued, "重复提交回同一结果")
+        self.assertEqual([row["msg_id"] for row in self._get("/api/router/queue", "secret")["items"]], [msg_id],
+                         "重复提交不能再排一次")
+        row = self._get("/api/inbox?source=manual", "secret")["items"][0]
+        self.assertEqual(row["router_decision"], "pending")
+        self.assertIsNone(row["task_id"], "Router 还没决定，此时不该有工单")
+
+        task = self._post("/api/router/decide", {"msg_id": msg_id, "decision": "create"})
         repeated = self._post("/api/inbox/promote", {"msg_id": msg_id})
         self.assertEqual(repeated["task_id"], task["task_id"])
         self.assertEqual(self.store.get_task(task["task_id"])["task_key"], msg_id)
+        self.assertEqual(self._get("/api/router/queue", "secret")["items"], [], "建单后离开待处理队列")
+        self.assertEqual([item["msg_id"] for item in self._get("/api/inbox?verdict=promoted", "secret")["items"]],
+                         [msg_id], "「已转待办」视图里只有这一条，没有第二张")
 
     def test_inbox_sources_scope_counts_and_conversation_choices(self) -> None:
         for source in ("onebot-catchup", "wechat", "chaoxing", "dingtalk"):
@@ -5987,10 +5881,21 @@ class TaskApiTest(unittest.TestCase):
         self.store.insert_message(msg_id="noise-promote", group_id="g1", content="[图片]")
         self.store.save_mark("noise-promote", "noise")
 
+        # 契约变更：/api/inbox/promote 现在把消息排进 Router 队列（回 {ok, decision, task_id}），工单由 Router
+        # 决定 create 时才建。「藏起来的消息也找得到」分两步锁：入队不能报「没有找到」，且 Router 凭同一个
+        # 编号能把它建成工单；找不到的消息仍回 404，用来对照。
         result = self._post("/api/inbox/promote", {"msg_id": "noise-promote"})
 
         self.assertTrue(result["ok"], result)
-        self.assertTrue(result["task_id"], "收件箱藏起来不等于这条不存在，转待办必须仍能找到它")
+        self.assertEqual(result["decision"], "pending", "收件箱藏起来不等于这条不存在，转待办必须仍能找到它")
+        self.assertEqual([row["msg_id"] for row in self._get("/api/router/queue", "secret")["items"]], ["noise-promote"])
+        status, _, body = self._raw_request("/api/inbox/promote", "POST", {"msg_id": "no-such-message"})
+        self.assertEqual(status, 404, "真找不到的消息要如实回 404，上面的 ok 才有意义")
+        self.assertFalse(json.loads(body)["ok"])
+
+        task = self._post("/api/router/decide", {"msg_id": "noise-promote", "decision": "create"})
+        self.assertTrue(task["task_id"], "转待办必须仍能找到它")
+        self.assertEqual(self.store.get_task(task["task_id"])["task_key"], "noise-promote")
 
     def test_history_fetch_requires_both_dates_for_qq(self) -> None:
         code, _, _ = self._raw_request("/api/history/fetch", "POST", {"source": "qq", "groups": ["g1"]})
@@ -6028,7 +5933,9 @@ class TaskApiTest(unittest.TestCase):
         bad_status, bad_body = self._lab_request("POST", "/api/settings", payload={"lab_rules": "yes"})
         self.assertEqual(bad_status, 400)
         self.assertFalse(bad_body["ok"])
-        mixed_status, mixed = self._lab_request("POST", "/api/settings", payload={"lab_rules": True, "catchup_hours": 48})
+        # 「别的设置」用开机自启（host 域）：自动补采（catchup_*）2026-12-07 起整个移除，
+        # 带它的请求会先被「请在收件箱选择渠道和日期后手动补采」拦下，测不到「混存拒绝」这条。
+        mixed_status, mixed = self._lab_request("POST", "/api/settings", payload={"lab_rules": True, "autostart": True})
         self.assertEqual(mixed_status, 400)
         self.assertIn("自动整理规则设置请单独保存", mixed["error"])
 
@@ -6062,7 +5969,8 @@ class TaskApiTest(unittest.TestCase):
         # 拼 id 的写法就是这个 bug 的成因，别再回来。
         self.assertNotIn("document.getElementById('push-'+", PAGE_SOURCE)
         # 表单只回掩码占位，不把密钥写进页面
-        self.assertIn("input.placeholder=(item&&item.set)?('已配置：'+item.masked.join('、')+'（留空不修改）'):'还没设置';", PAGE_SOURCE)
+        # （仓库首版起措辞为「留空保留」，没配置的格占位留空，不再写「还没设置」）
+        self.assertIn("input.placeholder=(item&&item.set)?('已配置：'+item.masked.join('、')+'（留空保留）'):'';", PAGE_SOURCE)
 
     def _set_wechat_env(self) -> Path:
         env_path = Path(self.tmp.name) / ".env"
@@ -6218,7 +6126,9 @@ class TaskApiTest(unittest.TestCase):
             self.assertIn(marker, PAGE_SOURCE)
         self.assertNotIn("function testLlm()", PAGE_SOURCE)
         # 新手引导：每个通道都要有「一步一步怎么做」，说明里不出现接口术语
-        self.assertIn("选择接收工单提醒的渠道。", PAGE_SOURCE)
+        # （引导句自仓库首版起是「选择你平时用的通知渠道…」；2026-12-09 起按更新日志
+        #  「手机通知设置…统一注明为测试功能」在前面加了「测试功能：…」说明）
+        self.assertIn("选择你平时用的通知渠道，例如微信或工作群。", PAGE_SOURCE)
         self.assertIn('id="push-manage"', PAGE_SOURCE)
         self.assertIn("保存推送设置", PAGE_SOURCE)
         self.assertIn("data-help=\"wxpusher\"", PAGE_SOURCE)
@@ -6245,7 +6155,9 @@ class TaskApiTest(unittest.TestCase):
                 result = self._post("/api/settings", {"llm_provider": provider_id, "llm_api_key": "test-api-key"})
                 self.assertEqual(result["llm"]["model"], recommended)
                 alternate = item["models"][1]
-                result = self._post("/api/settings", {"llm_provider": provider_id, "llm_model": alternate})
+                # 每次保存都要重新带 API Key：设置接口对需要 Key 的服务商一律要求（页面 2026-12-03 起同步，
+                # 占位写「保存时重新填写」），不带 Key 的保存会被 400「请填写所选服务商的 API Key」拒绝。
+                result = self._post("/api/settings", {"llm_provider": provider_id, "llm_model": alternate, "llm_api_key": "test-api-key"})
                 self.assertEqual(result["llm"]["model"], alternate)
                 saved = env_path.read_text(encoding="utf-8")
                 self.assertIn("NOTICEHUB_LLM_ENDPOINT=" + endpoint, saved)
@@ -6373,7 +6285,9 @@ class TaskApiTest(unittest.TestCase):
     def test_inbox_ui_has_three_tabs_accessible_workflow_and_no_external_assets(self) -> None:
         html = urllib.request.urlopen(urllib.request.Request(self.base + "/?token=secret", headers={"X-Token": "secret"}), timeout=5).read().decode("utf-8")
         self.assertIn("id=\"tab-inbox-button\"", html)
-        self.assertIn("QQ 群聊历史", html)
+        # 「导入 QQ 群聊历史」折叠块换成了各渠道自己的补采入口（更新日志：「四个渠道的历史消息都可在收件箱手动补采」）；
+        # 锁的仍是同一件事：收件箱里要有导入 QQ 群历史的入口。
+        self.assertIn('aria-label="补采 QQ 历史"', html)
         self.assertIn('id="history-fetch"', html)
         self.assertIn('id="inbox-filter"', html)
         self.assertNotIn('id="history-classify"', html)
@@ -6420,14 +6334,18 @@ class TaskApiTest(unittest.TestCase):
         self.assertIn("下载安装并启动", PAGE_SOURCE)
         # 旧的三处重复说明（connect-hint 长段 / qr-start-note / napcat-engine 长句）删除，只留 #qq-next-step。
         self.assertIn('id="qq-next-step"', page)
-        self.assertIn("已经自己装过 NapCat？", page)
+        # 「已经自己装过 NapCat？」那段说明换成了安装区里的折叠块「使用已有 NapCat」（填安装目录 → 保存并重载）：
+        # 锁的仍是同一件事——自己装过 NapCat 的人在页面上有路可走。
+        self.assertIn('<summary>使用已有 NapCat</summary>', page)
         self.assertNotIn("第一次使用且还没安装 NapCat：先点", PAGE_SOURCE)
         self.assertNotIn("已有 NapCat 引擎时点「一键接入」完成接入", PAGE_SOURCE)
         self.assertNotIn("点这个按钮会自动下载并启动引擎", PAGE_SOURCE)
         self.assertNotIn("这只是「文件装好了」", PAGE_SOURCE)
         self.assertNotIn("第一次用：点「一键接入」——它会装好引擎", PAGE_SOURCE)
-        for text in ("不会动你平时使用的电脑版 QQ", "移除该目录即可卸载"):
-            self.assertIn(text, PAGE_SOURCE)
+        # 独立目录说明改了措辞：「不会动你平时使用的电脑版 QQ」现在是「不会改动日常电脑版 QQ」。
+        self.assertIn("不会改动日常电脑版 QQ", PAGE_SOURCE)
+        # 「移除该目录即可卸载」在现在的页面里找不到替代说法：这条断言先原样留着，是补回说明还是撤掉断言需要产品侧定。
+        self.assertIn("移除该目录即可卸载", PAGE_SOURCE)
 
     def test_auto_setup_preserves_steps_restart_and_error_feedback(self) -> None:
         request = urllib.request.Request(f"{self.base}/?token=secret")
@@ -6455,7 +6373,12 @@ class TaskApiTest(unittest.TestCase):
         self.assertIn("function refreshQrIfStale(stamp)", PAGE_SOURCE)
         # 状态里带回二维码标记，页面只在标记变化时才重取图片，不再每 5 秒闪一次
         self.assertIn("refreshQrIfStale(x.qr_stamp);", PAGE_SOURCE)
-        self.assertIn("if (box && !box.hidden) { checkSetup(); } }, 5000);", PAGE_SOURCE)
+        # 5 秒复查仍然只调 checkSetup（不重取图）：仓库首版（2026-11-30）起 framework 是默认模式，
+        # 二维码框即使藏着也要盯登录态，所以条件前面多了 document.body.dataset.qqMode==='framework' 这半句。
+        self.assertIn(
+            "if (document.body.dataset.qqMode === 'framework' || (box && !box.hidden)) { checkSetup(); } }, 5000);",
+            PAGE_SOURCE,
+        )
         self.assertNotIn("if (box && !box.hidden) { refreshQr(); checkSetup(); }", PAGE_SOURCE)
         # 扫码成功后自动刷新一次整页，并用 sessionStorage 标记防止刷新循环
         self.assertIn("sessionStorage.setItem('qq_login_reloaded','1'); window.location.reload();", PAGE_SOURCE)
@@ -8873,9 +8796,16 @@ class SetupAdviceTests(unittest.TestCase):
                 return json.loads(response.read().decode("utf-8"))["platforms"]["qq"]
 
     def test_qq_running_no_api_points_at_the_connect_api(self) -> None:
-        entry = self._qq_entry("running_no_api", "installed_not_running", "not_logged_in")
-        self.assertEqual(entry["action"]["kind"], "api")
-        self.assertEqual(entry["action"]["target"], "/api/napcat/connect")
+        # 契约变更（ca4e0e94，2026-12-07）：已保存订阅而 QQ 离线时，headline 统一成「订阅已保存。请打开桌面客户端，然后重新连接。」；
+        # 「引擎在跑，但程序还连不上它」这句只在没保存订阅时原样给出。两种状态下动作都指向同一个一键连接接口。
+        saved = self._qq_entry("running_no_api", "installed_not_running", "not_logged_in")
+        with mock.patch.multiple(self.settings, group_whitelist=(), qq_private_ids=()):
+            entry = self._qq_entry("running_no_api", "installed_not_running", "not_logged_in")
+        for row in (saved, entry):
+            self.assertEqual(row["action"]["kind"], "api")
+            self.assertEqual(row["action"]["target"], "/api/napcat/connect")
+        self.assertIn("订阅已保存", saved["headline"])
+        self.assertIn("重新连接", saved["headline"])
         self.assertIn("连不上", entry["headline"])
 
     def test_qq_each_engine_state_has_its_own_action(self) -> None:

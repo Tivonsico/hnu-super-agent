@@ -951,7 +951,7 @@ def _pair_qr_errors(settings: Any, token: str, base: str, public_url: str = "") 
         listener = None
     listener_is_loopback = bind_host == "localhost" or bool(listener is not None and listener.is_loopback)
     if listener_is_loopback and address is not None:
-        return ["当前只允许这台电脑访问。要用同一 Wi-Fi 连接，请将电脑端配置中的 NOTICEHUB_WEB_HOST 设为 0.0.0.0，重启 SuperDot 后再来配对。"]
+        errors.append("当前只允许这台电脑访问。要用同一 Wi-Fi 连接，请将电脑端配置中的 NOTICEHUB_WEB_HOST 设为 0.0.0.0，重启 SuperDot 后再来配对。")
     elif listener is not None and not listener.is_unspecified and address is not None and listener != address:
         errors.append("此地址无法连接 SuperDot。请选择其他连接地址。")
     return errors

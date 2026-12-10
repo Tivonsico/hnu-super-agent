@@ -194,8 +194,14 @@ class ConfigTest(unittest.TestCase):
             Settings.from_env(env={"DASHSCOPE_API_KEY": "k", "QQ_DIGEST_VISION": "0"}).vision_active
         )
         self.assertFalse(Settings.from_env(env={"QQ_DIGEST_VISION": "1"}).vision_active)
-        # describe() 对外报的必须是同一口径。
-        self.assertFalse(Settings.from_env(env=deepseek).describe()["attachments"]["vision"])
+        # 对外报的必须是同一口径。describe()["attachments"] 在本仓库历任提交里都没有 vision 这个键；
+        # 现在对外报「读图可用」的是 /api/meta 回给页面的 llm 状态（settings_api._llm_setting_state）。
+        from noticehub.web import webapp as _webapp  # noqa: F401 - _llm_setting_state 经 sys.modules 取 webapp
+        from noticehub.web.settings_api import _llm_setting_state
+
+        reported = _llm_setting_state(Settings.from_env(env=deepseek))
+        self.assertFalse(reported["vision"])
+        self.assertTrue(_llm_setting_state(Settings.from_env(env={"DASHSCOPE_API_KEY": "k"}))["vision"])
         self.assertEqual(Settings.from_env(env=deepseek).endpoint_host, "api.deepseek.com")
 
     def test_api_docs_and_env_example_describe_cloud_routes(self) -> None:
@@ -203,10 +209,13 @@ class ConfigTest(unittest.TestCase):
         api_doc = (_ROOT / "docs" / "wiki" / "guides" / "api-integration.md").read_text(encoding="utf-8")
         self.assertIn("deepseek-flash", env_example)
         self.assertIn("https://api.deepseek.com", env_example)
-        self.assertIn("DASHSCOPE_API_KEY", env_example)
+        # 云端模型改在「AI API Key 配置」里选服务商：模板与文档写的是 NOTICEHUB_ 前缀的三个键，
+        # 旧名 DASHSCOPE_API_KEY 仍可读但不再写进模板；「免费层 / 便宜官方 API / 本地 Ollama」三段也已不在文档里。
+        self.assertIn("NOTICEHUB_LLM_API_KEY=", env_example)
         self.assertIn("任何", env_example)
-        for title in ("## A. 免费层", "## B. 便宜官方 API（推荐）", "## C. 本地 Ollama"):
-            self.assertIn(title, api_doc)
+        for name in ("NOTICEHUB_LLM_API_KEY", "NOTICEHUB_LLM_ENDPOINT", "NOTICEHUB_LLM_MODEL"):
+            self.assertIn(name, api_doc)
+            self.assertIn(name + "=", env_example)
 
     def test_group_whitelist_parsing_boundaries(self) -> None:
         settings = Settings.from_env(env={"QQ_DIGEST_GROUPS": " 123, ,456 ,456, "})

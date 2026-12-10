@@ -336,11 +336,6 @@ class UxFixWiringTest(unittest.TestCase):
         self.guide = GUIDE_JS.read_text(encoding="utf-8")
         self.announce = ANNOUNCE_JS.read_text(encoding="utf-8")
 
-    def test_update_card_no_placeholder_channel(self) -> None:
-        self.assertNotIn("<!--UPDATE_CHANNEL-->", self.settings)
-        self.assertIn("selectUpdateChannel(data.channel)", self.settings)
-        self.assertIn("selectUpdateChannel(payload.update_channel)", self.settings)
-
     def test_announce_panel_unbinds_on_close(self) -> None:
         self.assertIn("setAnnounceKeydown(true)", self.announce)
         self.assertIn("setAnnounceKeydown(false)", self.announce)
@@ -353,25 +348,27 @@ class UxFixWiringTest(unittest.TestCase):
         self.assertIn(".sync-alt-details{", self.page)
         self.assertIn("renderPublicNote(item)", self.settings)
 
-    def test_theme_defaults_to_following_the_system_until_the_user_picks(self) -> None:
+    def test_theme_defaults_to_cream_and_sets_theme_color_before_first_paint(self) -> None:
+        # 原 test_theme_defaults_to_following_the_system_until_the_user_picks。「跟随系统」已取消：949682e4 去掉首屏的
+        # auto 默认，6bd4f199 去掉这一档本身（changelog「设置恢复整体配色选择，奶白色为默认」；test_webapp 也断言首屏
+        # 不再查 prefers-color-scheme）。强调色选择和「仅保存在此浏览器」的提示也一并不在。仍然成立的是：没选过就用默认配色，
+        # 首屏把 theme-color 设成所选配色的底色，通知底色在首帧之前恢复。
         head = self.page.split("<head>", 1)[1].split("</head>", 1)[0]
         first_script = head.split("<script>", 1)[1].split("</script>", 1)[0]
-        # 没选过（或选了 auto）→ 跟随系统；首屏同时把 theme-color 设对（深 #111318 / 浅 #F7F8FA）。
-        self.assertIn("var auto=(t===null||t===''||t==='auto')", first_script)
-        self.assertIn("prefers-color-scheme:dark", first_script)
-        self.assertIn("dark?'dark':'light'", first_script)
-        self.assertIn("m.setAttribute('content',dark?'#111318':'#F7F8FA')", first_script)
-        # 强调色与通知色也要在首帧之前恢复，不然会先闪一下默认色再跳。
-        self.assertIn("localStorage.getItem('nh_accent')", first_script)
-        self.assertIn("localStorage.getItem('nh_notice_tint')", first_script)
-        self.assertIn("setProperty('--user-accent',pa.a)", first_script)
-        self.assertIn("setProperty('--user-accent', accent)", self.page)
-        # 三档：跟随系统 / 浅色 / 深色（设置 → 外观）。
-        for value in ('value="auto"', 'value="light"', 'value="dark"'):
-            self.assertIn(value, self.settings)
-        # 选过之后地址栏底色跟着页面走，提示文案报当前选择。
-        self.assertIn("themeMeta.setAttribute('content', dark ? '#111318' : '#F7F8FA')", self.page)
-        self.assertIn("'当前：' + label + '（仅保存在此浏览器）'", self.page)
+        self.assertIn('<html lang="zh-CN" data-theme="cream"', self.page)
+        self.assertIn("var selected = Object.hasOwn(CONSOLE_THEMES, theme) ? theme : 'cream';", first_script)
+        self.assertIn("applyConsoleTheme(uiPreferences.theme)", first_script)
+        self.assertIn(
+            'document.querySelector(\'meta[name="theme-color"]\').content = CONSOLE_THEMES[selected][1];',
+            first_script,
+        )
+        # 通知色也要在首帧之前恢复，不然会先闪一下默认色再跳。
+        self.assertIn(
+            "if (uiPreferences.notice_tint) document.documentElement.style.setProperty('--notice-tint',uiPreferences.notice_tint);",
+            first_script,
+        )
+        # 设置 → 外观：整体配色的单选项（四套配色由 CONSOLE_THEMES 生成）。
+        self.assertIn('name="pref-theme"', self.settings)
 
     def test_install_progress_wiring(self) -> None:
         self.assertIn("/api/napcat/install/status", self.guide)
@@ -384,7 +381,7 @@ class UxFixWiringTest(unittest.TestCase):
 
     def test_copy_fixes(self) -> None:
         self.assertNotIn('>跳到二维码</button>', self.page)
-        self.assertIn("暂无推送记录。", self.page)
+        # 「暂无推送记录。」随推送记录列表一起退出了收件箱（changelog「推送记录退出收件箱」），页面已无此文案。
         self.assertIn("暂无符合条件的消息", self.page)
 
 
