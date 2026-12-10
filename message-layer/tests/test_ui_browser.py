@@ -1219,11 +1219,8 @@ class QrViewportBrowserTest(unittest.TestCase):
                         }))
                         page.route("**/api/chaoxing/auto_cookie", detect_login)
                         self._open_settings(context, page)
-                        channels = page.locator('.settings-group[data-group="channels"]')
-                        if channels.get_attribute("open") is None:
-                            channels.locator(":scope > summary").click()
+                        self._open_settings_card(page, "chaoxing")
                         card = page.locator("#chaoxing-settings-card")
-                        card.locator("details.settings-card > summary").click()
                         expect(card.get_by_role("button", name="保存课程订阅")).to_be_hidden()
                         detect = card.get_by_role("button", name="检测并连接学习通")
                         if automatic:
@@ -1248,6 +1245,7 @@ class QrViewportBrowserTest(unittest.TestCase):
                                 "chaoxing_cookie": "sid=valid-fixture", "chaoxing_verify_cookie": True,
                             })
                         expect(card.locator("#cx-status")).to_have_text("已连接")
+                        self._open_settings_card(page, "chaoxing-subscriptions")
                         card = page.locator('[data-setting-anchor="chaoxing-subscriptions"]')
                         card.get_by_label("测试课程").check()
                         card.get_by_role("button", name="保存课程订阅").click()
@@ -1728,7 +1726,11 @@ class QrViewportBrowserTest(unittest.TestCase):
                         card.get_by_role("button", name="添加", exact=True).click()
                         expect(card.locator('input[value="test-conversation"]')).to_be_checked()
                     if anchor == "chaoxing-subscriptions":
-                        expect(card.locator("#cx-subscriptions")).to_be_visible()
+                        # 学习通的课程列表要先授权才读得到。没授权时订阅区收着，卡片上写明「授权后可选择课程」。
+                        expect(card.locator("#cx-subscriptions")).to_be_hidden()
+                        expect(card.locator(".mag-subscription")).to_be_visible()
+                        self.assertIn("授权后可选择课程", card.locator(".mag-subscription").evaluate(
+                            "node => getComputedStyle(node, '::after').content"))
                 self.assertEqual(page.locator("#guide-rule-list, #package-rule-groups").count(), 0)
                 self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), 390)
             finally:
@@ -1799,7 +1801,8 @@ class QrViewportBrowserTest(unittest.TestCase):
             browser.close()
 
     def test_settings_first_line_clear_of_fixed_elements(self) -> None:
-        # 桌面导航随文档流滚走，切页签需回顶部；手机保留底部固定条及底部留白。
+        # 页头随文档流滚走（桌面和手机都是 position:relative），没有底部固定条；正文底部留 50px。
+    # 所以这里盯的是：第一行文字自己能被点中、没被任何固定或吸顶元素盖住；手机上最后一行滚到底后完整可见。
         measure = """() => {
             const root=document.querySelector('#tab-settings');
             const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
@@ -1839,28 +1842,29 @@ class QrViewportBrowserTest(unittest.TestCase):
                     page = context.new_page()
                     self._open_settings(context, page)
                     page.evaluate('s=>document.documentElement.dataset.fontScale=s', scale)
-                    for scene in ('default', 'rules', 'collapse', 'search', 'notify'):
+                    for scene in ('default', 'rules', 'folder', 'search', 'notify'):
                         with self.subTest(width=width, scale=scale, scene=scene):
                             if scene == 'default':
                                 page.evaluate('scrollTo(0,0)')
                             elif scene == 'rules':
-                                page.locator('[data-setting-anchor=rules]').evaluate('e=>{for(let p=e.parentElement;p;p=p.parentElement)if(p.tagName==="DETAILS")p.open=true;e.scrollIntoView({block:"start"})}')
-                            elif scene == 'collapse':
-                                page.locator('.settings-group summary').first.click()
+                                # 设置页是三层折叠：先进「渠道与规则」文件夹，再展开「默认收集规则」卡。
+                                self._open_settings_card(page, 'rules')
+                                page.locator('[data-setting-anchor=rules]').evaluate('e=>e.scrollIntoView({block:"start"})')
+                            elif scene == 'folder':
+                                page.locator('.mag-folder-button').first.click()
                             elif scene == 'search':
                                 page.locator('#settings-search').fill('规则')
                                 page.locator('#settings-search').press('Enter')
                             else:
                                 page.locator('#settings-search').fill('')
-                                page.get_by_text('提醒与订阅', exact=True).last.click()
+                                # 原来点的是左栏的「提醒与订阅」，现在是「手机通知」文件夹（铃铛提醒在它的卡片里）。
+                                page.locator('[aria-controls="mag-folder-push"]').click()
                             page.wait_for_timeout(700)
                             result = page.evaluate(measure)
                             self.assertTrue(result['selfHit'], result)
                             self.assertTrue(all(e['area'] == 0 for e in result['fixed']), result)
                             self.assertLessEqual(result['width'], result['viewport'], result)
-                            self.assertEqual(result['navPosition'], 'relative' if width == 1280 else 'fixed')
-                            if width == 390:
-                                self.assertGreaterEqual(result['paddingBottom'], 72)
+                            self.assertEqual(result['navPosition'], 'relative')
                     # 代表位置覆盖顶部和页尾；完整逐步扫描保留在临时探针。
                     for end in (False, True):
                         page.evaluate('end=>scrollTo(0,end?document.documentElement.scrollHeight:0)', end)
@@ -1869,7 +1873,7 @@ class QrViewportBrowserTest(unittest.TestCase):
                         self.assertTrue(edge['selfHit'], edge)
                         self.assertTrue(all(e['area'] == 0 for e in edge['fixed']), edge)
                     if width == 390:
-                        # 最后一行必须完整位于底部固定条上方，且中心可命中。
+                        # 滚到底后最后一行必须完整在屏幕内，且中心可命中（正文底部留了 50px 空白）。
                         last = page.evaluate("""() => {
                             const root=document.querySelector('#tab-settings');
                             const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
@@ -1888,12 +1892,11 @@ class QrViewportBrowserTest(unittest.TestCase):
                             }
                             rows.sort((a,b)=>b.r.bottom-a.r.bottom);
                             if(!rows.length)throw Error('No final text line');
-                            const {e,r}=rows[0],nav=document.querySelector('.masthead-row').getBoundingClientRect();
-                            const hit=document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2);
-                            return {top:r.top,bottom:r.bottom,navTop:nav.top,hit:!!hit&&(e===hit||e.contains(hit))};
+                            const {e,r}=rows[0],hit=document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2);
+                            return {top:r.top,bottom:r.bottom,innerHeight,paddingBottom:parseFloat(getComputedStyle(document.body).paddingBottom),hit:!!hit&&(e===hit||e.contains(hit))};
                         }""")
                         self.assertGreaterEqual(last['top'], 0, last)
-                        self.assertLessEqual(last['bottom'], last['navTop'], last)
+                        self.assertLessEqual(last['bottom'], last['innerHeight'], last)
                         self.assertTrue(last['hit'], last)
                     context.close()
             browser.close()
@@ -2655,7 +2658,7 @@ class QrViewportBrowserTest(unittest.TestCase):
                 browser.close()
 
     def test_push_configured_placeholders_use_masked_state(self) -> None:
-        """已配置的通道要显示「已配置：掩码（留空不修改）」，三个改过名的框同样要显示。"""
+        """已配置的通道要显示「已配置：掩码（留空保留）」，三个改过名的框同样要显示。"""
         meta_payload = json.loads(urllib.request.urlopen(urllib.request.Request(
             self.base + "/api/meta", headers={"X-Token": TOKEN}), timeout=10).read().decode("utf-8"))
         affirmed = {
@@ -2704,7 +2707,7 @@ class QrViewportBrowserTest(unittest.TestCase):
                         text = placeholders.get(element_id) or ""
                         self.assertIn("已配置：", text, "#%s 没显示已配置状态：%r" % (element_id, placeholders))
                         self.assertIn(affirmed[key], text, "#%s 没显示掩码：%r" % (element_id, placeholders))
-                        self.assertIn("（留空不修改）", text, "#%s 少了留空提示：%r" % (element_id, placeholders))
+                        self.assertIn("（留空保留）", text, "#%s 少了留空提示：%r" % (element_id, placeholders))
                 finally:
                     safe_close(context)
             finally:
@@ -2762,6 +2765,10 @@ class QrViewportBrowserTest(unittest.TestCase):
                     # —— 1. 设置页滚到中部，再重新 loadSettings() ——
                     page.click("#tab-settings-button")
                     page.wait_for_selector("#push-settings", state="attached", timeout=15000)
+                    # 设置页现在把卡片收在文件夹里，默认一屏就到头。先走产品的跳转按钮展开几张订阅卡，页面才够长。
+                    for anchor in ("groups", "wechat-subscriptions", "dingtalk-subscriptions"):
+                        page.locator('[data-goto="%s"]' % anchor).evaluate("(button) => button.click()")
+                    page.wait_for_timeout(400)
                     scrolled = page.evaluate(
                         """() => {
                              window.scrollTo({top: 1200, left: 0, behavior: 'instant'});
@@ -2809,9 +2816,14 @@ class QrViewportBrowserTest(unittest.TestCase):
                         collapse["after"], collapse["before"] - 200,
                         "清空 .settings-body 后滚动位置几乎没动，说明这台机器上的机制与预期不同：%s"
                         % collapse)
-                    # 复原面板并回到原位，后面的断言接着用（重建是异步的，等面板回来再滚）
-                    page.evaluate("() => { loadSettings(); }")
+                    # 复原面板并回到原位，后面的断言接着用。分组是页面里写死的，loadSettings() 只重建组里的卡片，
+                    # 摘掉的组回不来，所以整页重开一次，再照前面那样展开订阅卡。
+                    page.reload()
+                    page.wait_for_selector("#tab-settings-button", state="visible", timeout=15000)
+                    page.click("#tab-settings-button")
                     page.wait_for_selector("#push-settings", state="attached", timeout=15000)
+                    for anchor in ("groups", "wechat-subscriptions", "dingtalk-subscriptions"):
+                        page.locator('[data-goto="%s"]' % anchor).evaluate("(button) => button.click()")
                     page.wait_for_timeout(400)
                     page.evaluate(
                         "() => { window.scrollTo({top: 1200, left: 0, behavior: 'instant'}); }")
