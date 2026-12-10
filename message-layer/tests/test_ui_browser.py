@@ -23,6 +23,7 @@ import sys
 import tempfile
 import time
 import unittest
+import urllib.parse
 import urllib.request
 from io import BytesIO
 from pathlib import Path
@@ -1744,6 +1745,65 @@ class QrViewportBrowserTest(unittest.TestCase):
                             "node => getComputedStyle(node, '::after').content"))
                 self.assertEqual(page.locator("#guide-rule-list, #package-rule-groups").count(), 0)
                 self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), 390)
+            finally:
+                browser.close()
+
+    def test_channel_links_open_the_matching_settings_card(self) -> None:
+        """渠道配置出问题的提醒带着 #settings?<渠道> 进来（首页那条提醒、桌宠气泡）：要展开那个渠道的连接卡片。
+        顺带盯住月历、置顶日程那几块隐藏面板不再白取 /api/tasks。"""
+        cards = (("qq", "打开 QQ 接入", "连接 QQ"), ("wechat", "打开微信接入", "连接微信"),
+                 ("dingtalk", "打开钉钉接入", "连接钉钉"), ("chaoxing", "打开学习通接入", "连接学习通"))
+        alerts = {anchor: {"id": anchor, "message": anchor + " 配置有问题"} for anchor, _, _ in cards}
+        with sync_playwright() as runner:
+            browser = runner.chromium.launch(channel=BROWSER_CHANNEL or None, headless=True)
+            try:
+                context = browser.new_context(viewport={"width": 1280, "height": 900})
+                page = context.new_page()
+                page.route("**/api/channel-health", lambda route: route.fulfill(json={"alerts": alerts}))
+                # 执行服务「已连接」时工单列表才读得出来，旧代码是读完列表接着取 /api/tasks 的；
+                # 没连上时它在半路就断了，白跑的请求要连着的时候才看得见。
+                page.route("**/api/execution/status", lambda route: route.fulfill(json={"configured": True}))
+                page.route("**/api/tickets", lambda route: route.fulfill(json={"code": "OK", "items": []}))
+                task_requests = []
+                page.on("request", lambda request: task_requests.append(request.url)
+                        if urllib.parse.urlsplit(request.url).path == "/api/tasks" else None)
+
+                def assert_no_task_requests(self_check: str) -> None:
+                    self.assertEqual(task_requests, [], self_check + "：隐藏的月历和置顶日程面板还在取 /api/tasks")
+
+                def assert_card_open(anchor: str, title: str) -> None:
+                    card = page.locator(f'#tab-settings [data-setting-anchor="{anchor}"]')
+                    expect(card.locator(":scope > .settings-card")).to_have_attribute("open", "")
+                    summary = card.locator(":scope > .settings-card > summary")
+                    expect(summary).to_have_text(title)
+                    expect(summary).to_be_visible()
+
+                try:
+                    open_authed_page(context, page, self.base, TOKEN)
+                    for tab in ("inbox", "tasks", "inbox", "tasks"):
+                        page.locator(f"#tab-{tab}-button").click()
+                        page.wait_for_timeout(300)
+                    assert_no_task_requests("进页面、切回首页之后")
+
+                    # 首页那条提醒：四个渠道各给一个链接，点进去就是自己的连接卡片。
+                    links = page.locator("#workbench > aside[role=status] a")
+                    expect(links).to_have_count(len(cards))
+                    for index, (anchor, label, title) in enumerate(cards):
+                        with self.subTest(anchor=anchor):
+                            self.assertEqual(links.nth(index).text_content(), label)
+                            self.assertEqual(links.nth(index).get_attribute("href"), "#settings?" + anchor)
+                            links.nth(index).click()
+                            assert_card_open(anchor, title)
+                            page.locator("#tab-tasks-button").click()
+
+                    # 桌宠气泡走的是「浏览器直接打开这个网址」：页面刚加载完时连接卡片还没建出来，要等它。
+                    anchor, _, title = cards[-1]
+                    page.goto("about:blank")
+                    page.goto(self.base + "/?nowiz=1#settings?" + anchor)
+                    assert_card_open(anchor, title)
+                    assert_no_task_requests("带网址直接进来之后")
+                finally:
+                    safe_close(context)
             finally:
                 browser.close()
 

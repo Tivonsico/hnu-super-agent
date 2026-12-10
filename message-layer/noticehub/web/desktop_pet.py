@@ -36,6 +36,9 @@ IDLE_ACTION_MINUTES = "desktop_pet_idle_action_minutes"
 DEFAULT_IDLE_ACTION_MINUTES = 5
 DEFAULTS = {"created": True, "action": True, "result": True, "problem": True, "speech": False}
 ACTION_CODES = {"APPROVAL_REQUIRED", "APPROVAL_NEEDED", "INPUT_NEEDED", "ROUTE_REVIEW"}
+# 渠道配置出问题的提醒：气泡直接打开设置页里那个渠道的连接卡片，四个渠道一个待遇。
+CHANNEL_LABELS = {"qq": "打开 QQ 接入", "wechat": "打开微信接入", "dingtalk": "打开钉钉接入", "chaoxing": "打开学习通接入"}
+CHANNEL_ROUTES = {"channel:" + key: "#settings?" + key for key in CHANNEL_LABELS}
 
 
 def _notice_kind(notice: dict) -> str | None:
@@ -299,7 +302,7 @@ class DesktopPet:
             for key, incident in alerts(self.store).items():
                 bubbles.append({"id": "channel:" + incident["id"], "kind": "problem",
                                 "text": incident["message"],
-                                "label": "打开 QQ 接入" if key == "qq" else "查看设置",
+                                "label": CHANNEL_LABELS.get(key, "查看设置"),
                                 "target": "channel:" + key, "speak": False})
         return {"ok": True, "active": active or any(item["id"].startswith("preview:") for item in bubbles),
                 "connected": self.connected, "pendingCount": self.pending_count,
@@ -528,10 +531,7 @@ class DesktopPet:
                 return 400, {"ok": False, "message": "无效的工单入口。"}
             route = {"settings": "#settings?desktop-pet", "orders": "#tasks",
                      "pending": self.pending_target or "#tasks?pending=1"}.get(target) or self.targets.get(target)
-            if target == "channel:qq":
-                route = "#settings?qq"
-            elif target in {"channel:wechat", "channel:dingtalk", "channel:chaoxing"}:
-                route = "#settings"
+            route = CHANNEL_ROUTES.get(target, route)
             if not route:
                 return 404, {"ok": False, "message": "这条提醒已更新，请到 SuperDot 查看。"}
             if not self._open_workbench(route):

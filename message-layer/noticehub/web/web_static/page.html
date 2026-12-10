@@ -3265,12 +3265,8 @@ function syncTasks() {
   });
 }
 
-function loadTasks() {
-  syncTasks().catch(function (error) {
-    showFeedback('待办读取失败：' + error.message, 'error', loadTasks);
-  });
-}
-
+// 这里原来有 loadTasks()：进页面、切回工单页和每 60 秒各取一次 /api/tasks，喂给月历、置顶日程和本周小结。
+// 这三块在磁贴首页上一直隐藏，取回来的数据没人看得到，请求白跑，所以撤掉了。
 var historyGroups = [];
 var historySource = '';
 var historyBusy = false;
@@ -3898,16 +3894,20 @@ function openInboxEntryFromHash() {
 }
 window.addEventListener('hashchange', openInboxEntryFromHash);
 function openDesktopPetTicket() {
-  if (location.hash === '#settings?qq') {
+  // 渠道配置出问题的提醒带着 #settings?<渠道> 进来（桌宠和首页的提醒）：展开那个渠道的连接卡片。
+  // 连接卡片是进了设置页才建出来的，所以等它出现再滚过去。
+  const channelCard = /^#settings\?(qq|wechat|dingtalk|chaoxing)$/.exec(location.hash);
+  if (channelCard) {
+    const hash = location.hash, anchor = channelCard[1];
     document.getElementById('tab-settings-button').click();
-    requestAnimationFrame(() => {
-      if (location.hash !== '#settings?qq') return;
-      const panel = document.getElementById('connect');
-      for (let parent = panel.parentElement; parent && parent.id !== 'tab-settings'; parent = parent.parentElement) {
-        if (parent.tagName === 'DETAILS') parent.open = true;
-      }
+    let tries = 0;
+    const revealCard = () => {
+      if (location.hash !== hash) return;
+      const panel = document.querySelector('#tab-settings [data-setting-anchor="' + anchor + '"]');
+      if (!panel) { if (++tries < 40) window.setTimeout(revealCard, 125); return; }
       scrollTargetIntoView(panel, 'auto');
-    });
+    };
+    requestAnimationFrame(revealCard);
     return;
   }
   if (['#settings?subscriptions', '#settings?rules'].includes(location.hash)) {
@@ -4239,7 +4239,6 @@ document.querySelectorAll('.tabs button[role="tab"]').forEach(function (button) 
     document.body.dataset.tab = tab;
     if (tab === 'inbox') loadInboxTab();
     if (tab === 'settings' && oldTab !== 'settings') loadSettings();
-    if (tab === 'tasks') loadTasks();
     // 切页后内容高度变了：当前位置若已超出新页面高度，明确回到顶部。
     // 不这么做浏览器会把 scrollTop 夹到新的最大值，看起来就像「切页时界面抖一下」。
     if (window.scrollY !== scrollYBefore && document.documentElement.scrollHeight <= scrollYBefore + window.innerHeight) {
@@ -4257,7 +4256,6 @@ document.querySelectorAll('.tabs button[role="tab"]').forEach(function (button) 
 
 var taskSurface=document.getElementById('tab-tasks');
 taskSurface.appendChild(calendarPanel);
-loadTasks();
 
 // 置顶日程面板：手动拖高（用户希望把不要紧的 QQ 接入面板挤下去）。
 function initPinnedResize(){
@@ -4484,7 +4482,6 @@ initRailPanels();
 setupAnnounceBell();
 fetchHostingStatus();
 window.setInterval(fetchHostingStatus, 10000);
-setInterval(function () { if (!document.hidden) loadTasks(); }, 60000);
 </script>
 <script>(function(){
 function tok(){return token;}

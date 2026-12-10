@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -16,11 +17,23 @@ class DesktopPetTest(TestCase):
         self.pet = DesktopPet(self.store, None, 54851, "")
         self.pet.enhanced = True
 
-    def test_qq_channel_notice_opens_qq_settings(self):
-        with patch("noticehub.web.desktop_pet.webbrowser.open", return_value=True) as launch:
-            status, _ = self.pet.native_action({"kind": "open", "target": "channel:qq"})
-        self.assertEqual(status, 200)
-        launch.assert_called_once_with("http://127.0.0.1:54851/#settings?qq")
+    def test_channel_notice_opens_that_channels_settings_card(self):
+        # 四个渠道一个待遇：气泡直接打开设置页里各自的连接卡片。
+        for channel in ("qq", "wechat", "dingtalk", "chaoxing"):
+            with self.subTest(channel=channel), \
+                    patch("noticehub.web.desktop_pet.webbrowser.open", return_value=True) as launch:
+                status, _ = self.pet.native_action({"kind": "open", "target": "channel:" + channel})
+                self.assertEqual(status, 200)
+                launch.assert_called_once_with("http://127.0.0.1:54851/#settings?" + channel)
+
+    def test_channel_bubbles_name_their_own_card(self):
+        self.store.meta_set("desktop_pet_enabled", "1")
+        self.store.meta_set("channel_health_alerts", json.dumps({
+            key: {"id": key, "message": key + " 配置有问题"} for key in ("qq", "wechat", "dingtalk", "chaoxing")}))
+        bubbles = {bubble["target"]: bubble["label"] for bubble in self.pet.snapshot()["bubbles"]}
+        self.assertEqual(bubbles, {
+            "channel:qq": "打开 QQ 接入", "channel:wechat": "打开微信接入",
+            "channel:dingtalk": "打开钉钉接入", "channel:chaoxing": "打开学习通接入"})
 
     def test_launch_reuses_running_pet_and_restores_desktop_display(self):
         self.pet.visible = False
