@@ -417,6 +417,7 @@ class QrViewportBrowserTest(unittest.TestCase):
         """QQ 接入卡顶部黄色提示：5 秒轮询会在 1–5 行之间换文案，容器高度必须恒定，
         否则下方按钮/二维码会被挤得上下跳（用户实测的复选框回归）。
         `.status-slot 里放了一条隐藏的「最长文案」占位，这里用真实几何断言。"""
+        self._use_hosting_mode()
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(channel=BROWSER_CHANNEL, headless=True)
             try:
@@ -428,6 +429,7 @@ class QrViewportBrowserTest(unittest.TestCase):
                         open_authed_page(context, page, self.base, TOKEN)
                         page.wait_for_selector("#status", state="attached", timeout=15000)
                         open_settings(page)
+                        open_settings_card(page, "qq")
                         measured = page.evaluate("""() => {
                             const el = document.getElementById('status');
                             const slot = document.querySelector('.status-slot');
@@ -529,14 +531,19 @@ class QrViewportBrowserTest(unittest.TestCase):
                 submit.click()
                 expect(submit).to_have_count(0)
                 self.assertEqual((writes[-1][1]["operation"], writes[-1][1]["node_id"]), ("confirm", "B/4"))
+                # 确认后它不再是进行中的事。磁贴首页默认的「全部」里它还在（标着已完成），所以到「进行中」里确认它已经不在。
+                expect(page.locator(".mag-state")).to_have_text("已完成")
+                page.locator('.mag-controls [data-filter="active"]').click()
                 expect(page.locator(".mag-open")).to_have_count(0)
                 append("input")  # 补来的原消息不能抹掉对已有成果的确认。
                 page.reload()
-                for tab in ("active", "done", "archive"):
+                # 「归档」只收已终止、已忽略、已并出和被隐藏的工单；已完成的归「已完成」。
+                for tab, count in (("active", 0), ("done", 1), ("archive", 0)):
                     page.locator(f'.mag-controls [data-filter="{tab}"]').click()
-                    expect(page.locator(".mag-open")).to_have_count(0 if tab == "active" else 1)
-                    if tab != "active":
+                    expect(page.locator(".mag-open")).to_have_count(count)
+                    if count:
                         expect(page.locator(".mag-state")).to_have_text("已完成")
+                page.locator('.mag-controls [data-filter="done"]').click()
                 page.locator(".mag-open").click()
                 expect(detail.get_by_role("heading", name="联调工单")).to_be_visible()
                 append("input")
@@ -558,6 +565,56 @@ class QrViewportBrowserTest(unittest.TestCase):
                 append("result")
                 page.reload()
                 expect(page.locator(".mag-state")).to_have_text("待确认")
+            finally:
+                browser.close()
+
+    def test_magnet_home_opens_completed_ticket_without_jumping_to_archive(self) -> None:
+        """已完成的工单不算归档：在「全部」「已完成」里点开它，它要当场展开，不能跳去「归档」然后不见。"""
+        stamp = "2026-12-07T09:00:00+08:00"
+
+        def node(ticket_id, index, kind, refs=()):
+            return {"node_id": f"{ticket_id}/{index}", "kind": kind, "text": f"节点 {index}",
+                    "created_at": stamp, "refs": list(refs)}
+
+        completed = {"ticket_id": "B", "title": "已完成的工单", "description": {"text": "测试", "visible": 1},
+                     "created_at": stamp, "package_refs": [], "note_refs": [],
+                     "nodes": [node("B", 0, "requirement"), node("B", 1, "result"),
+                               node("B", 2, "confirm", [{"kind": "node", "id": "B/1"}])]}
+        # 工单被终止后可见性收走（visible=0），节点里留一条 stop。
+        terminated = {"ticket_id": "C", "title": "已终止的工单", "description": {"text": "测试", "visible": 0},
+                      "created_at": stamp, "package_refs": [], "note_refs": [],
+                      "nodes": [node("C", 0, "requirement"), node("C", 1, "stop")]}
+        tickets = {item["ticket_id"]: item for item in (completed, terminated)}
+        pressed = '.mag-controls [data-filter][aria-pressed="true"]'
+
+        with sync_playwright() as runner:
+            browser = runner.chromium.launch(channel=BROWSER_CHANNEL or None, headless=True)
+            try:
+                context = browser.new_context()
+                page = context.new_page()
+                page.route("**/api/execution/status", lambda r: r.fulfill(json={"configured": True}))
+                page.route("**/api/tickets", lambda r: r.fulfill(json={
+                    "code": "OK", "items": [{"ticket": item} for item in tickets.values()]}))
+                page.route("**/api/tickets/*", lambda r: r.fulfill(json={
+                    "code": "OK", "ticket": tickets[r.request.url.rsplit("/", 1)[1]]}))
+                open_authed_page(context, page, self.base, TOKEN)
+                cards = page.locator(".mag-open")
+                detail = page.locator(".mag-expanded-ticket .wb-detail")
+                expect(cards).to_have_text(["已完成的工单"])
+                expect(page.locator(".mag-state")).to_have_text("已完成")
+                for tab in ("all", "done"):
+                    page.locator(f'.mag-controls [data-filter="{tab}"]').click()
+                    expect(cards).to_have_text(["已完成的工单"])
+                    cards.first.click()
+                    expect(detail.get_by_role("heading", name="已完成的工单")).to_be_visible()
+                    expect(page.locator(pressed)).to_have_text("全部")
+                    page.locator(".mag-collapse").click()
+                page.locator('.mag-controls [data-filter="archive"]').click()
+                expect(cards).to_have_text(["已终止的工单"])
+                expect(page.locator(".mag-state")).to_have_text("已终止")
+                cards.first.click()
+                expect(detail.get_by_role("heading", name="已终止的工单")).to_be_visible()
+                expect(page.locator(pressed)).to_have_text("归档")
             finally:
                 browser.close()
 

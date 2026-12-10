@@ -499,7 +499,11 @@ html[data-studio=magnets] #tab-settings [data-screening-channel] label.field{gri
 html[data-studio=magnets] #tab-settings [data-group=channels] .settings-group-body{padding:10px clamp(12px,2vw,30px) 20px}
 html[data-studio=magnets] #tab-settings [data-group=channels] .settings-card>summary{padding:13px 12px;line-height:1.45;font-weight:650}
 html[data-studio=magnets] #tab-settings [data-group=channels] .settings-card[open]{padding-bottom:16px}
-html[data-studio=magnets] #tab-settings [data-group=channels] :is(.section-title.sr-only,.panel-heading:has(h2.sr-only),.status-slot-fit){display:none}
+html[data-studio=magnets] #tab-settings [data-group=channels] :is(.section-title.sr-only,.panel-heading:has(h2.sr-only)){display:none}
+/* .status-slot-fit 是「连接 QQ」卡片里给黄色提示锁高度的占位（页内 page.html 有说明）：它和 #status 叠在同一格，
+   把高度撑到最长那条文案。它本身是不可见的，但不能 display:none——一拿掉，5 秒轮询换文案时
+   下面的引擎行、启动按钮和二维码就跟着上下跳（1280 宽跳 20px，390 宽跳 80px）。 */
+html[data-studio=magnets] #tab-settings [data-group=channels] .status-slot-fit{visibility:hidden;display:block}
 html[data-studio=magnets] #tab-settings [data-group=channels] .settings-card>p:empty{display:none}
 html[data-studio=magnets] #tab-settings [data-group=channels] .channel-connect-actions{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0 8px}
 html[data-studio=magnets] #tab-settings [data-group=channels] .settings-card :is(.package-rule-windows){display:grid;grid-template-columns:repeat(auto-fit,minmax(min(130px,100%),1fr));gap:10px}

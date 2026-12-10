@@ -161,7 +161,10 @@ window.superdotWorkbench = (function () {
   function isHidden(order) { return order.demo ? Boolean(readDemo(order.id).archived) : hiddenOrders.has(hiddenId(order)); }
 
   function isArchived(order) {
-    return closed(order) || isHidden(order) || (Boolean(order.ticket) && order.state === 'completed');
+    // 归档只指已关闭（终止、忽略、并出）或被隐藏的工单，和 deskOrders 是同一个口径。
+    // 已完成的工单不算归档，磁贴首页给它单独的「已完成」筛选。以前把它算作归档：
+    // 点开一张已完成的工单时，首页切到「归档」，而那张列表里没有它，工单像是凭空消失了。
+    return closed(order) || isHidden(order);
   }
 
   function changeVisibility(order) {
