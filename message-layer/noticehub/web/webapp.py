@@ -1309,8 +1309,10 @@ def _redact_secrets(text: str) -> str:
 
 def _suggest_external_groups(settings: Settings, store: Store, source: str, groups: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], str, str]:
     if group_suggest is None:
-        result = {"groups": [], "source": "heuristic"}
-        error = "推荐模块不可用，已按关键词分类"
+        # 模块没加载成功就什么都没识别：不能说「已按关键词分类」，来源也不报 heuristic
+        # （页面看到 heuristic 会亮出「按关键词识别」）。
+        result = {"groups": [], "source": "none"}
+        error = "识别群类别的模块没有加载成功，这次没有标出推荐。"
     else:
         result = group_suggest.heuristic_for_source(source, groups)
         error = ""

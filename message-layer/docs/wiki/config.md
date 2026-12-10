@@ -15,7 +15,7 @@
 | `NOTICEHUB_QUIET_GROUPS` | 空 | 低优先级群：不触发紧急推送，普通讨论不进摘要 |
 | `NOTICEHUB_IMMEDIATE_GROUPS` | 空 | 即时处理群：不等合并窗口，下一轮直接处理，适合测试群 |
 | `NOTICEHUB_PUSH_OPENIDS` | 空 | 官方 QQ 机器人的推送目标 openid |
-| `NOTICEHUB_OFFICIAL_BOT_ENABLED` | `0` | 是否启用官方 QQ 机器人。主链路走 NapCat，保持 0 |
+| `NOTICEHUB_OFFICIAL_BOT_ENABLED` | 没写时：填了凭据才算开 | 是否启用官方 QQ 机器人。主链路走 NapCat，保持 0。没填 AppID/AppSecret 时按关闭处理，不算错误 |
 | `QQ_BOT_APPID` / `QQ_BOT_SECRET` / `QQ_BOT_SANDBOX` | 空 / `1` | 官方机器人凭据，沙箱填 1 |
 | `NOTICEHUB_WECHAT_ENABLED` | `0` | 是否读取本机微信会话 |
 | `NOTICEHUB_WECHAT_GROUP_WHITELIST` | 空 | 要读取的微信会话 ID（群或私聊），逗号分隔。留空 = 一个都不读 |
@@ -67,7 +67,7 @@
 | `NOTICEHUB_MAX_BATCH` | `400` | 单批最多处理多少条消息 |
 | `NOTICEHUB_URGENT_IMMEDIATE` | `1` | 紧急通知是否立刻推 |
 | `NOTICEHUB_MIN_SCORE` | `3` | 分数阈值，越高越只推重要通知 |
-| `NOTICEHUB_MAX_ITEMS` | `30` | 单条推送最多几项 |
+| `NOTICEHUB_MAX_ITEMS` | `30` | 一条推送里最多列几条重点消息。超出的不丢，留到下一条推送 |
 | `NOTICEHUB_MAX_ATTEMPTS` / `RETRY_SECONDS` | `4` / `90` | 投递失败重试 |
 | `NOTICEHUB_RETENTION_DAYS` | `30` | 数据保留天数 |
 | `NOTICEHUB_DEDUPE_HOURS` | `6` | 多少小时内推过的同一条不再重复推，0 = 关闭 |
@@ -123,9 +123,6 @@
 | `NOTICEHUB_HOSTING_AUTO_ON_START` | `0` | 一启动就进托管 |
 | `NOTICEHUB_AUTOSTART` | `0` | 开机自启（只写当前用户启动项） |
 | `NOTICEHUB_FLOATBALL_ENABLED` | `0` | 桌面浮球开关（设置页「桌面浮球」勾选即写这一项） |
-| `NOTICEHUB_PATCH_AUTO` | `1` | 自动接收同版本修复包：后台下好、托盘提示，用户点「重启并更新」才装。设 `0` 只是不自动下载，仍可手动检查 |
-
-> 修复包是同一版本号的重发包，补丁号记在程序里的 `APP_PATCH`，不进 `.env`。设置页版本号后面的「修复 N」就是它。装之前会把上一版备份到 `data\updates\rollback\`，出问题在设置页点「回到上一版」。
 
 ## 改完不生效？
 

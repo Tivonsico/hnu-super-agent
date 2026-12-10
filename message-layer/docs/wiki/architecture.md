@@ -117,7 +117,7 @@ POST：`/api/onboarding/accept`、`/api/pair/start`
 | GET | `/api/history/fetch/status` | T | 历史回溯任务进度 | `_job_snapshot` |
 | GET | `/api/history/floor` | T | 探测某群本地缓存最早时间 | `catchup` |
 | POST | `/api/inbox/classify` | T | 启动「提取通知」分类 | `inbox` + `_start_job` |
-| POST | `/api/inbox/promote` | T | 把消息转成待办 | `store` |
+| POST | `/api/inbox/promote` | T | 把一条收件箱消息送进分派队列，等决定是建单、追加还是忽略 | `store.queue_router_input` |
 | POST | `/api/history/fetch` | T | 启动历史回溯 | `catchup` |
 | POST | `/api/history/fetch/cancel` | T | 取消回溯 | `_JOB_STATE` |
 | POST | `/api/subscriptions` | T | 保存订阅群列表 | `store.meta` |

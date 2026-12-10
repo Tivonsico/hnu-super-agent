@@ -564,7 +564,7 @@ F:\notice-hub\qq-live-digest.exe --env F:\notice-hub\.env run
 | `NOTICEHUB_GROUP_ALIASES` | 映射 | 空 | 群号→中文名 | 保存即生效 |
 | `NOTICEHUB_QUIET_GROUPS` | 列表 | 空 | 低优先级群：不触发紧急立即推，不入摘要/待办 | 保存即生效 |
 | `NOTICEHUB_IMMEDIATE_GROUPS` | 列表 | 空 | 即时处理群：不等合并窗口 | 保存即生效 |
-| `NOTICEHUB_OFFICIAL_BOT_ENABLED` | bool | `1` | 官方 QQ 机器人开关（与 NapCat 链路二选一） | 要重启 |
+| `NOTICEHUB_OFFICIAL_BOT_ENABLED` | bool | 没写时：填了凭据为开、没填凭据为关 | 官方 QQ 机器人开关（与 NapCat 链路二选一）。没填 AppID/AppSecret 时按关处理，不报错 | 要重启 |
 | `NOTICEHUB_PUSH_OPENIDS` | 列表 | 空 | 官方机器人私聊推送目标 openid | 保存即生效 |
 | `NOTICEHUB_WEBHOOKS` | 列表 | 空 | 通用 Webhook（POST JSON: title/content/source） | 保存即生效 |
 | `NOTICEHUB_ONEBOT_ENABLED` | bool | `0` | 启用 OneBot HTTP 上报接收 | 要重启 |
@@ -642,7 +642,7 @@ F:\notice-hub\qq-live-digest.exe --env F:\notice-hub\.env run
 | `NOTICEHUB_AUTOSTART` | bool | `0` | 开机自动启动（只写当前用户启动项） | 保存即生效 |
 | `NOTICEHUB_HOST_ACTIONS` | 字符串 | 空（=允许） | 设成 `off`/`0`/`false`/`no` 时禁用所有「会改本机网络/系统」的写操作（403）；另有 `NH_TEST_MODE` 同效 | 要重启 |
 | `NOTICEHUB_LAB_RULES` | bool | `1` | 自动整理规则总开关（关掉后规则三个接口回 403） | 保存即生效 |
-| `NOTICEHUB_UPDATE_CHANNEL` | 字符串 | 空（按 `APP_CHANNEL`） | 更新通道：`stable` / `beta`；其它值当未设置 | 保存即生效 |
+| `NOTICEHUB_UPDATE_CHANNEL` | 字符串 | 空（按 `APP_CHANNEL`） | 更新通道：`stable` / `beta`；其它值当未设置。当前版本没有网页更新入口，写了也不会自动检查更新 | 保存即生效 |
 | `NOTICEHUB_UPDATE_MIRROR` | 字符串 | 空 | 更新镜像仓库，格式 `owner/repo`（另有旧名 `QQ_DIGEST_UPDATE_MIRROR`） | 保存即生效 |
 | `NOTICEHUB_SELF_QQ` | 字符串 | 空 | 自己的 QQ 号（判断是否 @ 到自己） | 保存即生效 |
 | `NOTICEHUB_SELF_NICKNAME` | 字符串 | 空 | 自己的昵称（同上） | 保存即生效 |

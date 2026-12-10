@@ -9,6 +9,7 @@ import os
 import sys
 import sqlite3
 import threading
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 from typing import Any, Callable
@@ -20,6 +21,9 @@ from noticehub.receivers.qq.history_client import NapCatError
 LOGGER = logging.getLogger(__name__)
 ON_DEMAND_MAX_BYTES = 1024 * 1024 * 1024
 _LOCKS = tuple(threading.Lock() for _ in range(32))
+GONE_STATUSES = {404, 410}
+# 后台预取时，连续失败的记录按这个间隔再试：1 分钟、4 分钟、16 分钟，之后每小时一次。
+BACKOFF_SECONDS = (60, 240, 960, 3840)
 
 
 def _readable(path: Path) -> bool:
@@ -65,22 +69,36 @@ def _allowed_qq_file(path: Path) -> bool:
     return False
 
 
-def _source_url(row: sqlite3.Row, locator: dict, napcat_call: Callable | None) -> str:
-    url = locator.get("url", "")
-    if not napcat_call or not locator.get("file_id") or locator.get("kind") != "file":
-        return url
-    conversation = row["conversation_id"]
-    if conversation.startswith("private:"):
-        return url
-    payload = {"group_id": conversation, "file_id": locator["file_id"]}
+def _can_renew(row: sqlite3.Row, locator: dict, napcat_call: Callable | None) -> bool:
+    """群文件的下载地址能向 NapCat 重新换一条；图片等其它附件换不了，只能用存下的那条。"""
+    return bool(
+        napcat_call and locator.get("file_id") and locator.get("kind") == "file"
+        and not row["conversation_id"].startswith("private:")
+    )
+
+
+def _renewed_url(row: sqlite3.Row, locator: dict, napcat_call: Callable | None) -> str:
+    """向 NapCat 换一条新的群文件下载地址；换不到就返回空串，调用方退回存下的地址。"""
+    if not _can_renew(row, locator, napcat_call):
+        return ""
+    payload = {"group_id": row["conversation_id"], "file_id": locator["file_id"]}
     busid = locator.get("busid")
     if busid:
         payload["busid"] = int(busid) if busid.isascii() and busid.isdecimal() else busid
     try:
         response = napcat_call("get_group_file_url", payload)
     except NapCatError:
-        return url
-    return str((response.get("data") or {}).get("url") or url)
+        return ""
+    return str((response.get("data") or {}).get("url") or "")
+
+
+def _is_gone(error: AttachmentHTTPError, *, renewed: bool, can_renew: bool) -> bool:
+    """这个原件是不是再也取不回来了：地址不存在（404、410）或者已过期。
+
+    只有两种情况算数：这条地址是刚换来的，或者根本没法换。NapCat 没应答时换不到新地址，
+    可能只是它暂时不在线，这种留着下次再试。
+    """
+    return (error.status in GONE_STATUSES or error.expired) and (renewed or not can_renew)
 
 
 def _save_state(store: Any, raw_id: str, state: str, path: str | None = None) -> bool:
@@ -124,8 +142,10 @@ def ask_download_file(
                 / sanitize_name(row["content"])
             )
             if not _readable(destination):
+                renewed = ""
                 try:
-                    url = _source_url(row, locator, napcat_call)
+                    renewed = _renewed_url(row, locator, napcat_call)
+                    url = renewed or str(locator.get("url") or "")
                     if url:
                         download(url, destination, max_bytes, timeout=max(20, settings.http_timeout * 2))
                     elif locator.get("file_id") and napcat_call and row["source"] == "qq":
@@ -145,9 +165,10 @@ def ask_download_file(
                         _save_state(store, raw_id, "UNAVAILABLE")
                         return {"code": "CONFLICT"}
                 except AttachmentHTTPError as error:
-                    if error.status not in {404, 410}:
+                    if not _is_gone(error, renewed=bool(renewed), can_renew=_can_renew(row, locator, napcat_call)):
                         raise
                     _save_state(store, raw_id, "UNAVAILABLE")
+                    LOGGER.warning("消息原件取不回来了，不再重试 raw_id=%s（%s）", raw_id, error)
                     return {"code": "CONFLICT"}
             if not _readable(destination):
                 return {"code": "STORE_UNAVAILABLE"}
@@ -156,15 +177,35 @@ def ask_download_file(
                 return {"code": "REF_NOT_FOUND"}
             return str(destination)
         except (AttachmentError, NapCatError, OSError, ValueError, sqlite3.Error) as error:
-            LOGGER.warning("读取或下载消息原件失败 raw_id=%s（%s）", raw_id, type(error).__name__)
+            LOGGER.warning("读取或下载消息原件失败 raw_id=%s（%s）", raw_id, error)
             return {"code": "STORE_UNAVAILABLE"}
 
 
-def prefetch_small_files(store: Any, settings: Any, napcat_call: Callable, stopped: threading.Event) -> None:
+def _retry_due(failures: dict[str, tuple[int, float]], raw_id: str, now: float) -> bool:
+    """到了该再试的时间（或者从没失败过）才返回 True。"""
+    entry = failures.get(raw_id)
+    return entry is None or now >= entry[1]
+
+
+def _note_result(failures: dict[str, tuple[int, float]], raw_id: str, failed: bool, now: float) -> None:
+    """记一次结果：连续失败就按档拉长间隔，成功或已有定论就清掉。"""
+    if not failed:
+        failures.pop(raw_id, None)
+        return
+    count = failures.get(raw_id, (0, 0.0))[0] + 1
+    failures[raw_id] = (count, now + BACKOFF_SECONDS[min(count, len(BACKOFF_SECONDS)) - 1])
+
+
+def prefetch_small_files(
+    store: Any, settings: Any, napcat_call: Callable, stopped: threading.Event,
+    *, clock: Callable[[], float] = time.monotonic,
+) -> None:
     """Walk persisted raw records so catch-up, live events and pre-existing rows share a cache."""
     # Prioritize documents over QQ media URLs, which can take a full timeout each.
     # Each pass advances independently to avoid starving media in a busy group.
     cursors = {"file": 0, "media": 0}
+    # 连续失败的记录（服务端出错、网络不通、NapCat 没应答）越试越稀，不再每轮都撞一遍。
+    failures: dict[str, tuple[int, float]] = {}
     while not stopped.is_set():
         try:
             found = False
@@ -182,8 +223,12 @@ def prefetch_small_files(store: Any, settings: Any, napcat_call: Callable, stopp
                         return
                     found = True
                     cursors[lane] = row["rowid"]
-                    ask_download_file(store, row["raw_id"], settings=settings, authorized=True,
-                                      napcat_call=napcat_call, prefetch=True)
+                    if not _retry_due(failures, row["raw_id"], clock()):
+                        continue
+                    result = ask_download_file(store, row["raw_id"], settings=settings, authorized=True,
+                                               napcat_call=napcat_call, prefetch=True)
+                    _note_result(failures, row["raw_id"], isinstance(result, dict)
+                                 and result.get("code") == "STORE_UNAVAILABLE", clock())
             if found:
                 continue
             cursors = dict.fromkeys(cursors, 0)

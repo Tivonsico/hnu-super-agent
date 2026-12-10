@@ -10,8 +10,9 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from noticehub.storage.raw_downloads import ask_download_file
+from noticehub.receivers.qq.history_client import NapCatError
+from noticehub.storage.attachment_files import AttachmentHTTPError, download
 from noticehub.runtime.service import DigestService
-from noticehub.storage.attachment_files import AttachmentHTTPError
 from noticehub.storage.sqlite.store import Store
 from noticehub.platform.config import Settings
 from noticehub.web.webapp import TaskWebServer
@@ -119,14 +120,87 @@ class RawRecordsTest(unittest.TestCase):
             self.assertIsInstance(self._download("unknown", True, client), str)
             self.assertEqual(fetch.call_args.args[2], ON_DEMAND_MAX_BYTES)
 
-    def _source_file(self, key, size=0):
+    def _source_file(self, key, size=0, **overrides):
+        file = {"name": "名单.xlsx", "kind": "file", "file_id": "qq-1", "busid": "4", "size": str(size)}
+        file.update(overrides)
         self.store.insert_message(
             msg_id=key, group_id="12345", account_id="83001", sender_id="24681",
             content="[文件]名单.xlsx", source="onebot", message_kind="file",
-            raw_metadata={"text": "", "files": [
-                {"name": "名单.xlsx", "kind": "file", "file_id": "qq-1", "busid": "4", "size": str(size)},
-            ]},
+            raw_metadata={"text": "", "files": [file]},
         )
+
+    def test_expired_link_is_final_when_no_fresh_link_can_be_obtained(self):
+        """QQ 的下载直链带有效期。过期后又换不到新地址的（图片就是这样），记成取不回来、不再重试。"""
+        expired = AttachmentHTTPError(400, '{"retcode":-5503007,"retmsg":"download url has expired","retryflag":0}')
+        self._source_file("image", kind="image", file_id="A.jpg", busid="", url="https://example.test/a.jpg")
+        client = Mock(return_value={"data": {"url": "https://example.test/fresh"}})
+        with patch("noticehub.storage.raw_downloads.download", side_effect=[expired, expired]) as fetch, \
+                self.assertLogs("noticehub.storage.raw_downloads", level="WARNING") as logs:
+            self.assertEqual(self._download("image", True, client), {"code": "CONFLICT"})
+            self.assertEqual(self._download("image", True, client), {"code": "CONFLICT"})
+        # 只撞了一次就定论；图片换不了新地址，所以也没有去找 NapCat。
+        self.assertEqual(fetch.call_count, 1)
+        client.assert_not_called()
+        self.assertEqual(self.store.read_raw_in_batch(["image"])["records"][0]["download_state"], "UNAVAILABLE")
+        self.assertIn("不再重试", "\n".join(logs.output))
+        self.assertIn("HTTP 400", "\n".join(logs.output))
+
+    def test_renewed_group_file_link_that_expired_is_final(self):
+        """群文件刚向 NapCat 换过新地址还是过期：文件确实没了，不再重试。"""
+        self._source_file("file")
+        client = Mock(return_value={"data": {"url": "https://example.test/fresh"}})
+        with patch("noticehub.storage.raw_downloads.download",
+                   side_effect=[AttachmentHTTPError(400, "download url has expired")]) as fetch:
+            self.assertEqual(self._download("file", True, client), {"code": "CONFLICT"})
+        self.assertEqual(fetch.call_args.args[0], "https://example.test/fresh")
+        self.assertEqual(self.store.read_raw_in_batch(["file"])["records"][0]["download_state"], "UNAVAILABLE")
+
+    def test_expired_stored_link_waits_while_napcat_does_not_answer(self):
+        """NapCat 没应答时手里的旧地址过期，不代表文件没了：留着下次再试，日志写明原因。"""
+        self._source_file("file", url="https://example.test/old")
+        client = Mock(side_effect=NapCatError("get_group_file_url 请求失败"))
+        with patch("noticehub.storage.raw_downloads.download",
+                   side_effect=[AttachmentHTTPError(400, "download url has expired")]) as fetch, \
+                self.assertLogs("noticehub.storage.raw_downloads", level="WARNING") as logs:
+            self.assertEqual(self._download("file", True, client), {"code": "STORE_UNAVAILABLE"})
+        self.assertEqual(fetch.call_args.args[0], "https://example.test/old")
+        self.assertEqual(self.store.read_raw_in_batch(["file"])["records"][0]["download_state"], "NOT_DOWNLOADED")
+        self.assertIn("HTTP 400", "\n".join(logs.output))
+
+    def test_prefetch_retries_a_failing_record_less_and_less_often(self):
+        """后台预取连续失败时越试越稀；原先每 15 秒撞一次，一条坏记录一天能刷上千条告警。"""
+        from threading import Event
+        from noticehub.storage.raw_downloads import BACKOFF_SECONDS, prefetch_small_files
+
+        self._source_file("file", size=20)
+        client = Mock(return_value={"data": {"url": "https://example.test/file"}})
+        stopped = Event()
+        clock = [0.0]
+        attempts = []
+
+        def failing_download(*args, **kwargs):
+            attempts.append(clock[0])
+            raise AttachmentHTTPError(502)
+
+        def wait(seconds):
+            clock[0] += seconds
+            # 第四次要等到第 1260 秒；在那之前停下。
+            if clock[0] >= sum(BACKOFF_SECONDS[:3]) - 15:
+                stopped.set()
+
+        with patch.object(stopped, "wait", side_effect=wait), patch(
+            "noticehub.storage.raw_downloads.download", side_effect=failing_download
+        ), self.assertLogs("noticehub.storage.raw_downloads", level="WARNING") as logs:
+            prefetch_small_files(self.store, self.settings, client, stopped, clock=lambda: clock[0])
+        # 二十分钟里只试了三次（第 0、60、300 秒），其余八十来次扫描都跳过了它。
+        self.assertEqual(attempts, [0, BACKOFF_SECONDS[0], BACKOFF_SECONDS[0] + BACKOFF_SECONDS[1]])
+        self.assertEqual(clock[0], sum(BACKOFF_SECONDS[:3]) - 15)
+        self.assertIn("HTTP 502", "\n".join(logs.output))
+        self.assertEqual(self.store.read_raw_in_batch(["file"])["records"][0]["download_state"], "NOT_DOWNLOADED")
+        # 用户主动来要的时候不受这个间隔限制。
+        with patch("noticehub.storage.raw_downloads.download", side_effect=AttachmentHTTPError(502)) as fetch:
+            self.assertEqual(self._download("file", True, client), {"code": "STORE_UNAVAILABLE"})
+        self.assertEqual(fetch.call_count, 1)
 
     def _download(self, raw_id, authorized, client):
         return ask_download_file(
@@ -138,6 +212,46 @@ class RawRecordsTest(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"example file")
         return path
+
+
+class DownloadErrorDetailTest(unittest.TestCase):
+    """下载出错时要留下服务端那句话：认不出「链接过期」就没法判断原件是不是真没了。"""
+
+    class Response:
+        def __init__(self, status, body):
+            self.status, self.left = status, body
+
+        def read(self, size=-1):
+            chunk, self.left = self.left[:size], self.left[size:]
+            return chunk
+
+        def getheader(self, name, default=None):
+            return None
+
+        def close(self):
+            pass
+
+    def _fetch(self, status, body):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        return download(
+            "https://example.test/a.jpg", Path(temp.name) / "a.jpg", 1024,
+            _resolver=lambda host, port: ["93.184.216.34"],
+            _transport=lambda target, timeout: self.Response(status, body),
+        )
+
+    def test_error_keeps_what_the_server_said(self):
+        with self.assertRaises(AttachmentHTTPError) as raised:
+            self._fetch(400, b'{"retcode":-5503007,"retmsg":"download url has expired","retryflag":0}')
+        self.assertEqual(raised.exception.status, 400)
+        self.assertTrue(raised.exception.expired)
+        self.assertIn("HTTP 400", str(raised.exception))
+        self.assertIn("download url has expired", str(raised.exception))
+
+    def test_other_bad_requests_are_not_mistaken_for_expired_links(self):
+        with self.assertRaises(AttachmentHTTPError) as raised:
+            self._fetch(400, b'{"retcode":-1,"retmsg":"bad request"}')
+        self.assertFalse(raised.exception.expired)
 
 
 class RawEvidenceHttpTest(unittest.TestCase):

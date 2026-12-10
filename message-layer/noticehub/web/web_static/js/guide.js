@@ -533,7 +533,7 @@ function startHostingAction(desired,trigger){
   if(trigger&&trigger!==quick)trigger.disabled=true;
   api('/api/hosting/'+desired,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(function(result){
     if(result&&result.ok===false)throw new Error(result.error||'托管操作没有生效');
-    showFeedback(desired==='start'?(result&&result.napcat_online?'已开始托管：QQ 已连接，可在右栏 QQ 订阅群。':'已开始托管：引擎已启动，接下来按页面提示完成 QQ 登录。'):'已结束托管：引擎已停止。','success');
+    showFeedback(desired==='start'?(result&&result.napcat_online?'已开始托管：QQ 已连接，可以在「QQ 监听与规则」里勾选要关注的群。':'已开始托管：引擎已启动，接下来按页面提示完成 QQ 登录。'):'已结束托管：引擎已停止。','success');
     return fetchHostingStatus().then(function(status){if(desired==='start'&&status&&status.hosting_active&&!status.napcat_online)showQrAfterAction();});
   }).catch(function(error){
     showFeedback('托管操作失败：'+friendlyError((error&&error.message)||error),'error',function(){startHostingAction(desired,trigger);});

@@ -379,7 +379,10 @@ class DigestService:
 
     def _start_official_bot(self) -> None:
         if not self.settings.official_bot_enabled:
-            self.logger.info("官方 QQ 机器人已禁用，仅使用 OneBot/NapCat。")
+            if self.settings.appid and self.settings.secret:
+                self.logger.info("官方 QQ 机器人已禁用，仅使用 OneBot/NapCat。")
+            else:
+                self.logger.info("没有配置官方 QQ 机器人，仅使用 OneBot/NapCat。")
             return
         if not (self.settings.appid and self.settings.secret):
             self.logger.error("缺少 AppID/AppSecret，官方机器人未启动。")

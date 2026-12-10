@@ -60,8 +60,9 @@ def _message_db(page: bytes):
 
 
 class WechatProbeTest(unittest.TestCase):
-    def test_sqlite_magic_accepts_only_correct_page(self) -> None:
-        # valid_page(page) 已并入 _page_key_valid(page, key)：页 1 解出来固定以 SQLite 头开头，现在挡住不对的页的是 HMAC 复核。
+    def test_page_key_is_accepted_only_when_the_hmac_matches(self) -> None:
+        # valid_page(page) 已并入 _page_key_valid(page, key)：页 1 解出来固定以 SQLite 头开头（文件头是明文），
+        # 所以这里挡住被改坏的页的只有 HMAC 复核。
         key, salt = b"K" * 32, bytes(range(16))
         good = _tagged_page(key, salt)
         bad = good[:-1] + bytes([good[-1] ^ 1])

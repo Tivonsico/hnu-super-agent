@@ -285,7 +285,7 @@ class SummarizerTest(unittest.TestCase):
         self.assertEqual(urgent_for(notice, settings), [])
 
     def test_items_over_limit_are_counted_not_silently_dropped(self) -> None:
-        """被 max_items 截掉的部分要写进正文，用户才知道还有内容没展开。"""
+        """被 max_items 截掉的部分要写进正文，用户才知道后面还有、不是已经推完。"""
         settings = settings_for(max_items=2)
         records = [
             record("m1", "请各班今天18:00前提交材料"),
@@ -299,10 +299,80 @@ class SummarizerTest(unittest.TestCase):
         self.assertGreater(total_focus, 2)
         self.assertEqual(len(digest.items), 2)
         self.assertEqual(digest.omitted_count, total_focus - 2)
-        omitted_hint = f"还有 {digest.omitted_count} 条没展开"
-        for text in (digest.body, format_push_text(digest, settings)):
+        omitted_hint = f"其余 {digest.omitted_count} 条见下一条推送"
+        for text in (digest.body, format_push_text(digest, settings), digest.html):
             with self.subTest(text=text[:12]):
                 self.assertIn(omitted_hint, text)
+        # 它们不是丢了，是下一条推送接着发，所以不再说「没展开」。
+        self.assertNotIn("没展开", digest.body)
+
+    def test_items_over_limit_stay_unprocessed_for_the_next_push(self) -> None:
+        """放不下的重点消息不能标「已处理」：标了就再也不会被推。"""
+        settings = settings_for(max_items=2)
+        records = [
+            record("m1", "请各班今天18:00前提交材料"),
+            record("m2", "明天9点开会，请准时参加"),
+            record("m3", "四六级报名截止9月30日"),
+            record("m4", "周五前交实验报告"),
+            record("m5", "请填写问卷，今晚截止"),
+            record("chat", "哈哈哈哈", sender="同学A"),
+        ]
+        digest = build_digest(settings, records, now=NOW)
+        shown = {item["msg_id"] for item in digest.items}
+        self.assertEqual(len(shown), 2)
+        # 推进去的两条和不算重点的闲聊，这一次就算处理完。
+        self.assertTrue(shown <= set(digest.message_ids))
+        self.assertIn("chat", digest.message_ids)
+        left = [item["msg_id"] for item in records if item["msg_id"] not in digest.message_ids]
+        self.assertEqual(sorted(left), sorted({"m1", "m2", "m3", "m4", "m5"} - shown))
+
+        # 下一轮只拿还没处理的消息来推：剩下的重点接着推完，最后一条推完不再有剩余。
+        second = build_digest(settings, [item for item in records if item["msg_id"] in left], now=NOW)
+        self.assertEqual(len(second.items), 2)
+        self.assertEqual(second.omitted_count, 1)
+        rest = [
+            item["msg_id"] for item in records
+            if item["msg_id"] in left and item["msg_id"] not in second.message_ids
+        ]
+        self.assertEqual(len(rest), 1)
+        third = build_digest(settings, [item for item in records if item["msg_id"] in rest], now=NOW)
+        self.assertEqual([item["msg_id"] for item in third.items], rest)
+        self.assertEqual(third.omitted_count, 0)
+        self.assertEqual(third.message_ids, rest)
+
+    def test_same_notice_in_other_groups_follows_its_own_item(self) -> None:
+        """跨群同文案会合并成一条：这一条被选中，各群都算推过；没被选中，各群都留着。"""
+        settings = settings_for(max_items=2)
+        records = [
+            record("m1", "请填写问卷，今晚截止"),
+            record("m1-g2", "请填写问卷，今晚截止", group_name="二班群"),
+            record("m2", "四六级报名截止9月30日"),
+            record("m3", "明天9点开会，请准时参加"),
+            record("m3-g2", "明天9点开会，请准时参加", group_name="二班群"),
+        ]
+        digest = build_digest(settings, records, now=NOW)
+        self.assertEqual(len(digest.items), 2)
+        # 分数最高的两条被选中：问卷（连同二班群的同文案）和四六级。
+        self.assertEqual({item["msg_id"] for item in digest.items}, {"m1", "m2"})
+        self.assertEqual(
+            digest.message_ids,
+            ["m1", "m1-g2", "m2"],
+        )
+        self.assertEqual(digest.omitted_count, 1)
+
+        # 下一轮把开会这条连同二班群的那条一起推，群名还是齐的。
+        left = [item for item in records if item["msg_id"] not in digest.message_ids]
+        second = build_digest(settings, left, now=NOW)
+        self.assertEqual([item["msg_id"] for item in second.items], ["m3"])
+        self.assertEqual(second.items[0].get("duplicate_groups"), ["学院通知群", "二班群"])
+        self.assertEqual(second.message_ids, ["m3", "m3-g2"])
+
+    def test_zero_limit_archives_the_whole_batch(self) -> None:
+        """上限为 0 是用户不要推送：整批照旧归档，不能因为「留给下一次」而永远挂着。"""
+        records = [record("m1", "请各班今天18:00前提交材料")]
+        digest = build_digest(settings_for(max_items=0), records, now=NOW)
+        self.assertEqual(digest.items, [])
+        self.assertEqual(digest.message_ids, ["m1"])
 
     def test_digest_without_truncation_reports_zero_omitted(self) -> None:
         records = [record("m1", "请各班今天18:00前提交材料")]
