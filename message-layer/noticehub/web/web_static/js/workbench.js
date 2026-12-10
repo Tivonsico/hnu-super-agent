@@ -823,7 +823,10 @@ window.superdotWorkbench = (function () {
         resultConfirmed = false;
       } else if (entry.kind === 'confirm' && entry.refs.some(ref => ref.kind === 'node' && ref.id === latestResultId)) {
         resultConfirmed = true;
-      } else if (['recover', 'resume'].includes(entry.kind) || incomingPackageIds(entry).length) {
+      } else if (['recover', 'resume'].includes(entry.kind) || incomingPackageIds(entry).length
+        || (entry.kind === 'input' && entry.refs.some(ref => ref.kind === 'operation'))) {
+        // 接着执行、来了新消息包，或者用户自己补了要求（执行宿主给这类节点带 operation 引用）：
+        // 上一份成果虽然确认过，工单却没有做完。只带着消息包原文、没有用户操作的 input 不算。
         resultConfirmed = false;
       }
       if (entry.kind === 'blocked') unresolved.add(entry.node_id);
@@ -1329,6 +1332,12 @@ window.superdotWorkbench = (function () {
       control.setAttribute('aria-pressed', String(noticeState === entry[0]));
       tabs.append(control);
     });
+    // 工具栏上那个「通知」开关已经撤掉，面板只会在跟着提醒进来时打开；给一个收起的出口，免得它一直占着工单页顶上。
+    tabs.append(button('收起', 'btn', function () {
+      noticePanel.hidden = true;
+      var bell = document.getElementById('announce-bell');
+      if (bell) bell.focus();
+    }));
     noticePanel.append(tabs);
     if (noticeError) noticePanel.append(node('p', 'wb-status', noticeError));
     else if (!notices.length) noticePanel.append(node('p', 'wb-meta',

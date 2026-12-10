@@ -3,6 +3,10 @@
   const api = window.superdotWorkbench;
   const surface = document.createElement('section');
   surface.className = 'concept-workspace';
+  // 待处理通知面板平时是 hidden，被打开后（铃铛里的「前往查看」、桌宠、#tasks?pending）要显示在工单页最上面。
+  // 它在 #workbench 里排在磁贴区后面，留在这儿会被挤到整页最底下；磁贴首页原先还把它一并藏掉，点了「前往查看」什么也不出现。
+  const notices = wb.querySelector('#wb-notices');
+  if (notices) surface.append(notices);
   const health = document.createElement('aside');
   health.setAttribute('role', 'status');
   health.hidden = true;

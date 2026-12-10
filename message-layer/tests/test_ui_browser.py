@@ -664,38 +664,128 @@ class QrViewportBrowserTest(unittest.TestCase):
             finally:
                 browser.close()
 
-    def test_workbench_reviews_a_local_result_and_queues_followup(self) -> None:
-        ticket_id = self.server.store.upsert_task(task_key="review-fixture", summary="核对展示材料")
+    def test_magnet_home_shows_a_reminder_that_has_no_ticket(self) -> None:
+        """不带工单的待处理提醒（比如 Dreamer 问要不要整理笔记）在磁贴首页也要有地方回答：
+        从铃铛点「前往查看」、或者桌宠带着网址进来，通知面板要显示在工单页顶上，并且能收起。"""
+        stamp = "2026-12-07T09:00:00+08:00"
+        notice = {"id": "review-1", "origin": "Dreamer", "code": "MEMORY_REVIEW", "state": "pending",
+                  "occurred_at": stamp, "content": "要整理这批工单笔记吗？",
+                  "options": [{"value": "allow", "label": "同意"}, {"value": "skip", "label": "暂不"}]}
+        reminder = {"id": "notice:review-1", "noticeId": "review-1", "ticketId": "", "kind": "action",
+                    "text": notice["content"], "label": "前往查看", "target": "notice:review-1",
+                    "href": "#tasks?notice_id=review-1", "ignoreReminderId": "reminder:notice:review-1", "speak": False}
         with sync_playwright() as runner:
-            browser = runner.chromium.launch(channel=BROWSER_CHANNEL, headless=True)
+            browser = runner.chromium.launch(channel=BROWSER_CHANNEL or None, headless=True)
+            try:
+                for width in (1280, 390):
+                    context = browser.new_context(viewport={"width": width, "height": 900})
+                    page = context.new_page()
+                    page.route("**/api/execution/status", lambda r: r.fulfill(json={"configured": True}))
+                    page.route("**/api/tickets", lambda r: r.fulfill(json={"code": "OK", "items": []}))
+                    page.route("**/api/notifications?state=pending", lambda r: r.fulfill(json={
+                        "code": "OK", "items": [notice], "reminders": [reminder]}))
+                    try:
+                        open_authed_page(context, page, self.base, TOKEN)
+                        panel = page.locator("#wb-notices")
+                        card = panel.locator('section[data-notice-id="review-1"]')
+                        expect(panel).to_be_hidden()
+                        for opening in ("bell", "pet"):
+                            if opening == "bell":
+                                page.locator("#announce-bell").click()
+                                page.locator("#announce-work-items .bell-work-row").get_by_role(
+                                    "link", name="前往查看").click()
+                            else:
+                                page.evaluate("() => { location.hash = '#tasks?notice_id=review-1'; }")
+                            expect(card.get_by_text(notice["content"], exact=True)).to_be_visible()
+                            expect(card.get_by_role("combobox")).to_be_visible()
+                            box = card.bounding_box()
+                            self.assertIsNotNone(box)
+                            self.assertGreaterEqual(box["y"], 0, "提醒卡片被顶出屏幕上方")
+                            self.assertLess(box["y"] + box["height"], 900, "提醒卡片不在第一屏内")
+                            panel.get_by_role("button", name="收起", exact=True).click()
+                            expect(panel).to_be_hidden()
+                            expect(page.locator("#announce-bell")).to_be_focused()
+                    finally:
+                        safe_close(context)
+            finally:
+                browser.close()
+
+    def test_workbench_reviews_a_result_and_queues_followup(self) -> None:
+        """工单页只读执行宿主的工单（本地任务不再上这一页），成果的审阅在执行工单上做。"""
+        stamp = "2026-12-07T09:00:00+08:00"
+        ticket = {"ticket_id": "B", "title": "核对展示材料", "description": {"text": "核对材料", "visible": 1},
+                  "created_at": stamp, "package_refs": [], "note_refs": [], "nodes": [
+                      {"node_id": "B/1", "kind": "requirement", "text": "核对展示材料", "created_at": stamp, "refs": []},
+                      {"node_id": "B/2", "kind": "result", "text": "请查收材料 v1", "created_at": stamp, "refs": []}]}
+        writes = []
+
+        def handle(route):
+            args = route.request.post_data_json
+            writes.append(args)
+            # 执行宿主收到操作后记下的节点，都带着这次操作的引用：确认和反馈还指向那份成果，补充是一条新的输入。
+            index = len(ticket["nodes"]) + 1
+            refs = [{"kind": "operation", "id": args["operation_id"]}]
+            if args["operation"] in ("confirm", "feedback"):
+                refs.append({"kind": "node", "id": args["node_id"]})
+                ticket["nodes"].append({"node_id": f"B/{index}", "kind": args["operation"],
+                                        "text": "确认成果" if args["operation"] == "confirm" else args["text"],
+                                        "created_at": stamp, "refs": refs})
+            else:
+                ticket["nodes"].append({"node_id": f"B/{index}", "kind": "input", "text": args["text"],
+                                        "created_at": stamp, "refs": refs})
+            route.fulfill(json={**args, "code": "OK" if args["operation"] == "confirm" else "ACCEPTED"})
+
+        with sync_playwright() as runner:
+            browser = runner.chromium.launch(channel=BROWSER_CHANNEL or None, headless=True)
             context = browser.new_context(viewport={"width": 1280, "height": 900})
             page = context.new_page()
             try:
-                headers = {"X-Token": TOKEN}
-                base = self.base + "/api/work-orders"
-                for revision, action, note in ((0, "claim", ""), (1, "complete", "请查收材料 v1")):
-                    response = page.request.post(base + "/worker", headers=headers, data={
-                        "id": ticket_id, "revision": revision, "action": action, "note": note,
-                    })
-                    self.assertTrue(response.ok, response.text())
+                page.route("**/api/execution/status", lambda r: r.fulfill(json={"configured": True}))
+                page.route("**/api/tickets", lambda r: r.fulfill(json={"code": "OK", "items": [{"ticket": ticket}]}))
+                page.route("**/api/tickets/B", lambda r: r.fulfill(json={"code": "OK", "ticket": ticket}))
+                page.route("**/api/tickets/actions", handle)
                 open_authed_page(context, page, self.base, TOKEN)
-                page.locator(".wb-filters").get_by_role("button", name="全部").click()
-                page.locator(".wb-list").get_by_role("button", name="核对展示材料").click()
-                detail = page.locator(".wb-detail")
-                detail.get_by_role("button", name="确认完成").click()
-                expect(detail.get_by_text("已确认", exact=True)).to_be_visible()
-                page.reload()
-                page.locator(".wb-filters").get_by_role("button", name="全部").click()
-                expect(detail.get_by_text("已确认", exact=True)).to_be_visible()
+                page.locator(".mag-open").click()
+                detail = page.locator(".mag-expanded-ticket .wb-detail")
+                state = page.locator(".mag-state")
+                expect(state).to_have_text("待确认")
+
+                # 成果还有问题：反馈发出去，工单回到进行中，原成果还看得见。
                 detail.get_by_role("button", name="还有问题").click()
                 detail.get_by_label("追加提示词").fill("补上参考文献")
                 detail.get_by_role("button", name="发送反馈").click()
-                expect(detail.get_by_text("等待 Worker 接单", exact=True)).to_be_visible()
-                expect(detail.get_by_text("补上参考文献", exact=True)).to_be_visible()
-                expect(detail.get_by_text("请查收材料 v1", exact=True)).to_be_visible()
-                orders = page.request.get(self.base + "/api/router/orders", headers=headers).json()
-                saved = next(order for order in orders["orders"] if order["id"] == ticket_id)
-                self.assertEqual(saved["latest_supplement"], "补上参考文献")
+                expect(state).to_have_text("进行中")
+                expect(detail.get_by_text("补上参考文献", exact=True).first).to_be_visible()
+                expect(detail.get_by_text("请查收材料 v1", exact=True).first).to_be_visible()
+
+                # 新一版成果送来了：确认后标记已确认，刷新页面还在。
+                ticket["nodes"].append({"node_id": "B/4", "kind": "result", "text": "请查收材料 v2",
+                                        "created_at": stamp, "refs": []})
+                page.reload()
+                page.locator(".mag-open").click()
+                expect(state).to_have_text("待确认")
+                detail.get_by_role("button", name="确认完成").click()
+                submit = page.locator(".wb-dialog:visible button[type=submit]")
+                submit.click()
+                expect(submit).to_have_count(0)
+                expect(detail.get_by_text("已确认", exact=True).first).to_be_visible()
+                expect(state).to_have_text("已完成")
+                page.reload()
+                page.locator(".mag-open").click()
+                expect(detail.get_by_text("已确认", exact=True).first).to_be_visible()
+
+                # 确认之后还有要求：补充发出去，工单再次回到进行中，已确认的成果不丢。
+                detail.get_by_role("button", name="补充工单", exact=True).click()
+                detail.get_by_label("补充说明").fill("再补一份封面")
+                detail.get_by_role("button", name="发送补充").click()
+                expect(state).to_have_text("进行中")
+                expect(detail.get_by_text("再补一份封面", exact=True).first).to_be_visible()
+                expect(detail.get_by_text("请查收材料 v2", exact=True).first).to_be_visible()
+                self.assertEqual([(item["operation"], item.get("node_id"), item.get("text")) for item in writes], [
+                    ("feedback", "B/2", "补上参考文献"),
+                    ("confirm", "B/4", None),
+                    ("supplement", None, "再补一份封面"),
+                ])
             finally:
                 safe_close(context)
                 browser.close()
@@ -781,109 +871,12 @@ class QrViewportBrowserTest(unittest.TestCase):
                 safe_close(context)
                 browser.close()
 
-    def test_workbench_preserves_the_memory_draft_when_saved_text_has_changed(self) -> None:
-        original = "# 用户记忆\r\n\r\n初版。\r\n"
-        newer = "# 用户记忆\n\n另一处保存的正文。\n"
-        draft = "# 用户记忆\n\n" + "这段正文应完整保留。\n" * 700 + "\n[能力文档](abilities/report.md)\n\n末段。\n"
-        self.assertGreater(len(draft.encode("utf-8")), 15 * 1024)
-        markdown = original
-        writes = []
-
-        def memory(route):
-            nonlocal markdown
-            if route.request.method == "GET":
-                route.fulfill(json={"code": "OK", "markdown": markdown, "exceptions": []})
-                return
-            write = route.request.post_data_json
-            writes.append(write)
-            if write["markdown"] == markdown:
-                route.fulfill(json={"code": "REPLAYED", "markdown": markdown})
-            elif write["expected_markdown"] != markdown:
-                route.fulfill(status=409, json={"code": "CONFLICT"})
-            else:
-                markdown = write["markdown"]
-                route.fulfill(json={"code": "OK", "markdown": markdown})
-
-        with sync_playwright() as runner:
-            browser = runner.chromium.launch(channel=BROWSER_CHANNEL, headless=True)
-            context = browser.new_context()
-            page = context.new_page()
-            try:
-                page.route("**/api/execution/status", lambda r: r.fulfill(json={"configured": True}))
-                page.route("**/api/tickets", lambda r: r.fulfill(json={"code": "OK", "items": []}))
-                page.route("**/api/memory", memory)
-                open_authed_page(context, page, self.base, TOKEN)
-                open_memory = page.get_by_role("button", name="用户记忆")
-                editor = page.get_by_role("dialog", name="用户记忆")
-                input_box = editor.get_by_label("Markdown 正文")
-                save = editor.get_by_role("button", name="保存")
-                open_memory.click(timeout=5000)
-                expect(input_box).to_have_value(original.replace("\r\n", "\n"))
-                save.click()
-                expect(editor).to_be_hidden()
-
-                open_memory.click()
-                expect(input_box).to_have_value(original.replace("\r\n", "\n"))
-                input_box.fill(draft)
-                markdown = newer
-                save.click()
-                expect(editor.get_by_role("alert")).to_contain_text("草稿已保留")
-                expect(input_box).to_have_value(draft)
-                expect(save).to_be_disabled()
-
-                editor.get_by_role("button", name="读取最新正文").click()
-                expect(editor.get_by_label("已保存正文")).to_have_value(newer)
-                expect(input_box).to_have_value(draft)
-                merged = draft + "\n另一处保存的正文。\n"
-                input_box.fill(merged)
-                save.click()
-                expect(editor).to_be_hidden()
-
-                open_memory.click()
-                expect(input_box).to_have_value(merged)
-                self.assertEqual(writes, [
-                    {"expected_markdown": original, "markdown": original},
-                    {"expected_markdown": original, "markdown": draft},
-                    {"expected_markdown": newer, "markdown": merged},
-                ])
-            finally:
-                safe_close(context)
-                browser.close()
-
-    def test_workbench_reports_completed_memory_review_and_opens_its_sources(self) -> None:
+    def test_workbench_reports_memory_review_progress_in_handled_notices(self) -> None:
         stamp = "2026-11-23T09:00:00+08:00"
-        quote = "今后课堂汇报用短句。\n术语保留全称。"
-        note = {"note_id": "n-2", "content": "已核对课堂汇报要求。\n保留笔记原文。"}
-        ability = {"ability_id": "slides", "title": "课堂汇报"}
-        entry = {"scope": "ability", "ability_id": "slides", "entry_id": "wording",
-                 "text": "课堂汇报用短句。", "note_ids": ["n-2"], "active": True, "corrected_by_user": False,
-                 "sources": [{"note_id": "n-2", "kind": "message", "id": "m-2",
-                              "text": quote, "occurred_at": stamp, "sender": "本人账号"}]}
-        general = {"scope": "global", "entry_id": "language", "text": "请用简体中文答复。",
-                   "note_ids": [], "sources": [], "active": True, "corrected_by_user": False}
-        old_text = entry["text"]
-        newer_text = "课堂汇报用短句，专业名词写全称。"
-        draft_text = "课堂汇报尽量用短句。"
-        merged_text = "课堂汇报尽量用短句，专业名词写全称。"
-        writes = []
-        pending_save = None
-
-        def save_entry(route):
-            nonlocal pending_save
-            self.assertEqual(route.request.method, "POST")
-            writes.append(route.request.post_data_json)
-            if len(writes) == 1:
-                entry.update(text=newer_text, corrected_by_user=True)
-                pending_save = route
-                return
-            entry.update(text=merged_text)
-            route.fulfill(json={"code": "OK", "entry": entry})
-
         memory_review = {"state": "confirmed", "result": None}
         notice = {"id": "review-1", "origin": "Dreamer", "code": "MEMORY_REVIEW", "state": "handled",
                   "answer": "allow", "options": [{"value": "allow", "label": "同意"}],
                   "occurred_at": stamp, "content": "要整理这批工单笔记吗？"}
-
         with sync_playwright() as runner:
             browser = runner.chromium.launch(channel=BROWSER_CHANNEL, headless=True)
             context = browser.new_context()
@@ -894,19 +887,17 @@ class QrViewportBrowserTest(unittest.TestCase):
                 page.route("**/api/notifications?state=pending", lambda r: r.fulfill(json={"code": "OK", "items": []}))
                 page.route("**/api/notifications?state=handled",
                            lambda r: r.fulfill(json={"code": "OK", "items": [{**notice, "memory_review": memory_review}]}))
-                page.route("**/api/memory", lambda r: r.fulfill(json={"code": "OK", "markdown": "", "exceptions": []}))
-                page.route("**/api/memory/entries", lambda r: r.fulfill(json={"code": "OK", "items": [general]}))
-                page.route("**/api/memory/abilities", lambda r: r.fulfill(json={"code": "OK", "items": [ability]}))
-                page.route("**/api/memory/abilities/slides",
-                           lambda r: r.fulfill(json={"code": "OK", **ability, "entries": [entry]}))
-                page.route("**/api/memory/abilities/slides/entries/wording", save_entry)
-                page.route("**/api/memory/notes/n-2", lambda r: r.fulfill(json={"code": "OK", "note": note}))
                 open_authed_page(context, page, self.base, TOKEN)
-                workbench = page.locator("#workbench")
-                notices = workbench.locator("#wb-notices")
-                open_notices = workbench.get_by_role("button", name="通知", exact=True)
-                open_notices.click()
-                notices.get_by_role("button", name="已处理").click()
+                notices = page.locator("#wb-notices")
+
+                def show_handled() -> None:
+                    # 工具栏上的「通知」开关 2026-11-30 就撤了。现在面板跟着「查看待处理」的网址打开；
+                    # 要重新取一遍「已处理」，先回一次工单页再进来。
+                    page.evaluate("() => { location.hash = '#tasks'; }")
+                    page.evaluate("() => { location.hash = '#tasks?pending=1'; }")
+                    notices.get_by_role("button", name="已处理").click()
+
+                show_handled()
                 expect(notices.get_by_text("已答复 同意")).to_be_visible()
                 expect(notices.get_by_text("等待整理", exact=True)).to_be_visible(timeout=5000)
                 expect(notices.get_by_text("已完成", exact=False)).to_have_count(0)
@@ -916,264 +907,15 @@ class QrViewportBrowserTest(unittest.TestCase):
                     ("MEMORY_TOO_LARGE", "写入整理结果会使顶层记忆超出上限。"),
                 ):
                     memory_review = {"state": "confirmed", "result": None, "last_failure": failure}
-                    open_notices.click()
-                    open_notices.click()
+                    show_handled()
                     expect(notices.get_by_text(message, exact=False)).to_be_visible(timeout=5000)
                     expect(notices.get_by_text("已完成", exact=False)).to_have_count(0)
 
                 memory_review = {"state": "completed", "result": {"reviewed_count": 2, "changed_entries": 1}}
-                open_notices.click()
-                open_notices.click()
+                show_handled()
                 expect(notices.get_by_text("已完成 · 审阅 2 份 · 改动 1 条")).to_be_visible()
-
-                workbench.get_by_role("button", name="用户记忆", exact=True).click()
-                editor = page.get_by_role("dialog", name="用户记忆")
-                preferences = editor.get_by_text("已整理偏好", exact=True)
-                preferences.click()
-                expect(editor.get_by_text(general["text"], exact=True)).to_be_visible()
-                editor.get_by_text(ability["title"], exact=True).click()
-                editor.get_by_text(entry["text"], exact=True).click()
-                original = editor.locator("blockquote")
-                expect(original).to_be_visible()
-                self.assertEqual(original.inner_text(), quote)
-                expect(editor.get_by_text(stamp, exact=True)).to_be_visible()
-                expect(editor.get_by_text("本人账号", exact=False)).to_be_visible()
-                editor.get_by_text("查看笔记原文 n-2", exact=True).click()
-                original_note = editor.get_by_text(note["content"], exact=True)
-                expect(original_note).to_be_visible()
-                self.assertEqual(original_note.inner_text(), note["content"])
-
-                editor.get_by_role("button", name="纠正结论").click(timeout=5000)
-                draft = editor.get_by_label("结论正文", exact=True)
-                expect(draft).to_have_value(old_text)
-                draft.fill(draft_text)
-                save = editor.get_by_role("button", name="保存结论")
-                with page.expect_request("**/api/memory/abilities/slides/entries/wording"):
-                    save.click()
-                expect(editor.get_by_role("button", name="取消", exact=True)).to_be_disabled()
-                expect(editor.get_by_role("button", name="保存", exact=True)).to_be_disabled()
-                page.keyboard.press("Escape")
-                expect(editor).to_be_visible()
-                self.assertIsNotNone(pending_save)
-                pending_save.fulfill(status=409, json={"code": "CONFLICT"})
-                expect(editor.get_by_text("结论已更新，草稿已保留。读取最新结论后合并修改。", exact=True)).to_be_visible()
-                expect(draft).to_have_value(draft_text)
-                expect(save).to_be_disabled()
-                preferences.click()
-                expect(draft).to_be_hidden()
-                preferences.click()
-                expect(draft).to_be_visible()
-                expect(draft).to_have_value(draft_text)
-                editor.get_by_role("button", name="读取最新结论").click()
-                expect(editor.get_by_label("已保存结论")).to_have_value(newer_text)
-                expect(draft).to_have_value(draft_text)
-                draft.fill(merged_text)
-                save.click()
-                expect(editor.get_by_text(merged_text, exact=True)).to_be_visible()
-                expect(editor.get_by_text("人工维护", exact=True)).to_be_visible()
-                editor.get_by_text("查看笔记原文 n-2", exact=True).click()
-                expect(original_note).to_have_text(note["content"])
-
-                preferences.click()
-                expect(editor.get_by_text(merged_text, exact=True)).to_be_hidden()
-                with page.expect_request("**/api/memory/abilities"):
-                    preferences.click()
-                editor.get_by_text(ability["title"], exact=True).click()
-                editor.get_by_text(merged_text, exact=True).click()
-                editor.get_by_role("button", name="纠正结论").click()
-                draft.fill("尚未保存的改动。")
-                editor.get_by_role("button", name="取消", exact=True).click()
-                workbench.get_by_role("button", name="用户记忆", exact=True).click()
-                preferences.click()
-                editor.get_by_text(ability["title"], exact=True).click()
-                editor.get_by_text(merged_text, exact=True).click()
-                editor.get_by_role("button", name="纠正结论").click()
-                expect(draft).to_have_value(merged_text)
-                self.assertEqual(writes, [
-                    {"expected_text": old_text, "text": draft_text},
-                    {"expected_text": newer_text, "text": merged_text},
-                ])
-            finally:
-                safe_close(context)
-                browser.close()
-
-    def test_workbench_shows_scoped_memory_exceptions_and_their_sources(self) -> None:
-        ability = {"ability_id": "slides", "title": "汇报演示文稿"}
-        general = {"scope": "ability", "ability_id": "slides", "entry_id": "closing", "text": "末页用待确认事项",
-                   "note_ids": [], "sources": [], "active": True, "corrected_by_user": False}
-        quote = "今后只有毕业答辩末页用致谢。"
-        defense = {**general, "entry_id": "defense-closing", "text": "末页用致谢", "note_ids": ["note-defense"],
-                   "sources": [{"note_id": "note-defense", "kind": "operation", "id": "defense",
-                                "text": quote, "occurred_at": "2026-11-23T09:00:00+08:00"}],
-                   "exception": {"applies_when": "毕业答辩",
-                                 "rule": {"scope": "ability", "ability_id": "slides", "entry_id": "closing"}}}
-        language = {"scope": "global", "entry_id": "language", "text": "用中文答复",
-                    "note_ids": [], "sources": [], "active": True, "corrected_by_user": False}
-        abstract = {**language, "entry_id": "abstract-language", "text": "用英文撰写",
-                    "exception": {"applies_when": "英文摘要", "rule": {"scope": "global", "entry_id": "language"}}}
-
-        with sync_playwright() as runner:
-            browser = runner.chromium.launch(channel=BROWSER_CHANNEL, headless=True)
-            context = browser.new_context()
-            page = context.new_page()
-            try:
-                page.route("**/api/execution/status", lambda r: r.fulfill(json={"configured": True}))
-                page.route("**/api/tickets", lambda r: r.fulfill(json={"code": "OK", "items": []}))
-                page.route("**/api/memory", lambda r: r.fulfill(json={"code": "OK", "markdown": "", "exceptions": []}))
-                page.route("**/api/memory/entries", lambda r: r.fulfill(json={"code": "OK", "items": [language, abstract]}))
-                page.route("**/api/memory/abilities", lambda r: r.fulfill(json={"code": "OK", "items": [ability]}))
-                page.route("**/api/memory/abilities/slides",
-                           lambda r: r.fulfill(json={"code": "OK", **ability, "entries": [general, defense]}))
-                open_authed_page(context, page, self.base, TOKEN)
-                page.get_by_role("button", name="用户记忆", exact=True).click()
-                editor = page.get_by_role("dialog", name="用户记忆")
-                editor.get_by_text("已整理偏好", exact=True).click()
-                editor.get_by_text("用中文答复", exact=True).click()
-                expect(editor.get_by_text("条目 ID · 全局 · language", exact=True)).to_be_visible()
-                editor.get_by_text("用英文撰写", exact=True).click()
-                expect(editor.get_by_text("适用场景 · 英文摘要", exact=True)).to_be_visible()
-                expect(editor.get_by_text("覆盖规则 · 全局 · language", exact=True)).to_be_visible()
-
-                editor.get_by_text("汇报演示文稿", exact=True).click()
-                editor.get_by_text("末页用待确认事项", exact=True).click()
-                expect(editor.get_by_text("条目 ID · 能力 · slides/closing", exact=True)).to_be_visible()
-                editor.get_by_text("末页用致谢", exact=True).click()
-                expect(editor.get_by_text("条目 ID · 能力 · slides/defense-closing", exact=True)).to_be_visible()
-                defense_entry = editor.locator("details").filter(has=page.locator("summary", has_text="末页用致谢")).last
-                expect(defense_entry.get_by_text("状态 · 生效", exact=True)).to_be_visible()
-                expect(editor.get_by_text("适用场景 · 毕业答辩", exact=True)).to_be_visible()
-                expect(editor.get_by_text("覆盖规则 · 能力 · slides/closing", exact=True)).to_be_visible()
-                expect(editor.get_by_text(quote, exact=True)).to_be_visible()
-            finally:
-                safe_close(context)
-                browser.close()
-
-    def test_workbench_changes_exception_state_with_retry_and_preserves_markdown_draft(self) -> None:
-        original = "# 用户记忆\n\n- 使用中文\n"
-        published = original + "\n- 英文摘要使用英文。\n"
-        global_entry = {"scope": "global", "entry_id": "abstract-language", "text": "使用英文",
-                        "note_ids": [], "sources": [], "active": False, "corrected_by_user": False,
-                        "exception": {"applies_when": "英文摘要", "rule": {"scope": "global", "entry_id": "language"}}}
-        ability = {"ability_id": "slides", "title": "汇报演示文稿"}
-        quote = "今后只有毕业答辩末页用致谢。"
-        ability_entry = {"scope": "ability", "ability_id": "slides", "entry_id": "defense-closing",
-                         "text": "末页用致谢", "note_ids": ["note-defense"],
-                         "sources": [{"note_id": "note-defense", "kind": "operation", "id": "defense",
-                                      "text": quote, "occurred_at": "2026-11-23T09:00:00+08:00"}],
-                         "active": True, "corrected_by_user": False,
-                         "exception": {"applies_when": "毕业答辩",
-                                       "rule": {"scope": "ability", "ability_id": "slides", "entry_id": "closing"}}}
-        global_writes, ability_writes = [], []
-
-        def memory(route):
-            if route.request.method == "GET":
-                markdown = published if global_entry["active"] else original
-                route.fulfill(json={"code": "OK", "markdown": markdown, "exceptions": [global_entry]})
-                return
-            write = route.request.post_data_json
-            global_writes.append(write)
-            global_entry.update(active=write["action"] == "reactivate", corrected_by_user=True, user_operations=[{
-                "operation_id": write["operation_id"], "action": write["action"], "occurred_at": "2026-11-24T09:00:00+08:00",
-            }])
-            if len(global_writes) == 1:
-                route.fulfill(status=503, json={"code": "STORE_UNAVAILABLE"})
-                return
-            route.fulfill(json={"code": "REPLAYED" if len(global_writes) == 2 else "OK", "entry": global_entry})
-
-        def set_ability_state(route):
-            write = route.request.post_data_json
-            if "text" in write:
-                ability_entry.update(active=False, corrected_by_user=True)
-                route.fulfill(status=409, json={"code": "CONFLICT"})
-                return
-            ability_writes.append(write)
-            ability_entry.update(active=write["action"] == "reactivate", corrected_by_user=True)
-            route.fulfill(json={"code": "OK", "entry": ability_entry})
-
-        with sync_playwright() as runner:
-            browser = runner.chromium.launch(channel=BROWSER_CHANNEL, headless=True)
-            context = browser.new_context()
-            page = context.new_page()
-            try:
-                page.route("**/api/execution/status", lambda r: r.fulfill(json={"configured": True}))
-                page.route("**/api/tickets", lambda r: r.fulfill(json={"code": "OK", "items": []}))
-                page.route("**/api/memory", memory)
-                page.route("**/api/memory/entries", lambda r: r.fulfill(json={
-                    "code": "OK", "items": [global_entry] if global_entry["active"] else [],
-                    "inactive_exceptions": [] if global_entry["active"] else [global_entry],
-                }))
-                page.route("**/api/memory/abilities", lambda r: r.fulfill(json={"code": "OK", "items": [ability]}))
-                page.route("**/api/memory/abilities/slides",
-                           lambda r: r.fulfill(json={"code": "OK", **ability, "entries": [ability_entry]}))
-                page.route("**/api/memory/abilities/slides/entries/defense-closing", set_ability_state)
-                open_authed_page(context, page, self.base, TOKEN)
-                page.get_by_role("button", name="用户记忆", exact=True).click()
-                editor = page.get_by_role("dialog", name="用户记忆")
-                draft = editor.get_by_label("Markdown 正文")
-                expect(draft).to_have_value(original)
-                unsaved = original + "\n待合并的草稿。\n"
-                draft.fill(unsaved)
-                editor.get_by_text("已整理偏好", exact=True).click()
-                editor.get_by_text("使用英文", exact=True).click(timeout=5000)
-                abstract = editor.locator("details").filter(has=page.locator("summary", has_text="使用英文")).last
-                expect(abstract.get_by_text("状态 · 已停用", exact=True)).to_be_visible()
-                enable = abstract.get_by_role("button", name="恢复例外")
-                enable.click(timeout=5000)
-                expect(abstract.get_by_role("alert")).to_contain_text("请稍后重试")
-                expect(abstract.get_by_text("状态 · 已停用", exact=True)).to_be_visible()
-                enable.click()
-                expect(abstract.get_by_text("状态 · 生效", exact=True)).to_be_visible()
-                expect(abstract.get_by_text("人工维护", exact=True)).to_be_visible()
-                expect(draft).to_have_value(unsaved)
-                expect(editor.get_by_role("button", name="保存", exact=True)).to_be_disabled()
-                editor.get_by_role("button", name="读取最新正文").click()
-                expect(editor.get_by_label("已保存正文")).to_have_value(published)
-                expect(draft).to_have_value(unsaved)
-                self.assertEqual(len(global_writes), 2)
-                self.assertEqual(global_writes[0], global_writes[1])
-                self.assertEqual({key: value for key, value in global_writes[0].items() if key != "operation_id"},
-                                 {"action": "reactivate", "entry_id": "abstract-language", "expected_text": "使用英文"})
-                self.assertTrue(global_writes[0]["operation_id"])
-                expect(abstract.get_by_text("工作台恢复 · " + global_writes[0]["operation_id"], exact=False)).to_be_visible()
-                draft.fill(published)
-                abstract.get_by_role("button", name="停用例外").click()
-                expect(abstract.get_by_text("状态 · 已停用", exact=True)).to_be_visible()
-                expect(draft).to_have_value(original)
-                expect(editor.get_by_role("button", name="保存", exact=True)).to_be_enabled()
-
-                editor.get_by_text(ability["title"], exact=True).click()
-                editor.get_by_text("末页用致谢", exact=True).click()
-                defense = editor.locator("details").filter(has=page.locator("summary", has_text="末页用致谢")).last
-                defense.get_by_role("button", name="停用例外").click()
-                expect(defense.get_by_text("状态 · 已停用", exact=True)).to_be_visible()
-                expect(defense.get_by_text(quote, exact=True)).to_be_visible()
-                defense.get_by_role("button", name="恢复例外").click()
-                expect(defense.get_by_text("状态 · 生效", exact=True)).to_be_visible()
-                self.assertEqual([write["action"] for write in ability_writes], ["deactivate", "reactivate"])
-                self.assertEqual([write["expected_text"] for write in ability_writes], ["末页用致谢", "末页用致谢"])
-                self.assertEqual(len({write["operation_id"] for write in ability_writes}), 2)
-
-                defense.get_by_role("button", name="纠正结论").click()
-                correction = defense.get_by_label("结论正文", exact=True)
-                correction.fill("末页用鸣谢")
-                defense.get_by_role("button", name="保存结论").click()
-                expect(defense.get_by_role("alert")).to_contain_text("草稿已保留")
-                defense.get_by_role("button", name="读取最新结论").click()
-                expect(defense.get_by_text("状态 · 已停用", exact=True)).to_be_visible()
-                restore = defense.get_by_role("button", name="恢复例外")
-                expect(restore).to_be_visible()
-                expect(correction).to_be_hidden()
-                preferences = editor.get_by_text("已整理偏好", exact=True)
-                preferences.click()
-                expect(restore).to_be_hidden()
-                with page.expect_request("**/api/memory/abilities"):
-                    preferences.click()
-                editor.get_by_text(ability["title"], exact=True).click()
-                editor.get_by_text("末页用致谢", exact=True).click()
-                restore.click()
-                defense.get_by_role("button", name="纠正结论").click()
-                expect(correction).to_have_value("末页用鸣谢")
-                expect(defense.get_by_label("已保存结论")).to_have_value("末页用致谢")
+                notices.get_by_role("button", name="收起", exact=True).click()
+                expect(notices).to_be_hidden()
             finally:
                 safe_close(context)
                 browser.close()

@@ -68,7 +68,8 @@ html[data-studio=signal] .studio-art{inset-inline-start:43%}
 .concept-workspace,.concept-return{display:none}
 html[data-studio=magnets] .studio-cover{display:none}
 html[data-studio=magnets] #workbench[data-concept-view=home]>.concept-workspace{display:block}
-html[data-studio=magnets] #workbench[data-concept-view=home]>:is(.wb-heading,.wb-grid,.wb-notices),
+/* #wb-notices 不在这张隐藏清单里：它平时靠自己的 hidden 属性收着，被打开后要看得见（见 workspaces.js 把它挪到磁贴区最上面）。 */
+html[data-studio=magnets] #workbench[data-concept-view=home]>:is(.wb-heading,.wb-grid),
 html[data-studio=magnets] body:has(#tab-tasks:not([hidden]) [data-concept-view=home]) :is(#calendar-panel,#task-extras){display:none}
 html[data-studio=magnets] #workbench[data-concept-view=detail]{background:#faf9f2;color:#222;padding:18px;border-radius:8px;margin-top:14px}
 html[data-studio=magnets] #workbench[data-concept-view=detail]>.concept-return{display:block;padding:8px 14px;border-radius:6px;background:white;color:#272a24;border:1px solid #a6aaa0;cursor:pointer}
