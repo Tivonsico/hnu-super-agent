@@ -9349,3 +9349,58 @@ class NapcatBoundedReadTests(unittest.TestCase):
         self.assertIn("重启引擎", result["error"], "失败文案要给出下一步点哪里")
         self.assertNotIn("JSONDecodeError", result["error"])
         self.assertEqual(response.reads, 2, "deadline 到了就不该再读第三块")
+
+
+class MagnetHomePageTest(unittest.TestCase):
+    """磁贴工单首页的几处约定。
+
+    这些改动都曾在临时工作区里做完没提交：更新日志写了，main 上却没有。所以按源码锁住：
+    首屏只放「搜索」按钮，活跃度每月 4 列 8 行，名言会轮换，已终止的工单不再显示成进行中。
+    """
+
+    @staticmethod
+    def _workspaces() -> str:
+        return _read_normalized(PAGE_DIR / "js" / "workspaces.js")
+
+    @staticmethod
+    def _studio_css() -> str:
+        return _read_normalized(PAGE_DIR / "studio" / "studio.css")
+
+    def test_search_panel_sits_behind_a_toggle_instead_of_on_the_first_screen(self) -> None:
+        script = self._workspaces()
+        self.assertIn("searchTools.hidden = true;", script, "搜索面板默认必须是收起的")
+        self.assertIn("searchTools.id = 'mag-ticket-search-panel';", script)
+        self.assertIn("searchToggle=button('mag-search-toggle','',()=>setSearchOpen(!searchOpen));", script)
+        self.assertIn("searchToggle.setAttribute('aria-controls',searchTools.id);", script)
+        # 每次重绘首页都要保持原状，否则筛选一下它又自己弹出来。
+        self.assertIn("searchTools.hidden=!searchOpen;", script)
+        self.assertIn(".concept-workspace > .wb-search.mag-search[hidden]{display:none}", self._studio_css())
+
+    def test_activity_month_grid_has_exactly_as_many_cells_as_its_layout(self) -> None:
+        css = self._studio_css()
+        layout = re.search(r"\.mag-days\{[^}]*grid-template-columns:repeat\((\d+)[^}]*grid-template-rows:repeat\((\d+)", css)
+        self.assertIsNotNone(layout, "样式里要写明月度网格是几列几行")
+        slots = re.search(r"for\(let slot=1;slot<=(\d+);slot\+\+\)", self._workspaces())
+        self.assertIsNotNone(slots)
+        columns, rows = int(layout.group(1)), int(layout.group(2))
+        self.assertEqual((columns, rows), (4, 8))
+        # 多出来的格子会挤到第五列，变成一列带框的空白。
+        self.assertEqual(int(slots.group(1)), columns * rows)
+
+    def test_home_epigraph_rotates_through_forty_quotes(self) -> None:
+        script = self._workspaces()
+        body = script[script.index("const quotes = ["):script.index("];", script.index("const quotes = ["))]
+        quotes = re.findall(r'"(.+?)——([^"]+)"', body)
+        self.assertEqual(len(quotes), 40)
+        self.assertTrue(all(author.strip() for _, author in quotes), "每句都要带署名")
+        self.assertIn("function nextQuote(){", script)
+        self.assertIn(
+            "header.querySelector('.mag-epigraph').textContent = quotes[quoteIndex];",
+            script,
+            "首页抬头显示的必须是轮换到的那一句",
+        )
+
+    def test_closed_orders_show_their_own_state_on_the_magnet(self) -> None:
+        script = self._workspaces()
+        for state, label in (("terminated", "已终止"), ("merged", "已并出"), ("hidden", "已隐藏"), ("ignored", "已忽略")):
+            self.assertIn("%s:'%s'" % (state, label), script)
