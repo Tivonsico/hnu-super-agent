@@ -664,50 +664,120 @@ class QrViewportBrowserTest(unittest.TestCase):
             finally:
                 browser.close()
 
-    def test_magnet_home_shows_a_reminder_that_has_no_ticket(self) -> None:
-        """不带工单的待处理提醒（比如 Dreamer 问要不要整理笔记）在磁贴首页也要有地方回答：
-        从铃铛点「前往查看」、或者桌宠带着网址进来，通知面板要显示在工单页顶上，并且能收起。"""
-        stamp = "2026-12-07T09:00:00+08:00"
-        notice = {"id": "review-1", "origin": "Dreamer", "code": "MEMORY_REVIEW", "state": "pending",
-                  "occurred_at": stamp, "content": "要整理这批工单笔记吗？",
-                  "options": [{"value": "allow", "label": "同意"}, {"value": "skip", "label": "暂不"}]}
-        reminder = {"id": "notice:review-1", "noticeId": "review-1", "ticketId": "", "kind": "action",
-                    "text": notice["content"], "label": "前往查看", "target": "notice:review-1",
-                    "href": "#tasks?notice_id=review-1", "ignoreReminderId": "reminder:notice:review-1", "speak": False}
+    def test_notifications_land_on_the_screen_they_belong_to(self) -> None:
+        """通知面板已经删掉，通知各自落到它所属的界面上：工单上的提醒到首屏并展开那张工单；
+        绑着消息包的提问到收件箱里那个包；既没工单也没消息包的提问在铃铛里当场回答；
+        「查看待处理」落到首屏的「等我处理」。"""
+        now = datetime.datetime.now(datetime.timezone.utc)
+        package = self.server.store.submit_frontend_package(
+            {"kind": "new_task", "operation_id": "route", "text": "比赛报名通知"}, now)["package_ref"]["id"]
+        stamp = now.isoformat()
+
+        def ticket(ticket_id, title, nodes, review=None):
+            item = {"ticket_id": ticket_id, "title": title, "description": {"text": "测试", "visible": 1},
+                    "created_at": stamp, "package_refs": [], "note_refs": [], "nodes": nodes}
+            if review:
+                item["review"] = review
+            return item
+
+        def node(ticket_id, index, kind, text):
+            return {"node_id": f"{ticket_id}/{index}", "kind": kind, "text": text, "created_at": stamp, "refs": []}
+
+        blocked_ticket = ticket("B", "被卡住的工单", [node("B", 1, "requirement", "要求"),
+                                                   node("B", 2, "blocked", "需要你确认是否下载附件")],
+                                {"blocked_node_ids": ["B/2"]})
+        running_ticket = ticket("C", "正常进行中的工单", [node("C", 1, "requirement", "要求")])
+        free = {"id": "review-1", "origin": "Dreamer", "code": "MEMORY_REVIEW", "state": "pending",
+                "occurred_at": stamp, "content": "要整理这批工单笔记吗？",
+                "options": [{"value": "allow", "label": "同意"}, {"value": "skip", "label": "暂不"}]}
+        route = {"id": "route-1", "origin": "router", "code": "ROUTE_REVIEW", "state": "pending", "occurred_at": stamp,
+                 "content": "这包消息要不要建单跟进？", "package_ref": {"id": package},
+                 "options": [{"value": "create", "label": "建单跟进"}, {"value": "ignore", "label": "忽略"}]}
+        blocked = {"id": "block-1", "origin": "worker", "code": "INPUT_NEEDED", "state": "pending", "ticket_id": "B",
+                   "node_id": "B/2", "occurred_at": stamp, "content": "需要你确认是否下载附件",
+                   "options": [{"value": "allow", "label": "允许"}, {"value": "deny", "label": "不要"}]}
+        # 铃铛「待处理」里的三条，格式照服务端 desktop_pet.work_order_reminders 的输出。
+        reminders = [
+            {"id": "notice:" + notice["id"], "noticeId": notice["id"], "ticketId": notice.get("ticket_id", ""),
+             "kind": "action", "text": text, "label": "前往查看",
+             "href": "#tasks?" + ("ticket_id=B" if notice is blocked else "notice_id=" + notice["id"]),
+             "ignoreReminderId": "reminder:notice:" + notice["id"], "speak": False}
+            for notice, text in ((free, free["content"]), (route, route["content"]), (blocked, blocked_ticket["title"]))
+        ]
+        answered, handled = set(), []
+
+        def pending(route_obj):
+            route_obj.fulfill(json={"code": "OK", "reminders": [item for item in reminders if item["noticeId"] not in answered],
+                                    "items": [item for item in (free, route, blocked) if item["id"] not in answered]})
+
+        def handle(route_obj):
+            notice_id = route_obj.request.url.split("/")[-2]
+            handled.append((notice_id, route_obj.request.post_data_json))
+            answered.add(notice_id)
+            route_obj.fulfill(json={"code": "OK", "id": notice_id, "state": "handled"})
+
         with sync_playwright() as runner:
             browser = runner.chromium.launch(channel=BROWSER_CHANNEL or None, headless=True)
+            context = browser.new_context(viewport={"width": 1280, "height": 900})
+            page = context.new_page()
             try:
-                for width in (1280, 390):
-                    context = browser.new_context(viewport={"width": width, "height": 900})
-                    page = context.new_page()
-                    page.route("**/api/execution/status", lambda r: r.fulfill(json={"configured": True}))
-                    page.route("**/api/tickets", lambda r: r.fulfill(json={"code": "OK", "items": []}))
-                    page.route("**/api/notifications?state=pending", lambda r: r.fulfill(json={
-                        "code": "OK", "items": [notice], "reminders": [reminder]}))
-                    try:
-                        open_authed_page(context, page, self.base, TOKEN)
-                        panel = page.locator("#wb-notices")
-                        card = panel.locator('section[data-notice-id="review-1"]')
-                        expect(panel).to_be_hidden()
-                        for opening in ("bell", "pet"):
-                            if opening == "bell":
-                                page.locator("#announce-bell").click()
-                                page.locator("#announce-work-items .bell-work-row").get_by_role(
-                                    "link", name="前往查看").click()
-                            else:
-                                page.evaluate("() => { location.hash = '#tasks?notice_id=review-1'; }")
-                            expect(card.get_by_text(notice["content"], exact=True)).to_be_visible()
-                            expect(card.get_by_role("combobox")).to_be_visible()
-                            box = card.bounding_box()
-                            self.assertIsNotNone(box)
-                            self.assertGreaterEqual(box["y"], 0, "提醒卡片被顶出屏幕上方")
-                            self.assertLess(box["y"] + box["height"], 900, "提醒卡片不在第一屏内")
-                            panel.get_by_role("button", name="收起", exact=True).click()
-                            expect(panel).to_be_hidden()
-                            expect(page.locator("#announce-bell")).to_be_focused()
-                    finally:
-                        safe_close(context)
+                page.route("**/api/execution/status", lambda r: r.fulfill(json={"configured": True}))
+                page.route("**/api/tickets", lambda r: r.fulfill(json={"code": "OK", "items": [
+                    {"ticket": item} for item in (blocked_ticket, running_ticket)]}))
+                page.route("**/api/tickets/*", lambda r: r.fulfill(json={"code": "OK", "ticket": {
+                    "B": blocked_ticket, "C": running_ticket}[r.request.url.rsplit("/", 1)[1]]}))
+                page.route("**/api/notifications?state=pending", pending)
+                page.route("**/api/notifications/*/handle", handle)
+                open_authed_page(context, page, self.base, TOKEN)
+                expect(page.locator(".mag-open")).to_have_count(2)
+                self.assertEqual(page.locator("#wb-notices").count(), 0, "通知面板应当已经删掉")
+
+                # 「查看待处理」：首屏的「等我处理」，只列等你的那几张。
+                page.evaluate("() => { location.hash = '#tasks?pending=1'; }")
+                expect(page.locator('.mag-controls [data-filter="wait"]')).to_have_attribute("aria-pressed", "true")
+                expect(page.locator(".mag-open")).to_have_text(["被卡住的工单"])
+
+                bell = page.locator("#announce-work-items")
+
+                def open_bell() -> None:
+                    # 铃铛面板有一段退场动画，没退完时点铃铛会被当成「再关一次」，所以先等它关严实。
+                    expect(page.locator("#announce-panel")).to_be_hidden()
+                    page.locator("#announce-bell").click()
+
+                open_bell()
+                expect(bell.get_by_role("heading", name="待处理 · 3")).to_be_visible()
+
+                # 工单上的提醒：首屏并展开那张工单，焦点落在它的提问卡上。
+                bell.locator(".bell-work-row").filter(has_text="被卡住的工单").get_by_role("link", name="前往查看").click()
+                # 提问卡是 section[data-notice-id]，里面的答复表单也带同一个 data-notice-id，定位时写明 section。
+                card = page.locator('.mag-expanded-ticket section[data-notice-id="block-1"]')
+                expect(card.get_by_text("需要你确认是否下载附件", exact=True)).to_be_visible()
+                expect(card).to_be_focused()
+                self.assertEqual(handled, [])
+
+                # 绑着消息包的提问：收件箱里那个消息包上。
+                open_bell()
+                bell.locator(".bell-work-row").filter(has_text="这包消息要不要建单跟进").get_by_role(
+                    "link", name="前往查看").click()
+                card = page.locator('[data-package-notices] section[data-notice-id="route-1"]')
+                expect(card.get_by_role("combobox")).to_be_visible()
+                expect(card).to_be_focused()
+                card.get_by_role("combobox").select_option("create")
+                card.get_by_role("button", name="提交答复").click()
+                expect(card).to_have_count(0)
+                self.assertEqual(handled, [("route-1", {"answer": "create"})])
+
+                # 既没工单也没消息包的提问：铃铛里当场回答。
+                open_bell()
+                card = bell.locator('section[data-notice-id="review-1"]')
+                expect(card.get_by_text("要整理这批工单笔记吗？", exact=True)).to_be_visible()
+                card.get_by_role("combobox").select_option("allow")
+                card.get_by_role("button", name="提交答复").click()
+                expect(card).to_have_count(0)
+                self.assertEqual(handled[-1], ("review-1", {"answer": "allow"}))
+                expect(bell.get_by_role("heading", name="待处理 · 1")).to_be_visible()
             finally:
+                safe_close(context)
                 browser.close()
 
     def test_workbench_reviews_a_result_and_queues_followup(self) -> None:
@@ -868,55 +938,6 @@ class QrViewportBrowserTest(unittest.TestCase):
                 body = entry.locator(".wb-evidence-body .wb-node-copy")
                 expect(body).to_be_visible()
                 self.assertEqual(body.text_content(), content)
-            finally:
-                safe_close(context)
-                browser.close()
-
-    def test_workbench_reports_memory_review_progress_in_handled_notices(self) -> None:
-        stamp = "2026-11-23T09:00:00+08:00"
-        memory_review = {"state": "confirmed", "result": None}
-        notice = {"id": "review-1", "origin": "Dreamer", "code": "MEMORY_REVIEW", "state": "handled",
-                  "answer": "allow", "options": [{"value": "allow", "label": "同意"}],
-                  "occurred_at": stamp, "content": "要整理这批工单笔记吗？"}
-        with sync_playwright() as runner:
-            browser = runner.chromium.launch(channel=BROWSER_CHANNEL, headless=True)
-            context = browser.new_context()
-            page = context.new_page()
-            try:
-                page.route("**/api/execution/status", lambda r: r.fulfill(json={"configured": True}))
-                page.route("**/api/tickets", lambda r: r.fulfill(json={"code": "OK", "items": []}))
-                page.route("**/api/notifications?state=pending", lambda r: r.fulfill(json={"code": "OK", "items": []}))
-                page.route("**/api/notifications?state=handled",
-                           lambda r: r.fulfill(json={"code": "OK", "items": [{**notice, "memory_review": memory_review}]}))
-                open_authed_page(context, page, self.base, TOKEN)
-                notices = page.locator("#wb-notices")
-
-                def show_handled() -> None:
-                    # 工具栏上的「通知」开关 2026-11-30 就撤了。现在面板跟着「查看待处理」的网址打开；
-                    # 要重新取一遍「已处理」，先回一次工单页再进来。
-                    page.evaluate("() => { location.hash = '#tasks'; }")
-                    page.evaluate("() => { location.hash = '#tasks?pending=1'; }")
-                    notices.get_by_role("button", name="已处理").click()
-
-                show_handled()
-                expect(notices.get_by_text("已答复 同意")).to_be_visible()
-                expect(notices.get_by_text("等待整理", exact=True)).to_be_visible(timeout=5000)
-                expect(notices.get_by_text("已完成", exact=False)).to_have_count(0)
-
-                for failure, message in (
-                    ("RETRYING", "整理暂未完成，稍后会自动重试。"),
-                    ("MEMORY_TOO_LARGE", "写入整理结果会使顶层记忆超出上限。"),
-                ):
-                    memory_review = {"state": "confirmed", "result": None, "last_failure": failure}
-                    show_handled()
-                    expect(notices.get_by_text(message, exact=False)).to_be_visible(timeout=5000)
-                    expect(notices.get_by_text("已完成", exact=False)).to_have_count(0)
-
-                memory_review = {"state": "completed", "result": {"reviewed_count": 2, "changed_entries": 1}}
-                show_handled()
-                expect(notices.get_by_text("已完成 · 审阅 2 份 · 改动 1 条")).to_be_visible()
-                notices.get_by_role("button", name="收起", exact=True).click()
-                expect(notices).to_be_hidden()
             finally:
                 safe_close(context)
                 browser.close()

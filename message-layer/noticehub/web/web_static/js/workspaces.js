@@ -3,10 +3,6 @@
   const api = window.superdotWorkbench;
   const surface = document.createElement('section');
   surface.className = 'concept-workspace';
-  // 待处理通知面板平时是 hidden，被打开后（铃铛里的「前往查看」、桌宠、#tasks?pending）要显示在工单页最上面。
-  // 它在 #workbench 里排在磁贴区后面，留在这儿会被挤到整页最底下；磁贴首页原先还把它一并藏掉，点了「前往查看」什么也不出现。
-  const notices = wb.querySelector('#wb-notices');
-  if (notices) surface.append(notices);
   const health = document.createElement('aside');
   health.setAttribute('role', 'status');
   health.hidden = true;
@@ -349,11 +345,20 @@
   }
 
   let visibleCount=5;
+  // 换一种筛选：收起展开的工单、从头五条看起。筛选按钮和「查看待处理」（clearSearch 时连搜索条件一起清掉）共用。
+  function applyFilter(key,focus,clearSearch){
+    expanded=null;nativeGrid.append(nativeDetail);visibleCount=5;filter=key;
+    if(clearSearch){searchField.value='';channelField.value='';}
+    refresh(true);
+    const target=surface.querySelector('[data-filter="'+key+'"]');
+    if(focus)target?.focus();
+    return target;
+  }
   function renderMagnets(orders,records){
     const header=greetingHeader();
     const controls=element('nav','mag-controls');controls.setAttribute('aria-label','工单筛选与搜索');
     for(const [key,label] of [['all','全部'],['wait','等我处理'],['active','进行中'],['done','已完成'],['archive','归档']]){
-      const b=button('',label,()=>{expanded=null;nativeGrid.append(nativeDetail);visibleCount=5;filter=key;refresh(true);surface.querySelector('[data-filter="'+key+'"]').focus();});
+      const b=button('',label,()=>applyFilter(key,true));
       b.dataset.filter=key;b.setAttribute('aria-pressed',String(filter===key));controls.append(b);
     }
     searchToggle=button('mag-search-toggle','',()=>setSearchOpen(!searchOpen));
@@ -434,6 +439,10 @@
     const close=surface.querySelector('.mag-collapse');
     close?.focus({preventScroll:true});
     close?.scrollIntoView({block:'nearest'});
+  });
+  // 「查看待处理」（桌宠设置里的按钮，网址 #tasks?pending）：落到首屏的「等我处理」。
+  window.addEventListener('superdot-show-pending',()=>{
+    applyFilter('wait',true,true)?.scrollIntoView({block:'nearest'});
   });
   window.addEventListener('superdot-desk-update',refresh);
   function tick(){

@@ -127,9 +127,10 @@
 html[data-theme=dark] #workbench { --wb-blue: #a9c0ff; }
 #workbench[data-archive=true] ~ :is(#task-extras, #calendar-panel) { display: none; }
 
-.wb-notices:not([hidden]) { display: grid; gap: 10px; max-width: 680px; margin-block-end: 16px; }
-.wb-notices h2 { margin: 0; font-size: 16px; }
-.wb-notices .wb-box > .wb-meta { margin-block: 5px; }
+/* 收件箱消息包上「待你决定」的提问（Router 问这包要不要建单、归到哪张工单）。 */
+[data-package-notices] { display: grid; gap: 8px; margin-block: 6px 8px; }
+[data-package-notices]:empty { display: none; }
+[data-package-notices] h3 { margin: 0; font-size: 14px; }
 .wb-fields :is(textarea, select) { width: 100%; font: inherit; color: inherit; background: var(--paper-raise, #fff); border: 1px solid var(--wb-edge); border-radius: 6px; padding: 7px 14px; }
 .wb-fields textarea { resize: vertical; }
 .wb-evidence { margin-block-start: 8px; padding: 8px 9px; border: 1px solid var(--wb-edge); border-radius: 6px; }
@@ -147,7 +148,6 @@ html[data-theme=dark] #workbench { --wb-blue: #a9c0ff; }
 .wb-records p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .inbox-ticket-links { display: grid; justify-items: start; gap: 3px; }
 #workbench[data-execution=true] .wb-row-summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.wb-notices [aria-pressed=true] { background: var(--selection-bg); border-color: var(--line-strong); }
 
 .wb-description { margin: 10px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .wb-detail-body > * + * { margin-block-start: 12px; }
