@@ -404,7 +404,7 @@ html[data-studio=magnets] :is(#tab-inbox,#tab-settings,.wb-dialog) :is(input:not
 .mag-grid:has(.mag-expanded-ticket){grid-auto-flow:row}
 .mag-grid .mag-note.mag-expanded-ticket{grid-column:1/-1;grid-row:auto;padding:18px 22px;min-width:0}
 .mag-note.mag-expanded-ticket::after,.mag-expanded-ticket>.mag-copy,.mag-expanded-ticket>.mag-foot,.mag-expanded-ticket>h2{display:none}
-.mag-expanded-ticket .mag-collapse{align-self:flex-start;border:0;background:transparent;color:var(--fg);margin:8px 0;padding:5px 0;font-size:13px}
+.mag-expanded-ticket .mag-collapse{align-self:flex-start;border:0;background:transparent;color:#35392f;margin:8px 0;padding:5px 0;font-size:13px}
 html[data-studio=magnets] #workbench .mag-expanded-ticket>.wb-detail{width:100%;max-height:none;height:auto;overflow:visible;box-shadow:none}
 html[data-studio=magnets] #workbench .mag-expanded-ticket .wb-detail-head{background:transparent}
 
@@ -529,7 +529,12 @@ html[data-theme=dark][data-studio=magnets]{--accent-strong:#b9cbea;--edit-ink:#3
 html[data-studio=magnets][data-theme=sage] body:has(#tab-tasks:not([hidden])){--base:#e4ebe2;--sheet:#f6f9f2;--key:#365646;background-color:var(--base)}
 html[data-studio=magnets][data-theme=dark] body:has(#tab-tasks:not([hidden])){--base:#272c31;--sheet:#353b42;--fg:#f4eddf;--sub:#c9c8bf;--key:#d8e1f1;--on-key:#272c31;background-color:var(--base)}
 html[data-studio=magnets][data-theme=dark] :is(.concept-heading h1,.mag-date,.mag-dateline time,.mag-epigraph,.mag-controls button:not([aria-pressed=true])){color:#efeada}
-html[data-studio=magnets][data-theme=dark] .mag-expanded-ticket>.wb-detail{color:var(--fg)}
+/* An expanded ticket keeps its light paper in every theme, so the ink on it stays dark.
+   The result box inside is the one themed surface: it keeps the theme's light ink. */
+html[data-studio=magnets][data-theme=dark] .mag-expanded-ticket>.wb-detail{color:#292b26;--wb-clue:#484f45}
+html[data-studio=magnets][data-theme=dark] #workbench .mag-expanded-ticket>.wb-detail .wb-detail-head h2{color:inherit}
+html[data-studio=magnets][data-theme=dark] .mag-expanded-ticket>.wb-detail .wb-node-heading strong{color:inherit}
+html[data-studio=magnets][data-theme=dark] .mag-expanded-ticket .wb-stage-result{color:var(--fg);--wb-clue:var(--sub)}
 html[data-studio=magnets] #onboarding{max-height:90dvh}
 
 /* Paper, ink and pressure are shared by the board, folders and message list. */
