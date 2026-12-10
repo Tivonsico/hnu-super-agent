@@ -27,8 +27,8 @@ from noticehub.storage.sqlite.store import Store  # noqa: E402
 from noticehub.platform.config import Settings  # noqa: E402
 from noticehub.web.webapp import TaskWebServer  # noqa: E402
 from tests import (  # noqa: E402
-    isolate_browser_temp_env, open_authed_page, open_settings, restore_browser_temp_env,
-    safe_close, wait_for_page_settled,
+    isolate_browser_temp_env, open_authed_page, open_settings, open_settings_card,
+    restore_browser_temp_env, safe_close, wait_for_page_settled,
 )
 
 # 浏览器通道：CI 的 Windows runner 预装 Edge，用 msedge；macOS 本地没有 Edge，
@@ -191,8 +191,10 @@ class QQConnectStateCoverageTest(unittest.TestCase):
         cls.button_ids = frontend_button_ids()
         cls.tmp = tempfile.TemporaryDirectory()
         store = Store(Path(cls.tmp.name) / "api.sqlite3")
+        # 这里量的是「连接 QQ」卡片（启动按钮、二维码、引擎行），它只在托管 NapCat 的模式下画出来。
+        # 默认的 Framework 模式走另一套控件，页面根本不去读 /api/napcat/status 的引擎状态。
         settings = Settings(web_host="127.0.0.1", web_port=0, web_token=TOKEN,
-                            data_dir=Path(cls.tmp.name) / "data")
+                            data_dir=Path(cls.tmp.name) / "data", napcat_mode="shell")
         cls.server = TaskWebServer(settings, store)
         assert cls.server.start(), "TaskWebServer 启动失败"
         assert cls.server.server is not None
@@ -253,8 +255,10 @@ class QQConnectStateCoverageTest(unittest.TestCase):
             # 预置会话 Cookie 直接进页面：不带 ?token= 就不会触发那次自动 reload，
             # 也就不会读到换页前的初始态（截图前那些「引擎行还在正在检查」就是它）。
             open_authed_page(context, page, self.base, TOKEN)
-            # 新 UI：QQ 接入卡整体搬进「设置」页签；不切过去，五个按钮全在 hidden 子树里。
+            # QQ 接入卡在「设置」页签里。设置页是三层折叠：先展开「频道」文件夹，再展开「QQ 接入」卡，
+            # 不然五个按钮全在收起的子树里，一个也量不到。
             open_settings(page)
+            open_settings_card(page, "qq")
             self._wait_for_state_applied(page, payload)
             return page.evaluate(MEASURE_JS, self.button_ids)
         finally:

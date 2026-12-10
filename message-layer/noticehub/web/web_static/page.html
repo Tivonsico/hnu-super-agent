@@ -1152,7 +1152,7 @@ input[type=date],input[type=datetime-local],input[type=month],input[type=time]{p
 .start-guide{width:min(1120px,calc(100% - 28px));height:min(760px,calc(100dvh - 32px));max-height:calc(100dvh - 32px);padding:0;overflow:hidden;border:1px solid var(--line);border-radius:14px;background:var(--paper-raise);color:var(--ink);box-shadow:0 16px 48px rgba(22,32,50,.16)}
 .start-guide[open]{display:flex;flex-direction:column}
 .start-guide::backdrop{background:#18233778}
-.start-guide:focus-visible,.start-guide [tabindex="-1"]:focus-visible,.wb-dialog:focus-visible,.wb-notices section[tabindex="-1"]:focus-visible{outline:none!important}
+.start-guide:focus-visible,.start-guide [tabindex="-1"]:focus-visible,.wb-dialog:focus-visible,.bell-work-question section[tabindex="-1"]:focus-visible{outline:none!important}
 .start-guide-header,.start-guide-row,.start-guide-footer{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .start-guide-header,.start-guide-footer{padding:16px clamp(16px,4vw,30px)}
 .start-guide-header{border-bottom:1px solid var(--line)}
@@ -2036,7 +2036,6 @@ html[data-theme=cream] #pref-accent{display:none}
           </div></header>
           <p class="wb-status" role="status"></p>
           <button id="wb-reconnect" class="btn" type="button" hidden>重新连接执行服务</button>
-          <section id="wb-notices" class="wb-notices" aria-label="待处理通知" hidden></section>
           <div class="wb-grid">
             <aside class="wb-queue" aria-label="工单列表">
               <div class="wb-search">
@@ -3775,6 +3774,11 @@ function renderInboxItem(item) {
   details.appendChild(payload);
   panel.appendChild(details);
   if (item.package_id) {
+    // Router 对这个消息包的提问（要不要建单、归到哪张工单）直接画在包上，不再另设通知面板。
+    var questions = el('div');
+    questions.dataset.packageNotices = item.package_id;
+    window.superdotWorkbench?.renderPackageNotices(questions);
+    panel.prepend(questions);
     var failures = el('div');
     failures.dataset.recoveryPackage = item.package_id;
     window.superdotWorkbench?.updateRecoveryRecords(failures);

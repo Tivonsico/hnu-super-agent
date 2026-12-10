@@ -23,10 +23,6 @@ window.superdotWorkbench = (function () {
   var board = null;
   var execution = false;
   var artifactsAvailable = false;
-  var noticePanel = root.querySelector('.wb-notices');
-  var notices = [];
-  var noticeError = '';
-  var noticeState = 'pending';
   var previousPendingCount = null;
   var pendingNotices = [];
   var pendingRequest = null;
@@ -161,7 +157,10 @@ window.superdotWorkbench = (function () {
   function isHidden(order) { return order.demo ? Boolean(readDemo(order.id).archived) : hiddenOrders.has(hiddenId(order)); }
 
   function isArchived(order) {
-    return closed(order) || isHidden(order) || (Boolean(order.ticket) && order.state === 'completed');
+    // 归档只指已关闭（终止、忽略、并出）或被隐藏的工单，和 deskOrders 是同一个口径。
+    // 已完成的工单不算归档，磁贴首页给它单独的「已完成」筛选。以前把它算作归档：
+    // 点开一张已完成的工单时，首页切到「归档」，而那张列表里没有它，工单像是凭空消失了。
+    return closed(order) || isHidden(order);
   }
 
   function changeVisibility(order) {
@@ -432,9 +431,6 @@ window.superdotWorkbench = (function () {
     selection = selected ? selected.id : null;
     root.dataset.archive = String(archive);
     root.dataset.execution = String(execution);
-    if (!execution) {
-      noticePanel.hidden = true;
-    }
     var archiveLabel = '归档工单';
     heading.textContent = archive ? archiveLabel : '工单工作台';
     archiveButton.textContent = archive ? '返回工单工作台' : archiveLabel;
@@ -820,7 +816,10 @@ window.superdotWorkbench = (function () {
         resultConfirmed = false;
       } else if (entry.kind === 'confirm' && entry.refs.some(ref => ref.kind === 'node' && ref.id === latestResultId)) {
         resultConfirmed = true;
-      } else if (['recover', 'resume'].includes(entry.kind) || incomingPackageIds(entry).length) {
+      } else if (['recover', 'resume'].includes(entry.kind) || incomingPackageIds(entry).length
+        || (entry.kind === 'input' && entry.refs.some(ref => ref.kind === 'operation'))) {
+        // 接着执行、来了新消息包，或者用户自己补了要求（执行宿主给这类节点带 operation 引用）：
+        // 上一份成果虽然确认过，工单却没有做完。只带着消息包原文、没有用户操作的 input 不算。
         resultConfirmed = false;
       }
       if (entry.kind === 'blocked') unresolved.add(entry.node_id);
@@ -1305,32 +1304,30 @@ window.superdotWorkbench = (function () {
     detail.scrollTop = scroll;
   }
 
-  function renderNotices() {
+  // 不带工单的待处理提问各有去处，不再另设通知面板：
+  // 绑着消息包的（Router 问「这包要不要建单、归到哪张工单」）画在收件箱里那个消息包上；
+  // 既没工单也没消息包的（比如 Dreamer 问要不要整理笔记）没有对应的页面，在铃铛的「待处理」里当场回答。
+  function updatePackageNotices(host) {
+    var packageId = host.dataset.packageNotices;
+    var items = pendingNotices.filter(function (notice) {
+      return !notice.ticket_id && notice.code !== 'ERROR' && notice.package_ref && notice.package_ref.id === packageId;
+    });
+    var snapshot = JSON.stringify(items);
+    if (host.dataset.snapshot === snapshot) return;
+    host.dataset.snapshot = snapshot;
     var drafts = new Map();
-    noticePanel.querySelectorAll('form[data-notice-id]').forEach(function (form) {
-      var input = form.querySelector('select, textarea');
-      if (input) drafts.set(form.dataset.noticeId, input.value);
+    host.querySelectorAll('[data-notice-id]').forEach(function (card) {
+      var input = card.querySelector('select, textarea');
+      if (input) drafts.set(card.dataset.noticeId, input.value);
     });
-    noticePanel.replaceChildren();
-    var tabs = node('div', 'wb-actions');
-    [['pending', '待处理'], ['handled', '已处理']].forEach(function (entry) {
-      var control = button(entry[1], 'btn', function () {
-        if (noticeState === entry[0]) return;
-        noticeState = entry[0];
-        notices = [];
-        noticeError = '';
-        renderNotices();
-        noticePanel.querySelector('[aria-pressed=true]').focus();
-        refreshNotices();
-      });
-      control.setAttribute('aria-pressed', String(noticeState === entry[0]));
-      tabs.append(control);
-    });
-    noticePanel.append(tabs);
-    if (noticeError) noticePanel.append(node('p', 'wb-status', noticeError));
-    else if (!notices.length) noticePanel.append(node('p', 'wb-meta',
-      noticeState === 'pending' ? '暂无待处理通知。' : '暂无已处理通知。'));
-    notices.forEach(function (notice) { noticePanel.append(notificationCard(notice, false, drafts.get(notice.id))); });
+    host.replaceChildren();
+    if (items.length) host.append(node('h3', '', '待你决定'));
+    items.forEach(function (notice) { host.append(notificationCard(notice, drafts.get(notice.id))); });
+  }
+
+  function renderPackageNotices(host) {
+    if (host) updatePackageNotices(host);
+    else document.querySelectorAll('[data-package-notices]').forEach(updatePackageNotices);
   }
 
   function nodeSummary(entry) {
@@ -1378,7 +1375,7 @@ window.superdotWorkbench = (function () {
           noticeWrites++;
           failureNotices = failureNotices.filter(n => n.id !== notice.id);
           renderRecoveryRecords();
-          refreshNotices();
+          fetchPendingNotices().catch(function () {});
         } catch (error) {
           message.textContent = error.message;
           retry.disabled = false;
@@ -1400,68 +1397,29 @@ window.superdotWorkbench = (function () {
       noticeWrites++;
       pendingNotices = pendingNotices.filter(item => item.id !== id);
       workReminders = workReminders.filter(item => item.noticeId !== id);
-      notices = notices.filter(item => item.id !== id);
       updateBellWork();
       list.querySelectorAll('[data-approval-ticket]').forEach(updateApprovalBadge);
-      renderNotices();
       renderTicketNotices();
+      renderPackageNotices();
     });
   }
 
-  function notificationCard(notice, inTicket, draft) {
+  // 一张待处理的提问卡：正文加答复表单。工单里的「待处理事项」、收件箱消息包上的「待你决定」
+  // 和铃铛里的「待处理」共用它。
+  function notificationCard(notice, draft, inTicket) {
     var view = node('section', 'wb-box');
     view.dataset.noticeId = notice.id;
     view.tabIndex = -1;
-    var order = board && board.orders.find(function (row) { return row.id === notice.ticket_id; });
+    var order = inTicket && board && board.orders.find(function (row) { return row.id === notice.ticket_id; });
     var outcome = {confirm: '已确认', feedback: '已反馈', input: '已补充', result: '已有新版', unblocked: '已解除',
       merge_in: '已并入新内容', merge_out: '已并出', stop: '已终止'};
-    var linkedResult = notice.code === 'RESULT_READY' && order && order.ticket;
-    if (order && !inTicket) view.append(node('h3', '', order.summary));
     var message = notice.content;
-    if (inTicket && notice.code === 'INPUT_NEEDED' && order?.ticket) {
+    if (order && notice.code === 'INPUT_NEEDED' && order.ticket) {
       var blocker = order.ticket.nodes.find(entry => entry.kind === 'blocked' && entry.node_id === notice.node_id);
       message = nodeSummary(blocker || {text: message});
     }
-    if (linkedResult) {
-      var result = order.ticket.nodes.find(function (entry) { return entry.node_id === notice.node_id; });
-      message = result && result.summary || '阶段成果已提交';
-    }
     view.append(node('p', 'wb-copy', notificationText(message)), node('p', 'wb-meta',
       [outcome[notice.resolution], dateLabel(notice.occurred_at)].filter(Boolean).join(' · ')));
-    if (!inTicket && notice.ticket_id) view.append(button(linkedResult && notice.state === 'pending' ? '审阅成果' : '查看工单', 'btn', function () {
-      open(notice.ticket_id).then(function () {
-        noticePanel.hidden = true;
-        var target = linkedResult && detail.querySelector('[data-result-node]') || detail;
-        target.tabIndex = -1;
-        target.focus();
-        if (linkedResult && !notice.read && notice.state === 'pending') {
-          return readNotice(notice.id);
-        }
-      }).catch(showExecutionError);
-    }));
-    if (notice.package_ref && (!order || !order.ticket || order.availablePackages.includes(notice.package_ref.id))) {
-      view.append(packageEvidence(notice.package_ref.id));
-    }
-    if (notice.state === 'handled') {
-      if (notice.answer) {
-        var answerLabel = (notice.options || []).find(function (option) { return option.value === notice.answer; });
-        view.append(node('p', 'wb-meta', '已答复 ' + (answerLabel ? answerLabel.label : notice.answer)));
-      }
-      var review = notice.memory_review;
-      if (review?.state === 'confirmed') {
-        var failureMessages = {
-          RETRYING: '整理暂未完成，稍后会自动重试。',
-          MEMORY_TOO_LARGE: '写入整理结果会使顶层记忆超出上限。请先缩短整理内容，再重新提交。'
-        };
-        view.append(node('p', 'wb-meta', failureMessages[review.last_failure] || '等待整理'));
-      }
-      if (review?.state === 'completed' && review.result) {
-        view.append(node('p', 'wb-meta', '已完成 · 审阅 ' + review.result.reviewed_count +
-          ' 份 · 改动 ' + review.result.changed_entries + ' 条'));
-      }
-      return view;
-    }
-    if (linkedResult) return view;
     var reply = node('form', 'wb-approval');
     reply.dataset.noticeId = notice.id;
     var input = null;
@@ -1504,20 +1462,19 @@ window.superdotWorkbench = (function () {
           .finally(function () { submit.disabled = false; });
         return;
       }
-      var args = {answer: answer};
-      post('/api/notifications/' + encodeURIComponent(notice.id) + '/handle', args).then(function (data) {
+      post('/api/notifications/' + encodeURIComponent(notice.id) + '/handle', {answer: answer}).then(function (data) {
         requireCode(data, ['OK', 'REPLAYED']);
         if (data.id !== notice.id || data.state !== 'handled') throw new Error('通知回执无法核对，请重试。');
         noticeWrites++;
-        notices = notices.filter(function (item) { return item.id !== notice.id; });
         pendingNotices = pendingNotices.filter(function (item) { return item.id !== notice.id; });
         workReminders = workReminders.filter(item => item.noticeId !== notice.id);
         updateBellWork();
         list.querySelectorAll('[data-approval-ticket]').forEach(updateApprovalBadge);
-        renderNotices();
         renderTicketNotices();
-        refreshNotices();
-        if (input) status.textContent = '答复已提交，等待助手继续。';
+        renderPackageNotices();
+        status.textContent = '答复已提交，等待助手继续。';
+        // 收件箱和铃铛里看不到工单页的状态行，答复交出去后在那两处也给个回执。
+        if (!notice.ticket_id && typeof showFeedback === 'function') showFeedback('答复已提交，等待助手继续。', 'success');
         if (notice.ticket_id) refreshTicket(notice.ticket_id).catch(showExecutionError);
       }).catch(function (error) { errorLine.textContent = error.message; }).finally(function () { submit.disabled = false; });
     });
@@ -1544,65 +1501,74 @@ window.superdotWorkbench = (function () {
     });
     host.replaceChildren();
     if (items.length) host.append(node('h3', '', '待处理事项'));
-    items.forEach(function (notice) { host.append(notificationCard(notice, true, drafts.get(notice.id))); });
+    items.forEach(function (notice) { host.append(notificationCard(notice, drafts.get(notice.id), true)); });
   }
 
   function openNotice(id) {
-    document.getElementById('tab-tasks-button').click();
     var notice = pendingNotices.find(function (item) { return item.id === id; });
-    if (notice && notice.ticket_id) {
-      open(notice.ticket_id).then(function () {
-        var target = Array.from(detail.querySelectorAll('[data-notice-id]')).find(function (card) {
-          return card.dataset.noticeId === id;
+    if (!notice) return Promise.resolve();
+    var card = '[data-notice-id="' + (window.CSS && CSS.escape ? CSS.escape(id) : id) + '"]';
+    if (notice.ticket_id) {
+      // 工单上的事：到首屏，把那张工单展开，焦点落在它的问题卡上（成果提醒落在那份成果上）。
+      document.getElementById('tab-tasks-button').click();
+      return open(notice.ticket_id).then(function () {
+        var target = Array.from(detail.querySelectorAll('[data-notice-id]')).find(function (item) {
+          return item.dataset.noticeId === id;
         });
         if (!target && notice.code === 'RESULT_READY') target = detail.querySelector('[data-result-node]');
-        if (target) {
-          target.tabIndex = -1;
-          target.focus();
-          if (notice.code === 'RESULT_READY') readNotice(id).catch(showExecutionError);
-        }
-        else showNoticePanel(id);
-      }).catch(function () { showNoticePanel(id); });
-      return;
+        if (!target) return;
+        target.tabIndex = -1;
+        target.focus();
+        if (notice.code === 'RESULT_READY') readNotice(id).catch(showExecutionError);
+      }).catch(showExecutionError);
     }
-    showNoticePanel(id);
+    if (notice.package_ref && notice.package_ref.id) {
+      // 消息包上的事（Router 问要不要建单、归到哪张工单）：到收件箱里那个消息包上。
+      location.hash = '#inbox?package_id=' + encodeURIComponent(notice.package_ref.id);
+      return focusWhenReady('[data-package-notices] ' + card);
+    }
+    // 既没有工单也没有消息包的提问：铃铛的「待处理」里当场回答。
+    if (typeof openAnnouncePanel === 'function') openAnnouncePanel();
+    return focusWhenReady('#announce-work-items ' + card);
   }
 
-  function showNoticePanel(id) {
-    noticeState = 'pending';
-    notices = pendingNotices;
-    noticePanel.hidden = false;
-    renderNotices();
-    var target = Array.from(noticePanel.querySelectorAll('section[data-notice-id]')).find(function (card) {
-      return card.dataset.noticeId === id;
+  function focusWhenReady(selector) {
+    var deadline = Date.now() + 10000;
+    return new Promise(function (resolve) {
+      (function attempt() {
+        var target = document.querySelector(selector);
+        if (target) {
+          target.scrollIntoView({block: 'nearest'});
+          target.focus({preventScroll: true});
+          resolve(target);
+        } else if (Date.now() < deadline) {
+          window.setTimeout(attempt, 100);
+        } else {
+          resolve(null);
+        }
+      })();
     });
-    if (target) {
-      target.scrollIntoView({block: 'nearest'});
-      target.focus({preventScroll: true});
-    }
-    refreshNotices();
   }
 
   var workReminders = [];
+  // 既没工单也没消息包的提问：没有页面可去，列在铃铛里当场回答。
+  function bellQuestions() {
+    var ids = new Set(workReminders.filter(function (item) { return !item.ticketId; }).map(function (item) { return item.noticeId; }));
+    return pendingNotices.filter(function (notice) {
+      return ids.has(notice.id) && !(notice.package_ref && notice.package_ref.id);
+    });
+  }
   function updateBellWork() {
     var host = document.getElementById('announce-work-items');
     if (!host) return;
-    var signature = JSON.stringify(workReminders);
+    var questions = bellQuestions();
+    var signature = JSON.stringify([workReminders, questions]);
     if (host.dataset.snapshot === signature) return;
     host.dataset.snapshot = signature;
     host.hidden = !workReminders.length;
     host.replaceChildren();
     if (workReminders.length) host.append(node('h3', '', '待处理 · ' + workReminders.length));
     workReminders.forEach(function (item) {
-      var row = node('section', 'bell-work-row');
-      var link = node('a', '', '前往查看');
-      link.href = item.href;
-      link.addEventListener('click', function (event) {
-        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-        event.preventDefault();
-        closeAnnouncePanel(false);
-        openNotice(item.noticeId);
-      });
       var ignore = button('忽略', 'btn', function () {
         ignore.disabled = true;
         post('/api/workbench/notice-read', {id: item.ignoreReminderId}).then(function (data) {
@@ -1611,6 +1577,22 @@ window.superdotWorkbench = (function () {
           workReminders = workReminders.filter(reminder => reminder.id !== item.id);
           updateBellWork();
         }).catch(showExecutionError).finally(function () { ignore.disabled = false; });
+      });
+      var question = questions.find(function (notice) { return notice.id === item.noticeId; });
+      if (question) {
+        var ask = node('section', 'bell-work-question');
+        ask.append(notificationCard(question), ignore);
+        host.append(ask);
+        return;
+      }
+      var row = node('section', 'bell-work-row');
+      var link = node('a', '', '前往查看');
+      link.href = item.href;
+      link.addEventListener('click', function (event) {
+        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        closeAnnouncePanel(false);
+        openNotice(item.noticeId);
       });
       row.append(node('p', '', item.text), link, ignore);
       host.append(row);
@@ -1631,31 +1613,10 @@ window.superdotWorkbench = (function () {
       updateBellWork();
       list.querySelectorAll('[data-approval-ticket]').forEach(updateApprovalBadge);
       renderTicketNotices();
+      renderPackageNotices();
       return pendingNotices;
     }).finally(function () { pendingRequest = null; });
     return pendingRequest;
-  }
-
-  var noticesVersion = 0;
-  function refreshNotices() {
-    var version = ++noticesVersion;
-    var state = noticeState;
-    var request = state === 'pending' ? fetchPendingNotices() :
-      api('/api/notifications?state=handled').then(function (data) {
-        requireCode(data, ['OK']);
-        return data.items;
-      });
-    return request.then(function (items) {
-      if (version !== noticesVersion || state !== noticeState) return;
-      if (!noticeError && JSON.stringify(notices) === JSON.stringify(items) && noticePanel.childElementCount) return;
-      notices = items;
-      noticeError = '';
-      renderNotices();
-    }).catch(function (error) {
-      if (version !== noticesVersion) return;
-      noticeError = error.message;
-      renderNotices();
-    });
   }
 
   function showDialog(titleText, label, fields, submit) {
@@ -1759,8 +1720,7 @@ window.superdotWorkbench = (function () {
         render();
         window.dispatchEvent(new Event('superdot-ticket-index'));
       }
-      if (noticeState === 'handled') fetchPendingNotices().catch(function () {});
-      refreshNotices();
+      fetchPendingNotices().catch(function () {});
       return api('/api/tickets').then(function (data) {
         requireCode(data, ['OK']);
         return {execution: true, artifactsAvailable: configuration.artifacts_available === true, data: {
@@ -1784,7 +1744,7 @@ window.superdotWorkbench = (function () {
       hasLoadedOrderSnapshot = true;
       board = data;
       if (changed && paint !== false) render();
-      if (changed && execution) renderNotices();
+      if (changed && execution) renderTicketNotices();
       if (changed) window.dispatchEvent(new Event('superdot-ticket-index'));
       if (latestError && status.textContent === latestError.message) status.textContent = '';
       latestError = null;
@@ -1824,15 +1784,16 @@ window.superdotWorkbench = (function () {
       return true;
     });
   }
+  // 「查看待处理」：接了执行宿主时落到工单首屏的「等我处理」（磁贴首页听着 superdot-show-pending）。
   function showPending() {
     return refresh(false).then(function () {
-      if (execution) showNoticePanel();
-      else {
+      if (!execution) {
         archive = false;
         filter = 'blocked';
         selection = null;
         render();
       }
+      window.dispatchEvent(new CustomEvent('superdot-show-pending'));
     });
   }
   function pollNotifications() { if (!document.hidden) refresh().catch(function () {}); }
@@ -1879,7 +1840,7 @@ window.superdotWorkbench = (function () {
       (content, files) => sendTicketMessage(order, 'supplement', content, files));
   }
 
-  return {updateRecoveryRecords, selectedOrder: () => selection, deskOrders, activityOrders, mountDeskReply, refresh: refresh, open: open, openDesktopNotice: openDesktopNotice, showPending: showPending, ticketIdsForPackage: ticketIdsForPackage,
+  return {updateRecoveryRecords, selectedOrder: () => selection, deskOrders, activityOrders, mountDeskReply, refresh: refresh, open: open, openDesktopNotice: openDesktopNotice, showPending: showPending, ticketIdsForPackage: ticketIdsForPackage, renderPackageNotices: renderPackageNotices,
     hasLoadedOrders: () => Boolean(hasLoadedOrderSnapshot && execution),
     conversationLabel: conversationLabel, isExecutionConfigured: function () { return execution; },
     evidenceDisclosure: evidenceDisclosure, noteEvidence: noteEvidence, submitOperation: submitOperation};

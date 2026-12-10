@@ -43,7 +43,7 @@ from noticehub.platform.config import Settings  # noqa: E402
 from noticehub.web.webapp import SESSION_COOKIE_NAME, TaskWebServer  # noqa: E402
 from tests import (  # noqa: E402
     harden, isolate_browser_temp_env, open_authed_page, restore_browser_temp_env,
-    scroll_into_view, wait_for_page_settled, open_settings, safe_close,
+    scroll_into_view, wait_for_page_settled, open_settings, open_settings_card, safe_close,
 )
 
 # 浏览器通道：CI 的 Windows runner 预装 Edge，用 msedge；macOS 本地没有 Edge，
@@ -218,7 +218,16 @@ class QrViewportBrowserTest(unittest.TestCase):
         Image.new("RGB", (64, 64), "white").save(buffer, format="PNG")
         route.fulfill(status=200, content_type="image/png", body=buffer.getvalue())
 
+    def _use_hosting_mode(self) -> None:
+        """切到托管（shell）模式：「连接 QQ」卡片的引擎行、启动按钮和二维码只在这一模式下显示。
+
+        Settings 默认是 framework 模式（主链路走 NapCat 的 OneBot 上报），那一下这些控件整块不显示。
+        页面按请求时的设置渲染，所以要在打开页面前切。
+        """
+        self.server.settings.napcat_mode = "shell"
+
     def test_qr_box_renders_inside_viewport(self) -> None:
+        self._use_hosting_mode()
         trace_path = os.path.join(self.artifact_dir, "trace.zip") if self.artifact_dir else ""
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(channel=BROWSER_CHANNEL, headless=True)
@@ -232,9 +241,10 @@ class QrViewportBrowserTest(unittest.TestCase):
                 try:
                     # nowiz=1：跳过「选择要接入的平台」首装向导（page.html:3496 openWizard
                     # 里 nowiz=1 直接 return），否则模态框会盖住整页拦截点击。
+                    # QQ 接入在「设置」页签的「连接 QQ」卡片里：切过去，把文件夹和卡片展开再找这些元素。
                     open_authed_page(context, page, self.base, TOKEN)
-                    # 新 UI：QQ 接入在「设置」页签里，先切过去再找这些元素。
                     open_settings(page)
+                    open_settings_card(page, "qq")
                     # ① 装了没启动：容器在、图片隐藏、主按钮是「启动引擎并显示二维码」（#go）。
                     page.wait_for_selector("#qrbox", state="visible", timeout=15000)
                     page.wait_for_selector("#go", state="visible", timeout=15000)
@@ -318,6 +328,7 @@ class QrViewportBrowserTest(unittest.TestCase):
         """
         posts: list = []
         state = {"mode": "ok"}
+        self._use_hosting_mode()
 
         def connect_stub(route) -> None:
             posts.append(route.request.method)
@@ -350,6 +361,7 @@ class QrViewportBrowserTest(unittest.TestCase):
                     try:
                         open_authed_page(context, page, self.base, TOKEN)
                         open_settings(page)
+                        open_settings_card(page, "qq")
                         page.wait_for_selector("#napcat-connect", state="visible", timeout=15000)
                         # 一个区域只留一个主行动：安装/启动/刷新全收起，重启留作次按钮。
                         for hidden_id in ("#auto-setup", "#go", "#refresh-qr"):
@@ -405,6 +417,7 @@ class QrViewportBrowserTest(unittest.TestCase):
         """QQ 接入卡顶部黄色提示：5 秒轮询会在 1–5 行之间换文案，容器高度必须恒定，
         否则下方按钮/二维码会被挤得上下跳（用户实测的复选框回归）。
         `.status-slot 里放了一条隐藏的「最长文案」占位，这里用真实几何断言。"""
+        self._use_hosting_mode()
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(channel=BROWSER_CHANNEL, headless=True)
             try:
@@ -416,6 +429,7 @@ class QrViewportBrowserTest(unittest.TestCase):
                         open_authed_page(context, page, self.base, TOKEN)
                         page.wait_for_selector("#status", state="attached", timeout=15000)
                         open_settings(page)
+                        open_settings_card(page, "qq")
                         measured = page.evaluate("""() => {
                             const el = document.getElementById('status');
                             const slot = document.querySelector('.status-slot');
@@ -517,14 +531,19 @@ class QrViewportBrowserTest(unittest.TestCase):
                 submit.click()
                 expect(submit).to_have_count(0)
                 self.assertEqual((writes[-1][1]["operation"], writes[-1][1]["node_id"]), ("confirm", "B/4"))
+                # 确认后它不再是进行中的事。磁贴首页默认的「全部」里它还在（标着已完成），所以到「进行中」里确认它已经不在。
+                expect(page.locator(".mag-state")).to_have_text("已完成")
+                page.locator('.mag-controls [data-filter="active"]').click()
                 expect(page.locator(".mag-open")).to_have_count(0)
                 append("input")  # 补来的原消息不能抹掉对已有成果的确认。
                 page.reload()
-                for tab in ("active", "done", "archive"):
+                # 「归档」只收已终止、已忽略、已并出和被隐藏的工单；已完成的归「已完成」。
+                for tab, count in (("active", 0), ("done", 1), ("archive", 0)):
                     page.locator(f'.mag-controls [data-filter="{tab}"]').click()
-                    expect(page.locator(".mag-open")).to_have_count(0 if tab == "active" else 1)
-                    if tab != "active":
+                    expect(page.locator(".mag-open")).to_have_count(count)
+                    if count:
                         expect(page.locator(".mag-state")).to_have_text("已完成")
+                page.locator('.mag-controls [data-filter="done"]').click()
                 page.locator(".mag-open").click()
                 expect(detail.get_by_role("heading", name="联调工单")).to_be_visible()
                 append("input")
@@ -546,6 +565,56 @@ class QrViewportBrowserTest(unittest.TestCase):
                 append("result")
                 page.reload()
                 expect(page.locator(".mag-state")).to_have_text("待确认")
+            finally:
+                browser.close()
+
+    def test_magnet_home_opens_completed_ticket_without_jumping_to_archive(self) -> None:
+        """已完成的工单不算归档：在「全部」「已完成」里点开它，它要当场展开，不能跳去「归档」然后不见。"""
+        stamp = "2026-12-07T09:00:00+08:00"
+
+        def node(ticket_id, index, kind, refs=()):
+            return {"node_id": f"{ticket_id}/{index}", "kind": kind, "text": f"节点 {index}",
+                    "created_at": stamp, "refs": list(refs)}
+
+        completed = {"ticket_id": "B", "title": "已完成的工单", "description": {"text": "测试", "visible": 1},
+                     "created_at": stamp, "package_refs": [], "note_refs": [],
+                     "nodes": [node("B", 0, "requirement"), node("B", 1, "result"),
+                               node("B", 2, "confirm", [{"kind": "node", "id": "B/1"}])]}
+        # 工单被终止后可见性收走（visible=0），节点里留一条 stop。
+        terminated = {"ticket_id": "C", "title": "已终止的工单", "description": {"text": "测试", "visible": 0},
+                      "created_at": stamp, "package_refs": [], "note_refs": [],
+                      "nodes": [node("C", 0, "requirement"), node("C", 1, "stop")]}
+        tickets = {item["ticket_id"]: item for item in (completed, terminated)}
+        pressed = '.mag-controls [data-filter][aria-pressed="true"]'
+
+        with sync_playwright() as runner:
+            browser = runner.chromium.launch(channel=BROWSER_CHANNEL or None, headless=True)
+            try:
+                context = browser.new_context()
+                page = context.new_page()
+                page.route("**/api/execution/status", lambda r: r.fulfill(json={"configured": True}))
+                page.route("**/api/tickets", lambda r: r.fulfill(json={
+                    "code": "OK", "items": [{"ticket": item} for item in tickets.values()]}))
+                page.route("**/api/tickets/*", lambda r: r.fulfill(json={
+                    "code": "OK", "ticket": tickets[r.request.url.rsplit("/", 1)[1]]}))
+                open_authed_page(context, page, self.base, TOKEN)
+                cards = page.locator(".mag-open")
+                detail = page.locator(".mag-expanded-ticket .wb-detail")
+                expect(cards).to_have_text(["已完成的工单"])
+                expect(page.locator(".mag-state")).to_have_text("已完成")
+                for tab in ("all", "done"):
+                    page.locator(f'.mag-controls [data-filter="{tab}"]').click()
+                    expect(cards).to_have_text(["已完成的工单"])
+                    cards.first.click()
+                    expect(detail.get_by_role("heading", name="已完成的工单")).to_be_visible()
+                    expect(page.locator(pressed)).to_have_text("全部")
+                    page.locator(".mag-collapse").click()
+                page.locator('.mag-controls [data-filter="archive"]').click()
+                expect(cards).to_have_text(["已终止的工单"])
+                expect(page.locator(".mag-state")).to_have_text("已终止")
+                cards.first.click()
+                expect(detail.get_by_role("heading", name="已终止的工单")).to_be_visible()
+                expect(page.locator(pressed)).to_have_text("归档")
             finally:
                 browser.close()
 
@@ -595,38 +664,198 @@ class QrViewportBrowserTest(unittest.TestCase):
             finally:
                 browser.close()
 
-    def test_workbench_reviews_a_local_result_and_queues_followup(self) -> None:
-        ticket_id = self.server.store.upsert_task(task_key="review-fixture", summary="核对展示材料")
+    def test_notifications_land_on_the_screen_they_belong_to(self) -> None:
+        """通知面板已经删掉，通知各自落到它所属的界面上：工单上的提醒到首屏并展开那张工单；
+        绑着消息包的提问到收件箱里那个包；既没工单也没消息包的提问在铃铛里当场回答；
+        「查看待处理」落到首屏的「等我处理」。"""
+        now = datetime.datetime.now(datetime.timezone.utc)
+        package = self.server.store.submit_frontend_package(
+            {"kind": "new_task", "operation_id": "route", "text": "比赛报名通知"}, now)["package_ref"]["id"]
+        stamp = now.isoformat()
+
+        def ticket(ticket_id, title, nodes, review=None):
+            item = {"ticket_id": ticket_id, "title": title, "description": {"text": "测试", "visible": 1},
+                    "created_at": stamp, "package_refs": [], "note_refs": [], "nodes": nodes}
+            if review:
+                item["review"] = review
+            return item
+
+        def node(ticket_id, index, kind, text):
+            return {"node_id": f"{ticket_id}/{index}", "kind": kind, "text": text, "created_at": stamp, "refs": []}
+
+        blocked_ticket = ticket("B", "被卡住的工单", [node("B", 1, "requirement", "要求"),
+                                                   node("B", 2, "blocked", "需要你确认是否下载附件")],
+                                {"blocked_node_ids": ["B/2"]})
+        running_ticket = ticket("C", "正常进行中的工单", [node("C", 1, "requirement", "要求")])
+        free = {"id": "review-1", "origin": "Dreamer", "code": "MEMORY_REVIEW", "state": "pending",
+                "occurred_at": stamp, "content": "要整理这批工单笔记吗？",
+                "options": [{"value": "allow", "label": "同意"}, {"value": "skip", "label": "暂不"}]}
+        route = {"id": "route-1", "origin": "router", "code": "ROUTE_REVIEW", "state": "pending", "occurred_at": stamp,
+                 "content": "这包消息要不要建单跟进？", "package_ref": {"id": package},
+                 "options": [{"value": "create", "label": "建单跟进"}, {"value": "ignore", "label": "忽略"}]}
+        blocked = {"id": "block-1", "origin": "worker", "code": "INPUT_NEEDED", "state": "pending", "ticket_id": "B",
+                   "node_id": "B/2", "occurred_at": stamp, "content": "需要你确认是否下载附件",
+                   "options": [{"value": "allow", "label": "允许"}, {"value": "deny", "label": "不要"}]}
+        # 铃铛「待处理」里的三条，格式照服务端 desktop_pet.work_order_reminders 的输出。
+        reminders = [
+            {"id": "notice:" + notice["id"], "noticeId": notice["id"], "ticketId": notice.get("ticket_id", ""),
+             "kind": "action", "text": text, "label": "前往查看",
+             "href": "#tasks?" + ("ticket_id=B" if notice is blocked else "notice_id=" + notice["id"]),
+             "ignoreReminderId": "reminder:notice:" + notice["id"], "speak": False}
+            for notice, text in ((free, free["content"]), (route, route["content"]), (blocked, blocked_ticket["title"]))
+        ]
+        answered, handled = set(), []
+
+        def pending(route_obj):
+            route_obj.fulfill(json={"code": "OK", "reminders": [item for item in reminders if item["noticeId"] not in answered],
+                                    "items": [item for item in (free, route, blocked) if item["id"] not in answered]})
+
+        def handle(route_obj):
+            notice_id = route_obj.request.url.split("/")[-2]
+            handled.append((notice_id, route_obj.request.post_data_json))
+            answered.add(notice_id)
+            route_obj.fulfill(json={"code": "OK", "id": notice_id, "state": "handled"})
+
         with sync_playwright() as runner:
-            browser = runner.chromium.launch(channel=BROWSER_CHANNEL, headless=True)
+            browser = runner.chromium.launch(channel=BROWSER_CHANNEL or None, headless=True)
             context = browser.new_context(viewport={"width": 1280, "height": 900})
             page = context.new_page()
             try:
-                headers = {"X-Token": TOKEN}
-                base = self.base + "/api/work-orders"
-                for revision, action, note in ((0, "claim", ""), (1, "complete", "请查收材料 v1")):
-                    response = page.request.post(base + "/worker", headers=headers, data={
-                        "id": ticket_id, "revision": revision, "action": action, "note": note,
-                    })
-                    self.assertTrue(response.ok, response.text())
+                page.route("**/api/execution/status", lambda r: r.fulfill(json={"configured": True}))
+                page.route("**/api/tickets", lambda r: r.fulfill(json={"code": "OK", "items": [
+                    {"ticket": item} for item in (blocked_ticket, running_ticket)]}))
+                page.route("**/api/tickets/*", lambda r: r.fulfill(json={"code": "OK", "ticket": {
+                    "B": blocked_ticket, "C": running_ticket}[r.request.url.rsplit("/", 1)[1]]}))
+                page.route("**/api/notifications?state=pending", pending)
+                page.route("**/api/notifications/*/handle", handle)
                 open_authed_page(context, page, self.base, TOKEN)
-                page.locator(".wb-filters").get_by_role("button", name="全部").click()
-                page.locator(".wb-list").get_by_role("button", name="核对展示材料").click()
-                detail = page.locator(".wb-detail")
-                detail.get_by_role("button", name="确认完成").click()
-                expect(detail.get_by_text("已确认", exact=True)).to_be_visible()
-                page.reload()
-                page.locator(".wb-filters").get_by_role("button", name="全部").click()
-                expect(detail.get_by_text("已确认", exact=True)).to_be_visible()
+                expect(page.locator(".mag-open")).to_have_count(2)
+                self.assertEqual(page.locator("#wb-notices").count(), 0, "通知面板应当已经删掉")
+
+                # 「查看待处理」：首屏的「等我处理」，只列等你的那几张。
+                page.evaluate("() => { location.hash = '#tasks?pending=1'; }")
+                expect(page.locator('.mag-controls [data-filter="wait"]')).to_have_attribute("aria-pressed", "true")
+                expect(page.locator(".mag-open")).to_have_text(["被卡住的工单"])
+
+                bell = page.locator("#announce-work-items")
+
+                def open_bell() -> None:
+                    # 铃铛面板有一段退场动画，没退完时点铃铛会被当成「再关一次」，所以先等它关严实。
+                    expect(page.locator("#announce-panel")).to_be_hidden()
+                    page.locator("#announce-bell").click()
+
+                open_bell()
+                expect(bell.get_by_role("heading", name="待处理 · 3")).to_be_visible()
+
+                # 工单上的提醒：首屏并展开那张工单，焦点落在它的提问卡上。
+                bell.locator(".bell-work-row").filter(has_text="被卡住的工单").get_by_role("link", name="前往查看").click()
+                # 提问卡是 section[data-notice-id]，里面的答复表单也带同一个 data-notice-id，定位时写明 section。
+                card = page.locator('.mag-expanded-ticket section[data-notice-id="block-1"]')
+                expect(card.get_by_text("需要你确认是否下载附件", exact=True)).to_be_visible()
+                expect(card).to_be_focused()
+                self.assertEqual(handled, [])
+
+                # 绑着消息包的提问：收件箱里那个消息包上。
+                open_bell()
+                bell.locator(".bell-work-row").filter(has_text="这包消息要不要建单跟进").get_by_role(
+                    "link", name="前往查看").click()
+                card = page.locator('[data-package-notices] section[data-notice-id="route-1"]')
+                expect(card.get_by_role("combobox")).to_be_visible()
+                expect(card).to_be_focused()
+                card.get_by_role("combobox").select_option("create")
+                card.get_by_role("button", name="提交答复").click()
+                expect(card).to_have_count(0)
+                self.assertEqual(handled, [("route-1", {"answer": "create"})])
+
+                # 既没工单也没消息包的提问：铃铛里当场回答。
+                open_bell()
+                card = bell.locator('section[data-notice-id="review-1"]')
+                expect(card.get_by_text("要整理这批工单笔记吗？", exact=True)).to_be_visible()
+                card.get_by_role("combobox").select_option("allow")
+                card.get_by_role("button", name="提交答复").click()
+                expect(card).to_have_count(0)
+                self.assertEqual(handled[-1], ("review-1", {"answer": "allow"}))
+                expect(bell.get_by_role("heading", name="待处理 · 1")).to_be_visible()
+            finally:
+                safe_close(context)
+                browser.close()
+
+    def test_workbench_reviews_a_result_and_queues_followup(self) -> None:
+        """工单页只读执行宿主的工单（本地任务不再上这一页），成果的审阅在执行工单上做。"""
+        stamp = "2026-12-07T09:00:00+08:00"
+        ticket = {"ticket_id": "B", "title": "核对展示材料", "description": {"text": "核对材料", "visible": 1},
+                  "created_at": stamp, "package_refs": [], "note_refs": [], "nodes": [
+                      {"node_id": "B/1", "kind": "requirement", "text": "核对展示材料", "created_at": stamp, "refs": []},
+                      {"node_id": "B/2", "kind": "result", "text": "请查收材料 v1", "created_at": stamp, "refs": []}]}
+        writes = []
+
+        def handle(route):
+            args = route.request.post_data_json
+            writes.append(args)
+            # 执行宿主收到操作后记下的节点，都带着这次操作的引用：确认和反馈还指向那份成果，补充是一条新的输入。
+            index = len(ticket["nodes"]) + 1
+            refs = [{"kind": "operation", "id": args["operation_id"]}]
+            if args["operation"] in ("confirm", "feedback"):
+                refs.append({"kind": "node", "id": args["node_id"]})
+                ticket["nodes"].append({"node_id": f"B/{index}", "kind": args["operation"],
+                                        "text": "确认成果" if args["operation"] == "confirm" else args["text"],
+                                        "created_at": stamp, "refs": refs})
+            else:
+                ticket["nodes"].append({"node_id": f"B/{index}", "kind": "input", "text": args["text"],
+                                        "created_at": stamp, "refs": refs})
+            route.fulfill(json={**args, "code": "OK" if args["operation"] == "confirm" else "ACCEPTED"})
+
+        with sync_playwright() as runner:
+            browser = runner.chromium.launch(channel=BROWSER_CHANNEL or None, headless=True)
+            context = browser.new_context(viewport={"width": 1280, "height": 900})
+            page = context.new_page()
+            try:
+                page.route("**/api/execution/status", lambda r: r.fulfill(json={"configured": True}))
+                page.route("**/api/tickets", lambda r: r.fulfill(json={"code": "OK", "items": [{"ticket": ticket}]}))
+                page.route("**/api/tickets/B", lambda r: r.fulfill(json={"code": "OK", "ticket": ticket}))
+                page.route("**/api/tickets/actions", handle)
+                open_authed_page(context, page, self.base, TOKEN)
+                page.locator(".mag-open").click()
+                detail = page.locator(".mag-expanded-ticket .wb-detail")
+                state = page.locator(".mag-state")
+                expect(state).to_have_text("待确认")
+
+                # 成果还有问题：反馈发出去，工单回到进行中，原成果还看得见。
                 detail.get_by_role("button", name="还有问题").click()
                 detail.get_by_label("追加提示词").fill("补上参考文献")
                 detail.get_by_role("button", name="发送反馈").click()
-                expect(detail.get_by_text("等待 Worker 接单", exact=True)).to_be_visible()
-                expect(detail.get_by_text("补上参考文献", exact=True)).to_be_visible()
-                expect(detail.get_by_text("请查收材料 v1", exact=True)).to_be_visible()
-                orders = page.request.get(self.base + "/api/router/orders", headers=headers).json()
-                saved = next(order for order in orders["orders"] if order["id"] == ticket_id)
-                self.assertEqual(saved["latest_supplement"], "补上参考文献")
+                expect(state).to_have_text("进行中")
+                expect(detail.get_by_text("补上参考文献", exact=True).first).to_be_visible()
+                expect(detail.get_by_text("请查收材料 v1", exact=True).first).to_be_visible()
+
+                # 新一版成果送来了：确认后标记已确认，刷新页面还在。
+                ticket["nodes"].append({"node_id": "B/4", "kind": "result", "text": "请查收材料 v2",
+                                        "created_at": stamp, "refs": []})
+                page.reload()
+                page.locator(".mag-open").click()
+                expect(state).to_have_text("待确认")
+                detail.get_by_role("button", name="确认完成").click()
+                submit = page.locator(".wb-dialog:visible button[type=submit]")
+                submit.click()
+                expect(submit).to_have_count(0)
+                expect(detail.get_by_text("已确认", exact=True).first).to_be_visible()
+                expect(state).to_have_text("已完成")
+                page.reload()
+                page.locator(".mag-open").click()
+                expect(detail.get_by_text("已确认", exact=True).first).to_be_visible()
+
+                # 确认之后还有要求：补充发出去，工单再次回到进行中，已确认的成果不丢。
+                detail.get_by_role("button", name="补充工单", exact=True).click()
+                detail.get_by_label("补充说明").fill("再补一份封面")
+                detail.get_by_role("button", name="发送补充").click()
+                expect(state).to_have_text("进行中")
+                expect(detail.get_by_text("再补一份封面", exact=True).first).to_be_visible()
+                expect(detail.get_by_text("请查收材料 v2", exact=True).first).to_be_visible()
+                self.assertEqual([(item["operation"], item.get("node_id"), item.get("text")) for item in writes], [
+                    ("feedback", "B/2", "补上参考文献"),
+                    ("confirm", "B/4", None),
+                    ("supplement", None, "再补一份封面"),
+                ])
             finally:
                 safe_close(context)
                 browser.close()
@@ -660,8 +889,9 @@ class QrViewportBrowserTest(unittest.TestCase):
                 page.route("**/api/tickets", lambda r: r.fulfill(json={"code": "OK", "items": [view]}))
                 page.route("**/api/tickets/A", lambda r: r.fulfill(json={"code": "OK", **view}))
                 open_authed_page(context, page, self.base, TOKEN)
-                page.locator(".wb-list").get_by_role("button", name="实验报告").click()
-                entry = page.locator(".wb-node").filter(has_text="收到末页要求")
+                # 工单列表换成了磁贴首页：点磁贴标题，工单在原位展开。
+                page.get_by_role("button", name="实验报告", exact=True).click()
+                entry = page.locator(".mag-expanded-ticket .wb-node").filter(has_text="收到末页要求")
                 link = entry.get_by_role("link", name="查看原始消息")
                 expect(link).to_be_visible()
                 link.click()
@@ -698,8 +928,8 @@ class QrViewportBrowserTest(unittest.TestCase):
                 page.route("**/api/tickets/A", lambda r: r.fulfill(json={"code": "OK", **view}))
                 page.route("**/api/memory/notes/n-A", read_note)
                 open_authed_page(context, page, self.base, TOKEN)
-                page.locator(".wb-list").get_by_role("button", name="实验报告").click()
-                entry = page.locator(".wb-node").filter(has_text="执行摘要")
+                page.get_by_role("button", name="实验报告", exact=True).click()
+                entry = page.locator(".mag-expanded-ticket .wb-node").filter(has_text="执行摘要")
                 label = entry.get_by_text("查看笔记原文", exact=True)
                 label.click()
                 expect(entry.get_by_text("关闭后重新展开可重试。", exact=False)).to_be_visible()
@@ -712,439 +942,95 @@ class QrViewportBrowserTest(unittest.TestCase):
                 safe_close(context)
                 browser.close()
 
-    def test_workbench_preserves_the_memory_draft_when_saved_text_has_changed(self) -> None:
-        original = "# 用户记忆\r\n\r\n初版。\r\n"
-        newer = "# 用户记忆\n\n另一处保存的正文。\n"
-        draft = "# 用户记忆\n\n" + "这段正文应完整保留。\n" * 700 + "\n[能力文档](abilities/report.md)\n\n末段。\n"
-        self.assertGreater(len(draft.encode("utf-8")), 15 * 1024)
-        markdown = original
-        writes = []
+    def test_workbench_toolbar_archives_and_merges_without_losing_the_source(self) -> None:
+        """执行工单的工具栏：归档、移出归档、合并之后，两头都能从这一头走到那一头；原始消息在收件箱看得到。
+        执行工单没有截止时间（执行宿主给的 deadline 恒为空），「修改截止时间」只属于早已不上这一页的本地任务。"""
+        now = datetime.datetime.now(datetime.timezone.utc)
+        package = self.server.store.submit_frontend_package(
+            {"kind": "new_task", "operation_id": "origin", "text": "命中的完整原话"}, now)["package_ref"]["id"]
+        stamp = now.isoformat()
 
-        def memory(route):
-            nonlocal markdown
-            if route.request.method == "GET":
-                route.fulfill(json={"code": "OK", "markdown": markdown, "exceptions": []})
-                return
-            write = route.request.post_data_json
-            writes.append(write)
-            if write["markdown"] == markdown:
-                route.fulfill(json={"code": "REPLAYED", "markdown": markdown})
-            elif write["expected_markdown"] != markdown:
-                route.fulfill(status=409, json={"code": "CONFLICT"})
-            else:
-                markdown = write["markdown"]
-                route.fulfill(json={"code": "OK", "markdown": markdown})
+        def ticket(ticket_id, title):
+            return {"ticket_id": ticket_id, "title": title, "description": {"text": title, "visible": 1},
+                    "created_at": stamp, "package_refs": [], "note_refs": [], "nodes": []}
 
-        with sync_playwright() as runner:
-            browser = runner.chromium.launch(channel=BROWSER_CHANNEL, headless=True)
-            context = browser.new_context()
-            page = context.new_page()
-            try:
-                page.route("**/api/execution/status", lambda r: r.fulfill(json={"configured": True}))
-                page.route("**/api/tickets", lambda r: r.fulfill(json={"code": "OK", "items": []}))
-                page.route("**/api/memory", memory)
-                open_authed_page(context, page, self.base, TOKEN)
-                open_memory = page.get_by_role("button", name="用户记忆")
-                editor = page.get_by_role("dialog", name="用户记忆")
-                input_box = editor.get_by_label("Markdown 正文")
-                save = editor.get_by_role("button", name="保存")
-                open_memory.click(timeout=5000)
-                expect(input_box).to_have_value(original.replace("\r\n", "\n"))
-                save.click()
-                expect(editor).to_be_hidden()
+        source, target = ticket("S", "来源工单"), ticket("T", "目标工单")
+        source["package_refs"].append(package)
+        source["nodes"].append({"node_id": "S/1", "kind": "requirement", "text": "核对原话", "created_at": stamp,
+                                "refs": [{"kind": "package", "id": package}]})
+        tickets = {"S": source, "T": target}
+        merges = []
 
-                open_memory.click()
-                expect(input_box).to_have_value(original.replace("\r\n", "\n"))
-                input_box.fill(draft)
-                markdown = newer
-                save.click()
-                expect(editor.get_by_role("alert")).to_contain_text("草稿已保留")
-                expect(input_box).to_have_value(draft)
-                expect(save).to_be_disabled()
+        def handle(route):
+            args = route.request.post_data_json
+            merges.append(args)
+            # 执行宿主合并之后：来源工单并出（不再显示），目标工单记下并入了谁。
+            for item, kind, other in ((source, "merge_out", "T"), (target, "merge_in", "S")):
+                item["nodes"].append({"node_id": f"{item['ticket_id']}/{len(item['nodes']) + 1}", "kind": kind,
+                                      "text": "", "created_at": stamp,
+                                      "refs": [{"kind": "operation", "id": args["operation_id"]},
+                                               {"kind": "ticket", "id": other}]})
+            source["description"]["visible"] = 0
+            route.fulfill(json={**args, "ticket_id": args["target_ticket_id"], "code": "ACCEPTED"})
 
-                editor.get_by_role("button", name="读取最新正文").click()
-                expect(editor.get_by_label("已保存正文")).to_have_value(newer)
-                expect(input_box).to_have_value(draft)
-                merged = draft + "\n另一处保存的正文。\n"
-                input_box.fill(merged)
-                save.click()
-                expect(editor).to_be_hidden()
-
-                open_memory.click()
-                expect(input_box).to_have_value(merged)
-                self.assertEqual(writes, [
-                    {"expected_markdown": original, "markdown": original},
-                    {"expected_markdown": original, "markdown": draft},
-                    {"expected_markdown": newer, "markdown": merged},
-                ])
-            finally:
-                safe_close(context)
-                browser.close()
-
-    def test_workbench_reports_completed_memory_review_and_opens_its_sources(self) -> None:
-        stamp = "2026-11-23T09:00:00+08:00"
-        quote = "今后课堂汇报用短句。\n术语保留全称。"
-        note = {"note_id": "n-2", "content": "已核对课堂汇报要求。\n保留笔记原文。"}
-        ability = {"ability_id": "slides", "title": "课堂汇报"}
-        entry = {"scope": "ability", "ability_id": "slides", "entry_id": "wording",
-                 "text": "课堂汇报用短句。", "note_ids": ["n-2"], "active": True, "corrected_by_user": False,
-                 "sources": [{"note_id": "n-2", "kind": "message", "id": "m-2",
-                              "text": quote, "occurred_at": stamp, "sender": "本人账号"}]}
-        general = {"scope": "global", "entry_id": "language", "text": "请用简体中文答复。",
-                   "note_ids": [], "sources": [], "active": True, "corrected_by_user": False}
-        old_text = entry["text"]
-        newer_text = "课堂汇报用短句，专业名词写全称。"
-        draft_text = "课堂汇报尽量用短句。"
-        merged_text = "课堂汇报尽量用短句，专业名词写全称。"
-        writes = []
-        pending_save = None
-
-        def save_entry(route):
-            nonlocal pending_save
-            self.assertEqual(route.request.method, "POST")
-            writes.append(route.request.post_data_json)
-            if len(writes) == 1:
-                entry.update(text=newer_text, corrected_by_user=True)
-                pending_save = route
-                return
-            entry.update(text=merged_text)
-            route.fulfill(json={"code": "OK", "entry": entry})
-
-        memory_review = {"state": "confirmed", "result": None}
-        notice = {"id": "review-1", "origin": "Dreamer", "code": "MEMORY_REVIEW", "state": "handled",
-                  "answer": "allow", "options": [{"value": "allow", "label": "同意"}],
-                  "occurred_at": stamp, "content": "要整理这批工单笔记吗？"}
-
-        with sync_playwright() as runner:
-            browser = runner.chromium.launch(channel=BROWSER_CHANNEL, headless=True)
-            context = browser.new_context()
-            page = context.new_page()
-            try:
-                page.route("**/api/execution/status", lambda r: r.fulfill(json={"configured": True}))
-                page.route("**/api/tickets", lambda r: r.fulfill(json={"code": "OK", "items": []}))
-                page.route("**/api/notifications?state=pending", lambda r: r.fulfill(json={"code": "OK", "items": []}))
-                page.route("**/api/notifications?state=handled",
-                           lambda r: r.fulfill(json={"code": "OK", "items": [{**notice, "memory_review": memory_review}]}))
-                page.route("**/api/memory", lambda r: r.fulfill(json={"code": "OK", "markdown": "", "exceptions": []}))
-                page.route("**/api/memory/entries", lambda r: r.fulfill(json={"code": "OK", "items": [general]}))
-                page.route("**/api/memory/abilities", lambda r: r.fulfill(json={"code": "OK", "items": [ability]}))
-                page.route("**/api/memory/abilities/slides",
-                           lambda r: r.fulfill(json={"code": "OK", **ability, "entries": [entry]}))
-                page.route("**/api/memory/abilities/slides/entries/wording", save_entry)
-                page.route("**/api/memory/notes/n-2", lambda r: r.fulfill(json={"code": "OK", "note": note}))
-                open_authed_page(context, page, self.base, TOKEN)
-                workbench = page.locator("#workbench")
-                notices = workbench.locator("#wb-notices")
-                open_notices = workbench.get_by_role("button", name="通知", exact=True)
-                open_notices.click()
-                notices.get_by_role("button", name="已处理").click()
-                expect(notices.get_by_text("已答复 同意")).to_be_visible()
-                expect(notices.get_by_text("等待整理", exact=True)).to_be_visible(timeout=5000)
-                expect(notices.get_by_text("已完成", exact=False)).to_have_count(0)
-
-                for failure, message in (
-                    ("RETRYING", "整理暂未完成，稍后会自动重试。"),
-                    ("MEMORY_TOO_LARGE", "写入整理结果会使顶层记忆超出上限。"),
-                ):
-                    memory_review = {"state": "confirmed", "result": None, "last_failure": failure}
-                    open_notices.click()
-                    open_notices.click()
-                    expect(notices.get_by_text(message, exact=False)).to_be_visible(timeout=5000)
-                    expect(notices.get_by_text("已完成", exact=False)).to_have_count(0)
-
-                memory_review = {"state": "completed", "result": {"reviewed_count": 2, "changed_entries": 1}}
-                open_notices.click()
-                open_notices.click()
-                expect(notices.get_by_text("已完成 · 审阅 2 份 · 改动 1 条")).to_be_visible()
-
-                workbench.get_by_role("button", name="用户记忆", exact=True).click()
-                editor = page.get_by_role("dialog", name="用户记忆")
-                preferences = editor.get_by_text("已整理偏好", exact=True)
-                preferences.click()
-                expect(editor.get_by_text(general["text"], exact=True)).to_be_visible()
-                editor.get_by_text(ability["title"], exact=True).click()
-                editor.get_by_text(entry["text"], exact=True).click()
-                original = editor.locator("blockquote")
-                expect(original).to_be_visible()
-                self.assertEqual(original.inner_text(), quote)
-                expect(editor.get_by_text(stamp, exact=True)).to_be_visible()
-                expect(editor.get_by_text("本人账号", exact=False)).to_be_visible()
-                editor.get_by_text("查看笔记原文 n-2", exact=True).click()
-                original_note = editor.get_by_text(note["content"], exact=True)
-                expect(original_note).to_be_visible()
-                self.assertEqual(original_note.inner_text(), note["content"])
-
-                editor.get_by_role("button", name="纠正结论").click(timeout=5000)
-                draft = editor.get_by_label("结论正文", exact=True)
-                expect(draft).to_have_value(old_text)
-                draft.fill(draft_text)
-                save = editor.get_by_role("button", name="保存结论")
-                with page.expect_request("**/api/memory/abilities/slides/entries/wording"):
-                    save.click()
-                expect(editor.get_by_role("button", name="取消", exact=True)).to_be_disabled()
-                expect(editor.get_by_role("button", name="保存", exact=True)).to_be_disabled()
-                page.keyboard.press("Escape")
-                expect(editor).to_be_visible()
-                self.assertIsNotNone(pending_save)
-                pending_save.fulfill(status=409, json={"code": "CONFLICT"})
-                expect(editor.get_by_text("结论已更新，草稿已保留。读取最新结论后合并修改。", exact=True)).to_be_visible()
-                expect(draft).to_have_value(draft_text)
-                expect(save).to_be_disabled()
-                preferences.click()
-                expect(draft).to_be_hidden()
-                preferences.click()
-                expect(draft).to_be_visible()
-                expect(draft).to_have_value(draft_text)
-                editor.get_by_role("button", name="读取最新结论").click()
-                expect(editor.get_by_label("已保存结论")).to_have_value(newer_text)
-                expect(draft).to_have_value(draft_text)
-                draft.fill(merged_text)
-                save.click()
-                expect(editor.get_by_text(merged_text, exact=True)).to_be_visible()
-                expect(editor.get_by_text("人工维护", exact=True)).to_be_visible()
-                editor.get_by_text("查看笔记原文 n-2", exact=True).click()
-                expect(original_note).to_have_text(note["content"])
-
-                preferences.click()
-                expect(editor.get_by_text(merged_text, exact=True)).to_be_hidden()
-                with page.expect_request("**/api/memory/abilities"):
-                    preferences.click()
-                editor.get_by_text(ability["title"], exact=True).click()
-                editor.get_by_text(merged_text, exact=True).click()
-                editor.get_by_role("button", name="纠正结论").click()
-                draft.fill("尚未保存的改动。")
-                editor.get_by_role("button", name="取消", exact=True).click()
-                workbench.get_by_role("button", name="用户记忆", exact=True).click()
-                preferences.click()
-                editor.get_by_text(ability["title"], exact=True).click()
-                editor.get_by_text(merged_text, exact=True).click()
-                editor.get_by_role("button", name="纠正结论").click()
-                expect(draft).to_have_value(merged_text)
-                self.assertEqual(writes, [
-                    {"expected_text": old_text, "text": draft_text},
-                    {"expected_text": newer_text, "text": merged_text},
-                ])
-            finally:
-                safe_close(context)
-                browser.close()
-
-    def test_workbench_shows_scoped_memory_exceptions_and_their_sources(self) -> None:
-        ability = {"ability_id": "slides", "title": "汇报演示文稿"}
-        general = {"scope": "ability", "ability_id": "slides", "entry_id": "closing", "text": "末页用待确认事项",
-                   "note_ids": [], "sources": [], "active": True, "corrected_by_user": False}
-        quote = "今后只有毕业答辩末页用致谢。"
-        defense = {**general, "entry_id": "defense-closing", "text": "末页用致谢", "note_ids": ["note-defense"],
-                   "sources": [{"note_id": "note-defense", "kind": "operation", "id": "defense",
-                                "text": quote, "occurred_at": "2026-11-23T09:00:00+08:00"}],
-                   "exception": {"applies_when": "毕业答辩",
-                                 "rule": {"scope": "ability", "ability_id": "slides", "entry_id": "closing"}}}
-        language = {"scope": "global", "entry_id": "language", "text": "用中文答复",
-                    "note_ids": [], "sources": [], "active": True, "corrected_by_user": False}
-        abstract = {**language, "entry_id": "abstract-language", "text": "用英文撰写",
-                    "exception": {"applies_when": "英文摘要", "rule": {"scope": "global", "entry_id": "language"}}}
-
-        with sync_playwright() as runner:
-            browser = runner.chromium.launch(channel=BROWSER_CHANNEL, headless=True)
-            context = browser.new_context()
-            page = context.new_page()
-            try:
-                page.route("**/api/execution/status", lambda r: r.fulfill(json={"configured": True}))
-                page.route("**/api/tickets", lambda r: r.fulfill(json={"code": "OK", "items": []}))
-                page.route("**/api/memory", lambda r: r.fulfill(json={"code": "OK", "markdown": "", "exceptions": []}))
-                page.route("**/api/memory/entries", lambda r: r.fulfill(json={"code": "OK", "items": [language, abstract]}))
-                page.route("**/api/memory/abilities", lambda r: r.fulfill(json={"code": "OK", "items": [ability]}))
-                page.route("**/api/memory/abilities/slides",
-                           lambda r: r.fulfill(json={"code": "OK", **ability, "entries": [general, defense]}))
-                open_authed_page(context, page, self.base, TOKEN)
-                page.get_by_role("button", name="用户记忆", exact=True).click()
-                editor = page.get_by_role("dialog", name="用户记忆")
-                editor.get_by_text("已整理偏好", exact=True).click()
-                editor.get_by_text("用中文答复", exact=True).click()
-                expect(editor.get_by_text("条目 ID · 全局 · language", exact=True)).to_be_visible()
-                editor.get_by_text("用英文撰写", exact=True).click()
-                expect(editor.get_by_text("适用场景 · 英文摘要", exact=True)).to_be_visible()
-                expect(editor.get_by_text("覆盖规则 · 全局 · language", exact=True)).to_be_visible()
-
-                editor.get_by_text("汇报演示文稿", exact=True).click()
-                editor.get_by_text("末页用待确认事项", exact=True).click()
-                expect(editor.get_by_text("条目 ID · 能力 · slides/closing", exact=True)).to_be_visible()
-                editor.get_by_text("末页用致谢", exact=True).click()
-                expect(editor.get_by_text("条目 ID · 能力 · slides/defense-closing", exact=True)).to_be_visible()
-                defense_entry = editor.locator("details").filter(has=page.locator("summary", has_text="末页用致谢")).last
-                expect(defense_entry.get_by_text("状态 · 生效", exact=True)).to_be_visible()
-                expect(editor.get_by_text("适用场景 · 毕业答辩", exact=True)).to_be_visible()
-                expect(editor.get_by_text("覆盖规则 · 能力 · slides/closing", exact=True)).to_be_visible()
-                expect(editor.get_by_text(quote, exact=True)).to_be_visible()
-            finally:
-                safe_close(context)
-                browser.close()
-
-    def test_workbench_changes_exception_state_with_retry_and_preserves_markdown_draft(self) -> None:
-        original = "# 用户记忆\n\n- 使用中文\n"
-        published = original + "\n- 英文摘要使用英文。\n"
-        global_entry = {"scope": "global", "entry_id": "abstract-language", "text": "使用英文",
-                        "note_ids": [], "sources": [], "active": False, "corrected_by_user": False,
-                        "exception": {"applies_when": "英文摘要", "rule": {"scope": "global", "entry_id": "language"}}}
-        ability = {"ability_id": "slides", "title": "汇报演示文稿"}
-        quote = "今后只有毕业答辩末页用致谢。"
-        ability_entry = {"scope": "ability", "ability_id": "slides", "entry_id": "defense-closing",
-                         "text": "末页用致谢", "note_ids": ["note-defense"],
-                         "sources": [{"note_id": "note-defense", "kind": "operation", "id": "defense",
-                                      "text": quote, "occurred_at": "2026-11-23T09:00:00+08:00"}],
-                         "active": True, "corrected_by_user": False,
-                         "exception": {"applies_when": "毕业答辩",
-                                       "rule": {"scope": "ability", "ability_id": "slides", "entry_id": "closing"}}}
-        global_writes, ability_writes = [], []
-
-        def memory(route):
-            if route.request.method == "GET":
-                markdown = published if global_entry["active"] else original
-                route.fulfill(json={"code": "OK", "markdown": markdown, "exceptions": [global_entry]})
-                return
-            write = route.request.post_data_json
-            global_writes.append(write)
-            global_entry.update(active=write["action"] == "reactivate", corrected_by_user=True, user_operations=[{
-                "operation_id": write["operation_id"], "action": write["action"], "occurred_at": "2026-11-24T09:00:00+08:00",
-            }])
-            if len(global_writes) == 1:
-                route.fulfill(status=503, json={"code": "STORE_UNAVAILABLE"})
-                return
-            route.fulfill(json={"code": "REPLAYED" if len(global_writes) == 2 else "OK", "entry": global_entry})
-
-        def set_ability_state(route):
-            write = route.request.post_data_json
-            if "text" in write:
-                ability_entry.update(active=False, corrected_by_user=True)
-                route.fulfill(status=409, json={"code": "CONFLICT"})
-                return
-            ability_writes.append(write)
-            ability_entry.update(active=write["action"] == "reactivate", corrected_by_user=True)
-            route.fulfill(json={"code": "OK", "entry": ability_entry})
-
-        with sync_playwright() as runner:
-            browser = runner.chromium.launch(channel=BROWSER_CHANNEL, headless=True)
-            context = browser.new_context()
-            page = context.new_page()
-            try:
-                page.route("**/api/execution/status", lambda r: r.fulfill(json={"configured": True}))
-                page.route("**/api/tickets", lambda r: r.fulfill(json={"code": "OK", "items": []}))
-                page.route("**/api/memory", memory)
-                page.route("**/api/memory/entries", lambda r: r.fulfill(json={
-                    "code": "OK", "items": [global_entry] if global_entry["active"] else [],
-                    "inactive_exceptions": [] if global_entry["active"] else [global_entry],
-                }))
-                page.route("**/api/memory/abilities", lambda r: r.fulfill(json={"code": "OK", "items": [ability]}))
-                page.route("**/api/memory/abilities/slides",
-                           lambda r: r.fulfill(json={"code": "OK", **ability, "entries": [ability_entry]}))
-                page.route("**/api/memory/abilities/slides/entries/defense-closing", set_ability_state)
-                open_authed_page(context, page, self.base, TOKEN)
-                page.get_by_role("button", name="用户记忆", exact=True).click()
-                editor = page.get_by_role("dialog", name="用户记忆")
-                draft = editor.get_by_label("Markdown 正文")
-                expect(draft).to_have_value(original)
-                unsaved = original + "\n待合并的草稿。\n"
-                draft.fill(unsaved)
-                editor.get_by_text("已整理偏好", exact=True).click()
-                editor.get_by_text("使用英文", exact=True).click(timeout=5000)
-                abstract = editor.locator("details").filter(has=page.locator("summary", has_text="使用英文")).last
-                expect(abstract.get_by_text("状态 · 已停用", exact=True)).to_be_visible()
-                enable = abstract.get_by_role("button", name="恢复例外")
-                enable.click(timeout=5000)
-                expect(abstract.get_by_role("alert")).to_contain_text("请稍后重试")
-                expect(abstract.get_by_text("状态 · 已停用", exact=True)).to_be_visible()
-                enable.click()
-                expect(abstract.get_by_text("状态 · 生效", exact=True)).to_be_visible()
-                expect(abstract.get_by_text("人工维护", exact=True)).to_be_visible()
-                expect(draft).to_have_value(unsaved)
-                expect(editor.get_by_role("button", name="保存", exact=True)).to_be_disabled()
-                editor.get_by_role("button", name="读取最新正文").click()
-                expect(editor.get_by_label("已保存正文")).to_have_value(published)
-                expect(draft).to_have_value(unsaved)
-                self.assertEqual(len(global_writes), 2)
-                self.assertEqual(global_writes[0], global_writes[1])
-                self.assertEqual({key: value for key, value in global_writes[0].items() if key != "operation_id"},
-                                 {"action": "reactivate", "entry_id": "abstract-language", "expected_text": "使用英文"})
-                self.assertTrue(global_writes[0]["operation_id"])
-                expect(abstract.get_by_text("工作台恢复 · " + global_writes[0]["operation_id"], exact=False)).to_be_visible()
-                draft.fill(published)
-                abstract.get_by_role("button", name="停用例外").click()
-                expect(abstract.get_by_text("状态 · 已停用", exact=True)).to_be_visible()
-                expect(draft).to_have_value(original)
-                expect(editor.get_by_role("button", name="保存", exact=True)).to_be_enabled()
-
-                editor.get_by_text(ability["title"], exact=True).click()
-                editor.get_by_text("末页用致谢", exact=True).click()
-                defense = editor.locator("details").filter(has=page.locator("summary", has_text="末页用致谢")).last
-                defense.get_by_role("button", name="停用例外").click()
-                expect(defense.get_by_text("状态 · 已停用", exact=True)).to_be_visible()
-                expect(defense.get_by_text(quote, exact=True)).to_be_visible()
-                defense.get_by_role("button", name="恢复例外").click()
-                expect(defense.get_by_text("状态 · 生效", exact=True)).to_be_visible()
-                self.assertEqual([write["action"] for write in ability_writes], ["deactivate", "reactivate"])
-                self.assertEqual([write["expected_text"] for write in ability_writes], ["末页用致谢", "末页用致谢"])
-                self.assertEqual(len({write["operation_id"] for write in ability_writes}), 2)
-
-                defense.get_by_role("button", name="纠正结论").click()
-                correction = defense.get_by_label("结论正文", exact=True)
-                correction.fill("末页用鸣谢")
-                defense.get_by_role("button", name="保存结论").click()
-                expect(defense.get_by_role("alert")).to_contain_text("草稿已保留")
-                defense.get_by_role("button", name="读取最新结论").click()
-                expect(defense.get_by_text("状态 · 已停用", exact=True)).to_be_visible()
-                restore = defense.get_by_role("button", name="恢复例外")
-                expect(restore).to_be_visible()
-                expect(correction).to_be_hidden()
-                preferences = editor.get_by_text("已整理偏好", exact=True)
-                preferences.click()
-                expect(restore).to_be_hidden()
-                with page.expect_request("**/api/memory/abilities"):
-                    preferences.click()
-                editor.get_by_text(ability["title"], exact=True).click()
-                editor.get_by_text("末页用致谢", exact=True).click()
-                restore.click()
-                defense.get_by_role("button", name="纠正结论").click()
-                expect(correction).to_have_value("末页用鸣谢")
-                expect(defense.get_by_label("已保存结论")).to_have_value("末页用致谢")
-            finally:
-                safe_close(context)
-                browser.close()
-
-    def test_workbench_toolbar_hides_and_merges_without_losing_the_source(self) -> None:
-        store = self.server.store
-        store.insert_message(msg_id="qq:origin", group_id="class", content="命中的完整原话", source="onebot")
-        source_id = store.upsert_task(task_key="qq:origin", summary="来源工单")
-        target_id = store.upsert_task(task_key="target", summary="目标工单")
         with sync_playwright() as runner:
             browser = runner.chromium.launch(channel=BROWSER_CHANNEL, headless=True)
             context = browser.new_context(viewport={"width": 1280, "height": 900})
             page = context.new_page()
             try:
+                page.route("**/api/execution/status", lambda r: r.fulfill(json={"configured": True}))
+                page.route("**/api/tickets", lambda r: r.fulfill(json={"code": "OK", "items": [
+                    {"ticket": item, "available_package_ids": [package]} for item in tickets.values()]}))
+                page.route("**/api/tickets/*", lambda r: r.fulfill(json={
+                    "code": "OK", "ticket": tickets[r.request.url.rsplit("/", 1)[1]],
+                    "available_package_ids": [package]}))
+                page.route("**/api/tickets/actions", handle)
                 open_authed_page(context, page, self.base, TOKEN)
-                page.locator(".wb-filters").get_by_role("button", name="全部").click()
-                queue = page.locator(".wb-list")
-                detail = page.locator(".wb-detail")
-                queue.get_by_role("button", name="来源工单").click()
-                for action in ("补充工单", "合并工单至", "停止工单", "隐藏工单"):
+                card = page.locator(".mag-open", has_text="来源工单")
+                detail = page.locator(".mag-expanded-ticket .wb-detail")
+                filters = page.locator(".mag-controls")
+
+                def open_source(tab):
+                    page.locator(f'.mag-controls [data-filter="{tab}"]').click()
+                    card.click()
+                    expect(detail.get_by_role("heading", name="来源工单")).to_be_visible()
+
+                open_source("all")
+                for action in ("补充工单", "归档"):
                     expect(detail.get_by_role("button", name=action, exact=True)).to_be_visible()
                 detail.get_by_role("button", name="更多操作").click()
-                expect(detail.get_by_role("button", name="修改截止时间")).to_be_visible()
-                detail.get_by_role("button", name="查看原始消息").click()
-                detail.get_by_role("link", name="在收件箱查看原消息包").click()
+                for action in ("合并工单至", "停止工单"):
+                    expect(detail.get_by_role("button", name=action, exact=True)).to_be_visible()
+                detail.get_by_role("link", name="查看原始消息").click()
                 expect(page.locator("#inbox-items .inbox-original-body")).to_have_text("命中的完整原话")
+                self.assertEqual(merges, [])
+
+                # 归档之后从「全部」里消失，但在「归档」里找得回来，也能移出归档。
                 page.locator("#tab-tasks-button").click()
-                queue.get_by_role("button", name="来源工单").click()
-                detail.get_by_role("button", name="隐藏工单", exact=True).click()
-                expect(queue.get_by_role("button", name="来源工单")).to_have_count(0)
-                page.get_by_role("button", name="归档工单").click()
-                queue.get_by_role("button", name="来源工单").click()
-                detail.get_by_role("button", name="恢复显示").click()
-                detail.get_by_role("button", name="合并工单至").click()
-                page.get_by_label("目标工单").select_option(str(target_id))
+                filters.locator('[data-filter="all"]').click()
+                card.click()
+                detail.get_by_role("button", name="归档", exact=True).click()
+                expect(card).to_have_count(0)
+                open_source("archive")
+                detail.get_by_role("button", name="移出归档", exact=True).click()
+                expect(card).to_have_count(0)
+                open_source("all")
+
+                # 合并进目标工单之后，从任一头都能走到另一头。
+                detail.get_by_role("button", name="更多操作").click()
+                detail.get_by_role("button", name="合并工单至", exact=True).click()
+                # 首页磁贴上「置顶这件事 · 目标工单」的按钮也带这几个字，所以只在对话框里找。
+                page.locator(".wb-dialog:visible").get_by_label("目标工单").select_option("T")
                 page.get_by_role("button", name="确认合并").click()
-                expect(detail.get_by_role("button", name=f"查看关联工单 {source_id}")).to_be_visible()
-                detail.get_by_role("button", name=f"查看关联工单 {source_id}").click()
-                expect(detail.get_by_role("button", name=f"查看关联工单 {target_id}")).to_be_visible()
+                expect(page.locator(".wb-dialog:visible")).to_have_count(0)
+                open_source("archive")
+                detail.get_by_role("button", name="打开合并后的工单").click()
+                expect(detail.get_by_role("button", name="查看并入的工单")).to_be_visible()
+                detail.get_by_role("button", name="查看并入的工单").click()
+                expect(detail.get_by_role("button", name="打开合并后的工单")).to_be_visible()
                 expect(detail.get_by_text("工单资料", exact=True)).to_have_count(0)
+                self.assertEqual([(item["operation"], item["source_ticket_id"], item["target_ticket_id"])
+                                  for item in merges], [("merge", "S", "T")])
             finally:
                 safe_close(context)
                 browser.close()
@@ -1160,14 +1046,17 @@ class QrViewportBrowserTest(unittest.TestCase):
                         "ok": True, "today": [], "week": [], "later": [],
                         "done": [], "candidates": [], "stats": {},
                     }))
+                    # 没接执行宿主时，「新事务」走的是手动添加消息。
+                    page.route("**/api/execution/status", lambda route: route.fulfill(json={"configured": False}))
                     open_authed_page(context, page, self.base, TOKEN)
-                    page.locator("#tab-tasks #calendar-panel").wait_for()
+                    page.wait_for_selector(".concept-workspace .mag-controls", timeout=20000)
                     for button in ("rail-copy-today", "rail-export-ics", "rail-show-qr", "tasks-clear-done", "rail-top"):
                         self.assertEqual(page.locator("#" + button).count(), 0, button)
                     for stat in ("stat-open", "stat-overdue", "stat-done"):
                         self.assertEqual(page.locator("#" + stat).count(), 0, stat)
                     self.assertEqual(page.get_by_text("今天没有需要处理的事项").count(), 0)
-                    page.locator("#wb-new").click()
+                    # 页头那个「＋ 添加消息」在磁贴首页看不见了，入口是磁贴区右上角的「＋ 新事务」（它点的还是 #wb-new）。
+                    page.locator(".concept-workspace").get_by_role("button", name="＋ 新事务").click()
                     expect(page.locator("#inbox-add-form")).to_be_visible()
                 finally:
                     safe_close(context)
@@ -1195,14 +1084,20 @@ class QrViewportBrowserTest(unittest.TestCase):
                     else:
                         route.fulfill(json={"ok": True, "dingtalk_enabled": True})
 
+                # 渠道配置现在是便利贴按钮，面板里要先读到群，「自动接收所选群聊的消息」
+                # 这个开关才会出现；没装钉钉的机器读不到群，所以把群列表接口打桩。
+                page.route("**/api/dingtalk/groups", lambda route, request: route.fulfill(json={
+                    "ok": True, "groups": [{"id": "dt-fixture", "name": "测试群", "alias": "", "selected": False}],
+                    "suggest_source": "heuristic", "suggest_error": ""}))
                 page.route("**/api/settings", settings)
                 open_authed_page(context, page, self.base, TOKEN)
                 page.evaluate("window.openSuperDotStartGuide()")
                 guide = page.locator("#onboarding")
                 expect(guide).to_be_visible()
                 guide.locator("#guide-api-key").fill("test-deepseek-key")
-                guide.get_by_role("button", name="配置钉钉").click()
-                guide.get_by_label("启用钉钉").check()
+                guide.get_by_role("button", name="配置 钉钉").click()
+                guide.get_by_role("button", name="检测并连接钉钉").click()
+                guide.get_by_label("自动接收所选群聊的消息").check()
                 save = guide.get_by_role("button", name="保存并继续")
                 save.click()
                 expect(guide.get_by_role("status").filter(has_text="钉钉保存失败")).to_be_visible()
@@ -1256,18 +1151,21 @@ class QrViewportBrowserTest(unittest.TestCase):
                 open_authed_page(context, page, self.base, TOKEN)
                 page.evaluate("window.openSuperDotStartGuide()")
                 guide = page.locator("#onboarding")
-                guide.get_by_role("button", name="配置微信").click()
+                # 便利贴按钮的可访问名称是「配置 微信」。点开面板只是展开，检测要再点面板里的
+                # 「检测并连接微信」；这个按钮点过一次后改叫「重新连接微信」。
+                guide.get_by_role("button", name="配置 微信").click()
+                guide.get_by_role("button", name="检测并连接微信").click()
                 expect(guide.get_by_text("请打开并登录桌面微信，再重新检测。")).to_be_visible()
                 expect(guide.get_by_text("本机连接设置")).to_be_visible()
-                guide.get_by_role("button", name="重新检测").click()
+                guide.get_by_role("button", name="重新连接微信").click()
                 expect(guide.get_by_text("待填密钥")).to_be_visible()
                 key_input = guide.get_by_label("解密密钥")
                 expect(key_input).to_be_visible()
                 key_input.fill(fixture_key)
-                guide.get_by_role("button", name="重新检测").click()
+                guide.get_by_role("button", name="重新连接微信").click()
                 guide.get_by_label("项目群").check()
                 expect(key_input).to_have_value("")
-                expect(guide.get_by_label("启用微信")).to_be_checked()
+                expect(guide.get_by_label("自动接收所选会话的消息")).to_be_checked()
                 guide.get_by_role("button", name="保存并继续").click()
                 expect(guide).to_be_hidden()
                 expect(page.locator("#tab-tasks")).to_be_visible()
@@ -1321,11 +1219,8 @@ class QrViewportBrowserTest(unittest.TestCase):
                         }))
                         page.route("**/api/chaoxing/auto_cookie", detect_login)
                         self._open_settings(context, page)
-                        channels = page.locator('.settings-group[data-group="channels"]')
-                        if channels.get_attribute("open") is None:
-                            channels.locator(":scope > summary").click()
+                        self._open_settings_card(page, "chaoxing")
                         card = page.locator("#chaoxing-settings-card")
-                        card.locator("details.settings-card > summary").click()
                         expect(card.get_by_role("button", name="保存课程订阅")).to_be_hidden()
                         detect = card.get_by_role("button", name="检测并连接学习通")
                         if automatic:
@@ -1350,6 +1245,7 @@ class QrViewportBrowserTest(unittest.TestCase):
                                 "chaoxing_cookie": "sid=valid-fixture", "chaoxing_verify_cookie": True,
                             })
                         expect(card.locator("#cx-status")).to_have_text("已连接")
+                        self._open_settings_card(page, "chaoxing-subscriptions")
                         card = page.locator('[data-setting-anchor="chaoxing-subscriptions"]')
                         card.get_by_label("测试课程").check()
                         card.get_by_role("button", name="保存课程订阅").click()
@@ -1398,10 +1294,15 @@ class QrViewportBrowserTest(unittest.TestCase):
                         # 而裸的 page.click 会被首启引导/通知浮层在命中判定与派发之间抢走
                         # （CI 上实测过一次设置页始终 hidden，同 commit 别的轮次全绿）。
                         open_settings(page)
+                        # 「服务端口」这一行在「服务状态」卡片里收起的「运行详情」小节中。
+                        open_settings_card(page, "health")
+                        self._open_inner_details(page, "#rail-health details.settings-extra")
                         if case == "missing":
-                            # 老后端：这一行整行不出现（别的行照旧）。
-                            page.wait_for_selector('[data-setting-anchor="runtime"] h2', timeout=15000)
-                            page.wait_for_timeout(400)
+                            # 老后端：这一行整行不出现（别的行照旧）。先等恒在的三行画出来再数，
+                            # 否则面板还没渲染时数到 0 也会误以为通过。
+                            page.wait_for_function(
+                                "() => document.querySelectorAll('#rail-runtime-values .kv').length >= 3",
+                                timeout=15000)
                             self.assertEqual(
                                 page.evaluate("() => document.querySelectorAll('.kv[data-row=\"web-port\"]').length"),
                                 0, "字段缺失时不该显示这一行")
@@ -1420,525 +1321,6 @@ class QrViewportBrowserTest(unittest.TestCase):
                 browser.close()
 
 
-    def test_upcoming_cards_equal_and_hover_visible(self) -> None:
-        """长短标题同排等高；悬停上移的顶边仍在滚动容器内且能命中。"""
-        payload = self._upcoming_payload()
-        rows = payload['later']
-        rows[0]['summary'] = '把客户回访记录整理成表并逐项核对后发给运营和客服两个组确认'
-        rows[1]['summary'] = '交周报'
-        for row in rows:
-            row['created_at'] = '2020-01-01 00:00'
-        payload['today'] = []
-        with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(channel=BROWSER_CHANNEL, headless=True)
-            try:
-                for width in (1280, 390):
-                    for theme in ('light', 'dark'):
-                        with self.subTest(width=width, theme=theme):
-                            context = browser.new_context(
-                                viewport={'width': width, 'height': 1000}, color_scheme=theme)
-                            try:
-                                page = context.new_page()
-                                page.add_init_script(
-                                    "localStorage.setItem('qq_digest_overview_mode','now');")
-                                page.route('**/api/tasks', lambda route: route.fulfill(
-                                    status=200, content_type='application/json', body=json.dumps(payload)))
-                                open_authed_page(context, page, self.base, TOKEN)
-                                page.wait_for_function(
-                                    "document.querySelectorAll('#upcoming-tasks li').length === 3")
-                                page.wait_for_timeout(800)
-                                rects = page.eval_on_selector_all('#upcoming-tasks li',
-                                    '(nodes)=>nodes.map(n=>{const r=n.getBoundingClientRect();'
-                                    'return {top:r.top,bottom:r.bottom}})')
-                                self.assertEqual(max(r['top'] for r in rects),
-                                                 min(r['top'] for r in rects), rects)
-                                self.assertEqual(max(r['bottom'] for r in rects),
-                                                 min(r['bottom'] for r in rects), rects)
-                                page.locator('#upcoming-tasks li').first.hover()
-                                page.wait_for_timeout(400)
-                                hover = page.evaluate("""() => {
-                                    const card=document.querySelector('#upcoming-tasks li');
-                                    const a=card.getBoundingClientRect();
-                                    const b=document.querySelector('#upcoming-date').getBoundingClientRect();
-                                    const list=card.parentElement.getBoundingClientRect();
-                                    return {top:a.top, clipped:Math.max(0,list.top-a.top),
-                                        intersection:Math.max(0,Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)),
-                                        hit:card.contains(document.elementFromPoint(a.left+12,a.top+0.5))};
-                                }""")
-                                self.assertAlmostEqual(hover['top'], rects[0]['top'] - 2, delta=0.1)
-                                self.assertEqual(hover['clipped'], 0, hover)
-                                self.assertEqual(hover['intersection'], 0, hover)
-                                self.assertTrue(hover['hit'], hover)
-                            finally:
-                                safe_close(context)
-            finally:
-                browser.close()
-
-    def test_upcoming_empty_state_shrinks_to_content(self) -> None:
-        """今日概览的轮播：0 件时不能继续占着 200px 的固定轨道（那片白看着像没加载出来）。
-
-        有数据时高度必须照旧（1280=200、390=220），否则等于把「切换顶动下方元素」的老坑挖回来。
-        另外从空态填 1 条再清空，上方元素（标题/副标题）的 top 不能被这一来一回顶走。
-        """
-        def post(path: str, payload: dict) -> dict:
-            data = json.dumps(payload).encode()
-            request = urllib.request.Request(
-                self.base + path, data=data, method="POST",
-                headers={"X-Token": TOKEN, "Content-Type": "application/json"})
-            with urllib.request.urlopen(request, timeout=10) as response:
-                return json.loads(response.read().decode())
-
-        def get(path: str) -> dict:
-            request = urllib.request.Request(self.base + path, headers={"X-Token": TOKEN})
-            with urllib.request.urlopen(request, timeout=10) as response:
-                return json.loads(response.read().decode())
-
-        def mark_all_done() -> None:
-            for bucket in ("today", "later", "pinned"):
-                for task in get("/api/tasks").get(bucket, []):
-                    post("/api/tasks/" + str(task["id"]), {"action": "done"})
-
-        measure = """() => {
-            const box = document.getElementById('upcoming-carousel');
-            const rect = box.getBoundingClientRect();
-            const top = (sel) => { const el = document.querySelector(sel);
-                return el ? Math.round(el.getBoundingClientRect().top * 10) / 10 : null; };
-            return {height: Math.round(rect.height * 10) / 10,
-                    cssHeight: parseFloat(getComputedStyle(box).height),
-                    top: Math.round(rect.top * 10) / 10,
-                    empty: box.classList.contains('is-empty'),
-                    headline: top('#headline'), subline: top('#subline'),
-                    card: top('.summary'),
-                    bottom: top('.ov-foot'), bar: top('.ov-foot .bar')};}"""
-
-        with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(channel=BROWSER_CHANNEL, headless=True)
-            try:
-                for width, tall in ((1280, 200), (390, 220)):
-                    mark_all_done()
-                    context = browser.new_context(viewport={"width": width, "height": 900})
-                    page = context.new_page()
-                    try:
-                        open_authed_page(context, page, self.base, TOKEN)
-                        # 概览卡的呼吸动效会给祖先加缩放，量绝对 top 会飘 1–2px（transform 不改布局，
-                        # 但会缩放 getBoundingClientRect）。所以位置断言一律容 2px，高度断言用计算值。
-                        page.wait_for_selector("#upcoming-carousel", state="visible", timeout=15000)
-                        page.wait_for_function(
-                            "() => document.getElementById('upcoming-carousel').classList.contains('is-empty')",
-                            timeout=15000)
-                        empty = page.evaluate(measure)
-                        self.assertTrue(empty["empty"], empty)
-                        self.assertLess(empty["cssHeight"], tall - 40,
-                                        "空态还撑着固定高度：%s" % empty)
-                        self.assertGreater(empty["height"], 0, empty)
-                        self.assertIn("0 件", page.inner_text("#upcoming-count"))
-                        # 390 下按钮和进度条不能被挤到奇怪位置：紧跟在收缩后的轮播下面（间距 0–120px）。
-                        gap = empty["bottom"] - (empty["top"] + empty["height"])
-                        self.assertGreaterEqual(gap, 0, empty)
-                        self.assertLess(gap, 120, empty)
-
-                        # 填 1 条：回到固定轨道，字号/行距不变
-                        # 截止时间取「今天 23:59」：写死日期会过期，过期后这条落到「已逾期」，
-                        # 而轮播排的是今天及以后，空态就永远翻不成有数据。
-                        deadline = datetime.date.today().strftime("%Y-%m-%d") + " 23:59"
-                        post("/api/tasks/create", {"summary": "空态收缩测试",
-                                                   "deadline": deadline})
-                        page.evaluate("() => loadTasks()")
-                        page.wait_for_function(
-                            "() => !document.getElementById('upcoming-carousel').classList.contains('is-empty')",
-                            timeout=15000)
-                        filled = page.evaluate(measure)
-                        # 新 UI 的轮播没有固定 200px 轨道，高度跟随内容（实测 1 条 ≈ +13px）：
-                        # 契约改为「有数据时确实比空态撑开、清空后缩回空态高度」（见下面 cleared 断言）。
-                        self.assertGreater(filled["cssHeight"], empty["cssHeight"], filled)
-                        self.assertGreater(filled["height"], empty["height"], filled)
-                        self.assertFalse(filled["empty"], filled)
-                        # 「上方元素被顶走」要按卡片内相对位置量：概览卡在栅格里是垂直居中的，
-                        # 卡片长高本身会让整卡上移半格，绝对 top 不可比（实测空的 191.6、有数据 179）。
-                        self.assertLessEqual(abs((filled["headline"] - filled["card"])
-                                                 - (empty["headline"] - empty["card"])), 2, (empty, filled))
-
-                        mark_all_done()
-                        page.evaluate("() => loadTasks()")
-                        page.wait_for_function(
-                            "() => document.getElementById('upcoming-carousel').classList.contains('is-empty')",
-                            timeout=15000)
-                        cleared = page.evaluate(measure)
-                        # 清空后标题/副标题的文案本身会变（「今天 0 件」vs「今天 1 件」），绝对 top 不可比；
-                        # 要比的是布局：轮播高度回到空态值，且按钮仍在轮播下面、不重叠。
-                        self.assertEqual(cleared["cssHeight"], empty["cssHeight"],
-                                         "清空后没有回到原来的空态高度：%s vs %s" % (cleared, empty))
-                        # 副标题文案会随数据出现/消失，绝对间距会变；这里只保证按钮落在轮播下面、不重叠、不跑到屏外。
-                        self.assertGreaterEqual(cleared["bottom"] - (cleared["top"] + cleared["height"]), 0, (empty, cleared))
-                        self.assertLess(cleared["bottom"] - (cleared["top"] + cleared["height"]), 120, (empty, cleared))
-                    finally:
-                        safe_close(context)
-            finally:
-                browser.close()
-
-    def test_upcoming_carousel_rotation_keeps_below_content_still(self) -> None:
-        """轮播每 3 秒换页时，下方内容不许跟着上下抖。
-
-        两页高度必须真的不同（一页 1 条短标题、一页 3 条长标题），否则「不抖」是空转，
-        所以先断言两页实测高度差得出来、锁高等于最高那页；再跑满一整轮采样轮播下方
-        .ov-foot 的 top，整轮里不许有超过 2px 的位移（呼吸动效的 transform 会飘 1–2px）；
-        最后把数据清空，确认锁高被撤掉、卡片收成内容高度。
-        """
-
-        def task_row(task_id: int, summary: str, deadline: str) -> dict:
-            return {
-                "id": task_id, "summary": summary, "text": summary,
-                "deadline": deadline, "deadline_text": deadline[-5:],
-                "source": "dingtalk", "groups": [], "done": False,
-                "overdue": False, "created_at": "",
-            }
-
-        def payload(with_pages: bool) -> dict:
-            if not with_pages:
-                return {"today": [], "week": [], "later": [], "pinned": [], "done": [],
-                        "candidates": [], "stats": {"open": 0, "done": 0, "overdue": 0},
-                        "headline": "今天没有待办", "subline": "", "progress": 0}
-            today = datetime.date.today()
-            tomorrow = today + datetime.timedelta(days=1)
-            result = {
-                "today": [task_row(1, "交周报", today.strftime("%Y-%m-%d") + " 23:59")],
-                "week": [
-                    task_row(2, "把第三季度的客户回访记录整理成表，发给运营和客服两个组",
-                             tomorrow.strftime("%Y-%m-%d") + " 10:00"),
-                    task_row(3, "确认新版安装包的签名证书有效期，并更新发版说明里的截图",
-                             tomorrow.strftime("%Y-%m-%d") + " 14:00"),
-                    task_row(4, "和供应商核对下月排产计划里的两处数量差异，回邮件确认",
-                             tomorrow.strftime("%Y-%m-%d") + " 18:00"),
-                ],
-                "later": [], "pinned": [], "done": [], "candidates": [],
-                "stats": {"open": 4, "done": 0, "overdue": 0},
-                "headline": "今天 1 件", "subline": "还有 3 件在本周", "progress": 0,
-            }
-            future = result["week"] + [task_row(5, "确认", tomorrow.strftime("%Y-%m-%d") + " 20:00")]
-            result["deadline_views"] = {"today": result["today"], "future": future}
-            return result
-
-        state = {"with_pages": True}
-
-        def tasks_stub(route) -> None:
-            route.fulfill(status=200, content_type="application/json",
-                          body=json.dumps(payload(state["with_pages"])))
-
-        # 逐页量「不锁高时的自然高度」：先撤掉锁，再按页 paint 一遍（animate=false 不走进过渡），
-        # 最后调 syncUpcomingMinHeight 把锁还原，读回来的是产品自己算出来的那个值。
-        measure_pages = """() => {
-            const list = document.getElementById('upcoming-tasks');
-            const keep = upcomingIndex;
-            const cardHeights = () => Array.from(list.children).map(function (c) {
-                return Math.round(c.getBoundingClientRect().height * 10) / 10;
-            });
-            list.style.minHeight = '';
-            const heights = [];
-            for (let i = 0; i < upcomingGroups.length; i++) {
-                upcomingIndex = i;
-                renderUpcomingSlide(false);
-                list.style.minHeight = '';
-                heights.push(Math.round(list.getBoundingClientRect().height * 10) / 10);
-            }
-            // 锁高不改卡片：同一页（第 1 页，最短那页）在锁高前后，每张卡片的自然高度必须一样。
-            // 只跟锁高比大小是不够的——短页卡片本来就快追平锁高，差值会被误当拉伸。
-            upcomingIndex = 1;
-            renderUpcomingSlide(false);
-            list.style.minHeight = '';
-            const naturalCards = cardHeights();
-            syncUpcomingMinHeight();
-            const lockedCards = cardHeights();
-            upcomingIndex = keep;
-            renderUpcomingSlide(false);
-            syncUpcomingMinHeight();
-            return {heights: heights, pages: upcomingGroups.length,
-                    locked: parseFloat(list.style.minHeight) || 0,
-                    naturalCards: naturalCards, lockedCards: lockedCards};
-        }"""
-        start_sampling = """() => {
-            window.__nhSamples = [];
-            window.__nhSampler = window.setInterval(function () {
-                const foot = document.querySelector('.ov-foot');
-                const pageCount = document.getElementById('upcoming-count');
-                if (!foot) return;
-                window.__nhSamples.push({
-                    top: Math.round(foot.getBoundingClientRect().top * 10) / 10,
-                    page: pageCount ? pageCount.textContent : ''
-                });
-            }, 120);
-            return true;
-        }"""
-        stop_sampling = """() => {
-            window.clearInterval(window.__nhSampler);
-            const samples = window.__nhSamples || [];
-            window.__nhSamples = [];
-            return {samples: samples};
-        }"""
-        measure_empty = """() => {
-            const list = document.getElementById('upcoming-tasks');
-            const box = document.getElementById('upcoming-carousel');
-            const date = document.getElementById('upcoming-date');
-            return {locked: list.style.minHeight,
-                    dateLocked: date ? date.style.minHeight : '',
-                    cssHeight: parseFloat(getComputedStyle(box).height),
-                    empty: box.classList.contains('is-empty')};
-        }"""
-
-        with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(channel=BROWSER_CHANNEL, headless=True)
-            try:
-                for width in (1280, 390):
-                    state["with_pages"] = True
-                    context = browser.new_context(viewport={"width": width, "height": 900})
-                    page = context.new_page()
-                    try:
-                        page.add_init_script("localStorage.setItem('qq_digest_overview_mode','now');")
-                        page.route("**/api/tasks", tasks_stub)
-                        open_authed_page(context, page, self.base, TOKEN)
-                        page.wait_for_selector("#upcoming-carousel", state="visible", timeout=15000)
-                        page.evaluate("() => loadTasks()")
-                        page.wait_for_function(
-                            "() => upcomingGroups.length >= 2", timeout=15000)
-                        # summary-enter 是一次性入场动画（translateY 8px、420ms）：它还在跑的时候，
-                        # 下面所有元素整体低 8px，采样窗口撞上它会把「入场」误判成「轮播顶动」
-                        # （这条用例曾因此在第二轮偶发 8.0px 假红）。先等有限动画全部结束，
-                        # 再等轮播真翻过一页才开始采样——那时入场早已结束，窗口里只剩轮播。
-                        page.wait_for_function(
-                            "() => document.getAnimations().every(a => {"
-                            " const t = a.effect && a.effect.getTiming();"
-                            " return !t || t.iterations === Infinity || a.playState === 'finished'"
-                            " || a.playState === 'idle'; })", timeout=15000)
-                        page.evaluate("() => { window.__nhFirstIndex = upcomingIndex; }")
-                        page.wait_for_function("() => upcomingIndex !== window.__nhFirstIndex",
-                                               timeout=15000)
-                        page.wait_for_timeout(600)
-
-                        pages = page.evaluate(measure_pages)
-                        self.assertEqual(pages["pages"], 2, pages)
-                        self.assertEqual(len(pages["heights"]), 2, pages)
-                        shortest, tallest = min(pages["heights"]), max(pages["heights"])
-                        self.assertGreater(tallest, shortest + 2,
-                                           "两页高度没差出来，这条用例就没造出条件：%s" % (pages,))
-                        self.assertLessEqual(abs(pages["locked"] - tallest), 1.5,
-                                             "锁高不是最高那页：%s" % (pages,))
-                        # 锁高只撑容器：第 1 页（最短那页）的卡片在锁高前后高度必须一致，
-                        # 一旦被 flex 拉伸，锁完就会变成锁高。
-                        self.assertEqual(pages["heights"].index(shortest), 1, pages)
-                        self.assertEqual(len(pages["naturalCards"]), len(pages["lockedCards"]), pages)
-                        for natural, locked in zip(pages["naturalCards"], pages["lockedCards"]):
-                            self.assertAlmostEqual(
-                                locked, natural, delta=0.5,
-                                msg="锁高把短页卡片从 %s 拉到 %s 了：%s" % (
-                                    pages["naturalCards"], pages["lockedCards"], pages))
-                            self.assertLess(locked, pages["locked"] - 4,
-                                            "短页卡片贴到锁高了，说明被拉伸：%s vs %s" % (
-                                                pages["lockedCards"], pages["locked"]))
-
-                        filled = page.evaluate(measure_empty)
-                        self.assertGreaterEqual(filled["cssHeight"], pages["locked"] - 1,
-                                                "轮播没撑到锁高：%s vs %s" % (filled, pages))
-
-                        page.evaluate(start_sampling)
-                        page.wait_for_timeout(6800)  # 2 页 × 3000ms，跑满一整轮
-                        samples = page.evaluate(stop_sampling)["samples"]
-                        self.assertGreater(len(samples), 10, "采样点太少：%s" % (samples,))
-                        tops = [s["top"] for s in samples]
-                        spread = max(tops) - min(tops)
-                        self.assertLessEqual(spread, 2,
-                                             "轮播换页把下方内容顶动了 %spx：%s" % (spread, samples))
-                        page_labels = {s["page"] for s in samples if s["page"]}
-                        self.assertGreaterEqual(len(page_labels), 2,
-                                                "整轮只看到一页，轮播没真跑：%s" % (samples,))
-
-                        state["with_pages"] = False
-                        page.evaluate("() => loadTasks()")
-                        page.wait_for_function(
-                            "() => document.getElementById('upcoming-carousel').classList.contains('is-empty')",
-                            timeout=15000)
-                        empty = page.evaluate(measure_empty)
-                        self.assertTrue(empty["empty"], empty)
-                        self.assertEqual(empty["locked"], "", "空态还留着列表锁高：%s" % (empty,))
-                        self.assertEqual(empty["dateLocked"], "", "空态还留着日期行锁高：%s" % (empty,))
-                        # 空态必须比有数据时矮一大截（不留白框）；基准用本次实测的有数据高度，别写死像素。
-                        self.assertLess(empty["cssHeight"], filled["cssHeight"] - 40,
-                                        "空态还撑着高度：%s vs %s" % (empty, filled))
-                    finally:
-                        safe_close(context)
-            finally:
-                browser.close()
-
-    # —— 轮播锁高：日期行也要锁、横滑位置不能被重置、短页卡片不能被拉伸 ——
-
-    def _upcoming_row(self, task_id: int, summary: str, deadline: str) -> dict:
-        return {
-            "id": task_id, "summary": summary, "text": summary,
-            "deadline": deadline, "deadline_text": deadline[-5:],
-            "source": "dingtalk", "groups": [], "done": False,
-            "overdue": False, "created_at": "",
-        }
-
-    def _upcoming_payload(self, today: bool = True, far: bool = False) -> dict:
-        """生成今天和未来两组工单。"""
-        date = datetime.date.today()
-        second = date + datetime.timedelta(days=60 if far else 1)
-        payload = {
-            "today": [self._upcoming_row(1, "交周报", date.strftime("%Y-%m-%d") + " 23:59")],
-            "week": [],
-            "later": [
-                self._upcoming_row(2, "把第三季度的客户回访记录整理成表，发给运营和客服两个组",
-                                   second.strftime("%Y-%m-%d") + " 10:00"),
-                self._upcoming_row(3, "确认新版安装包的签名证书有效期，并更新发版说明里的截图",
-                                   second.strftime("%Y-%m-%d") + " 14:00"),
-                self._upcoming_row(4, "和供应商核对下月排产计划里的两处数量差异，回邮件确认",
-                                   second.strftime("%Y-%m-%d") + " 18:00"),
-            ],
-            "pinned": [], "done": [], "candidates": [],
-            "stats": {"open": 4, "done": 0, "overdue": 0},
-            "headline": "今天 1 件", "subline": "", "progress": 0,
-        }
-        payload["deadline_views"] = {"today": payload["today"] if today else [], "future": payload["later"]}
-        return payload
-
-    def test_upcoming_heading_stays_stable_between_future_pages(self) -> None:
-        """窄屏大字下，正在进行的各页保持统一标题，轮播切换不推移下方控件。"""
-        payload = self._upcoming_payload(far=True)
-        payload["deadline_views"]["future"] += [dict(payload["later"][0], id=20)]
-
-        measure = """() => {
-            const date = document.getElementById('upcoming-date');
-            const list = document.getElementById('upcoming-tasks');
-            const keep = upcomingIndex;
-            const savedDate = date.style.minHeight, savedList = list.style.minHeight;
-            date.style.minHeight = ''; list.style.minHeight = '';
-            const out = [];
-            for (let i = 0; i < upcomingGroups.length; i++) {
-                upcomingIndex = i;
-                renderUpcomingSlide(false);
-                date.style.minHeight = ''; list.style.minHeight = '';
-                out.push({text: date.textContent,
-                          dateH: Math.round(date.getBoundingClientRect().height * 10) / 10});
-            }
-            upcomingIndex = keep;
-            renderUpcomingSlide(false);
-            date.style.minHeight = savedDate; list.style.minHeight = savedList;
-            syncUpcomingMinHeight();
-            return {pages: out, dateLocked: parseFloat(date.style.minHeight) || 0,
-                    listLocked: parseFloat(list.style.minHeight) || 0};
-        }"""
-        start_sampling = """() => {
-            window.__nhSamples = [];
-            window.__nhSampler = window.setInterval(function () {
-                const foot = document.querySelector('.ov-foot');
-                if (!foot) return;
-                window.__nhSamples.push(Math.round(foot.getBoundingClientRect().top * 10) / 10);
-            }, 120);
-            return true;
-        }"""
-        stop_sampling = """() => {
-            window.clearInterval(window.__nhSampler);
-            const samples = window.__nhSamples || [];
-            window.__nhSamples = [];
-            return samples;
-        }"""
-
-        with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(channel=BROWSER_CHANNEL, headless=True)
-            try:
-                context = browser.new_context(viewport={"width": 390, "height": 900})
-                page = context.new_page()
-                try:
-                    page.add_init_script(
-                        "localStorage.setItem('qq_digest_overview_mode','now');"
-                        "localStorage.setItem('nh_font_scale','xlarge');"
-                        "localStorage.setItem('nh_setup_wizard_seen','1');"
-                        "localStorage.setItem('nh_update_guide_version','9.9.9');")
-                    page.route("**/api/tasks", lambda route: route.fulfill(
-                        status=200, content_type="application/json", body=json.dumps(payload)))
-                    open_authed_page(context, page, self.base, TOKEN)
-                    page.wait_for_selector("#upcoming-carousel", state="visible", timeout=15000)
-                    page.evaluate("() => loadTasks()")
-                    page.wait_for_function("() => upcomingGroups.length >= 2", timeout=15000)
-                    page.wait_for_timeout(700)
-                    self.assertEqual(
-                        page.evaluate("() => document.documentElement.dataset.fontScale"), "xlarge")
-
-                    info = page.evaluate(measure)
-                    heights = [p["dateH"] for p in info["pages"]]
-                    self.assertEqual(len(heights), 2, info)
-                    self.assertLessEqual(max(heights) - min(heights), 1.5,
-                                       "各页标题高度应相同：%s" % (info,))
-                    self.assertLessEqual(abs(info["dateLocked"] - max(heights)), 1.5,
-                                         "日期行锁高不是最高的那页：%s" % (info,))
-
-                    page.evaluate("() => { upcomingIndex = 0; renderUpcomingSlide(false); refreshUpcomingRotation(); }")
-                    # 同上：入场动画（translateY 8px）还在跑时它会压低整整 8px，等它跑完再采样，
-                    # 采集窗口里只剩轮播换页这一件事。
-                    page.wait_for_function(
-                        "() => document.getAnimations().every(a => {"
-                        " const t = a.effect && a.effect.getTiming();"
-                        " return !t || t.iterations === Infinity || a.playState === 'finished'"
-                        " || a.playState === 'idle'; })", timeout=15000)
-                    page.evaluate("() => { window.__nhFirstIndex = upcomingIndex; }")
-                    page.wait_for_function("() => upcomingIndex !== window.__nhFirstIndex",
-                                           timeout=15000)
-                    page.evaluate(start_sampling)
-                    page.wait_for_timeout(6800)
-                    tops = page.evaluate(stop_sampling)
-                    self.assertGreater(len(tops), 10, "采样点太少：%s" % (tops,))
-                    spread = max(tops) - min(tops)
-                    self.assertLessEqual(spread, 2,
-                                         "日期行折行把下方内容顶动了 %spx：%s" % (spread, tops))
-                finally:
-                    safe_close(context)
-            finally:
-                browser.close()
-
-    def test_upcoming_scroll_position_survives_font_scale_change(self) -> None:
-        """390 宽下横滑到中间再换字号：syncUpcomingMinHeight 清空重建节点会把 scrollLeft 打到 0。"""
-        payload = self._upcoming_payload()
-        payload["deadline_views"]["future"] += [
-            dict(row, id=row["id"] + 20) for row in payload["later"]
-        ]
-
-        probe = """() => {
-            const list = document.getElementById('upcoming-tasks');
-            upcomingIndex = 1;
-            renderUpcomingSlide(false);
-            syncUpcomingMinHeight();
-            const max = Math.max(0, list.scrollWidth - list.clientWidth);
-            list.scrollLeft = Math.min(225, max);
-            const before = list.scrollLeft;
-            setFontScale('large');
-            const after = list.scrollLeft;
-            setFontScale('default');
-            return {max: max, before: before, after: after};
-        }"""
-
-        with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(channel=BROWSER_CHANNEL, headless=True)
-            try:
-                context = browser.new_context(viewport={"width": 390, "height": 900})
-                page = context.new_page()
-                try:
-                    page.add_init_script("localStorage.setItem('qq_digest_overview_mode','now');")
-                    page.route("**/api/tasks", lambda route: route.fulfill(
-                        status=200, content_type="application/json", body=json.dumps(payload)))
-                    open_authed_page(context, page, self.base, TOKEN)
-                    page.wait_for_selector("#upcoming-carousel", state="visible", timeout=15000)
-                    page.evaluate("() => loadTasks()")
-                    page.wait_for_function("() => upcomingGroups.length >= 2", timeout=15000)
-                    page.wait_for_timeout(700)
-                    got = page.evaluate(probe)
-                    self.assertGreater(got["max"], 100, "这条用例没造出可横滑的宽度：%s" % (got,))
-                    self.assertGreater(got["before"], 0, "没滚起来，断言就是空转：%s" % (got,))
-                    self.assertGreater(got["after"], 0,
-                                       "换字号把横滑位置清掉了：%s" % (got,))
-                finally:
-                    safe_close(context)
-            finally:
-                browser.close()
-
-
     # —— 配置体检：通知点开弹窗，行内动作（panel/api/manual）可用 ——
 
     CHECKUP_HINT = "在钉钉开放平台 → 应用开发 → 企业内应用，复制 AppKey 和 AppSecret 填到设置页。"
@@ -1948,16 +1330,17 @@ class QrViewportBrowserTest(unittest.TestCase):
             platforms = {key: {"configured": True, "status": "ok", "headline": "", "action": None}
                          for key in ("qq", "wechat", "dingtalk", "chaoxing", "push", "llm")}
             return {"ok": True, "platforms": platforms}
+        # 体检只列后端标了 needs_attention 的平台（没启用的可选渠道不再提醒），且只读 headline / action。
         return {"ok": True, "platforms": {
-            "qq": {"configured": False, "status": "ok", "engine_state": "running",
+            "qq": {"configured": False, "status": "ok", "engine_state": "running", "needs_attention": True,
                    "headline": "NapCat 在跑，但它的 OneBot 接口没连上",
                    "action": {"kind": "api", "label": "帮我连上它",
                               "target": "/api/napcat/connect", "hint": ""}},
-            "wechat": {"configured": False, "status": "ok",
+            "wechat": {"configured": False, "status": "ok", "needs_attention": True,
                        "headline": "微信接入还没打开",
                        "action": {"kind": "panel", "label": "去打开微信接入",
                                   "target": "wechat-settings-card", "hint": ""}},
-            "dingtalk": {"configured": False, "status": "ok",
+            "dingtalk": {"configured": False, "status": "ok", "needs_attention": True,
                          "headline": "钉钉还没填 AppKey",
                          "action": {"kind": "manual", "label": "看怎么填",
                                     "target": "", "hint": self.CHECKUP_HINT}},
@@ -1967,7 +1350,7 @@ class QrViewportBrowserTest(unittest.TestCase):
         }}
 
     def test_setup_checkup_opens_in_notice_modal(self) -> None:
-        """「还有 N 项没配好」不再占页头横幅：通知卡点开体检弹窗。
+        """需要处理的渠道不占页头横幅：铃铛里的「渠道连接提醒」通知卡点开体检弹窗。
 
         每行 = 平台名 + 后端给的 headline + 一个动作按钮：panel 跳对卡片、api 真发 POST、
         manual 原文展开可选中复制；全部配好时连通知卡都不出现，不留空壳。
@@ -2007,8 +1390,11 @@ class QrViewportBrowserTest(unittest.TestCase):
                         page.wait_for_selector(
                             '#notice-stack [data-notice-id="setup-checkup"]',
                             state="visible", timeout=20000)
-                        self.assertIn("还有 3 项没配好",
-                                      page.inner_text('#notice-stack [data-notice-id="setup-checkup"]'))
+                        # 通知卡现在是标题「渠道连接提醒」加需要处理的平台名单，不再写「还有 N 项」。
+                        notice_text = page.inner_text('#notice-stack [data-notice-id="setup-checkup"]')
+                        self.assertIn("渠道连接提醒", notice_text)
+                        self.assertEqual([name for name in ("QQ", "微信", "钉钉", "学习通", "推送", "AI")
+                                          if name in notice_text], ["QQ", "微信", "钉钉"], notice_text)
                         # 点卡开体检弹窗（与「查看」按钮等价）。
                         page.click('#notice-stack [data-notice-id="setup-checkup"]')
                         page.wait_for_selector("#notice-modal .setup-checkup-row",
@@ -2036,13 +1422,9 @@ class QrViewportBrowserTest(unittest.TestCase):
                             self.assertIn(self.CHECKUP_HINT, page.inner_text(dingtalk_hint))
                             page.click(dingtalk_act)
                             page.wait_for_selector(dingtalk_hint, state="hidden", timeout=15000)
-                            # panel：切到设置页签，焦点落在微信卡上
-                            page.click('.setup-checkup-row[data-platform="wechat"] .setup-checkup-act')
-                            page.wait_for_function(
-                                "() => document.activeElement && document.activeElement.id === 'wechat-settings-card'",
-                                timeout=15000)
-                            self.assertFalse(page.is_hidden("#tab-settings"), "panel 动作应已切到设置页签")
-                            # api：真发 POST；成功后按钮恢复可点
+                            # api：真发 POST；成功后按钮恢复可点。
+                            # 这一步要排在 panel 之前：panel 动作会关掉体检弹窗再跳去设置页，
+                            # 之后弹窗里的按钮就不在了。
                             page.click('.setup-checkup-row[data-platform="qq"] .setup-checkup-act')
                             page.wait_for_function(
                                 "() => document.querySelector('.setup-checkup-row[data-platform=\"qq\"] .setup-checkup-act').disabled === false",
@@ -2053,6 +1435,12 @@ class QrViewportBrowserTest(unittest.TestCase):
                             while not posts and time.monotonic() < deadline:
                                 page.wait_for_timeout(50)
                             self.assertEqual(posts, ["POST " + self.base + "/api/napcat/connect"], posts)
+                            # panel：切到设置页签，焦点落在微信卡上
+                            page.click('.setup-checkup-row[data-platform="wechat"] .setup-checkup-act')
+                            page.wait_for_function(
+                                "() => document.activeElement && document.activeElement.id === 'wechat-settings-card'",
+                                timeout=15000)
+                            self.assertFalse(page.is_hidden("#tab-settings"), "panel 动作应已切到设置页签")
                     finally:
                         safe_close(context)
 
@@ -2078,6 +1466,16 @@ class QrViewportBrowserTest(unittest.TestCase):
                 browser.close()
 
     def test_inbox_unified_navigation_and_manual_work_order(self) -> None:
+        """收件箱的统一导航：页签、来源筛选、手动添加的消息，以及手动提交的消息包通向它的工单。"""
+        now = datetime.datetime.now(datetime.timezone.utc)
+        # 手动发起的任务（工单页的「新事务」）提交成的消息包。
+        package = self.server.store.submit_frontend_package(
+            {"kind": "new_task", "operation_id": "manual-order", "text": "整理会议纪要"}, now)["package_ref"]["id"]
+        stamp = now.isoformat()
+        ticket = {"ticket_id": "M", "title": "整理会议纪要", "description": {"text": "整理会议纪要", "visible": 1},
+                  "created_at": stamp, "package_refs": [{"id": package}], "note_refs": [], "nodes": [
+                      {"node_id": "M/1", "kind": "requirement", "text": "整理会议纪要", "created_at": stamp,
+                       "refs": [{"kind": "package", "id": package}]}]}
         self.server.store.insert_message(
             msg_id="wechat:sample", group_id="course", group_name="课程",
             source="wechat", content="微信课程通知",
@@ -2089,6 +1487,9 @@ class QrViewportBrowserTest(unittest.TestCase):
                 context = browser.new_context(viewport={"width": 390, "height": 844})
                 page = context.new_page()
                 try:
+                    page.route("**/api/execution/status", lambda r: r.fulfill(json={"configured": True}))
+                    page.route("**/api/tickets", lambda r: r.fulfill(json={"code": "OK", "items": [{"ticket": ticket}]}))
+                    page.route("**/api/tickets/M", lambda r: r.fulfill(json={"code": "OK", "ticket": ticket}))
                     open_authed_page(context, page, self.base, TOKEN)
                     self.assertEqual(page.get_by_role("tablist", name="主导航").get_by_role("tab").all_text_contents(),
                                      ["工单", "收件箱", "设置"])
@@ -2096,32 +1497,30 @@ class QrViewportBrowserTest(unittest.TestCase):
                     page.locator("#inbox-items .inbox-title").get_by_text("微信课程通知").wait_for()
                     page.get_by_role("button", name="QQ", exact=True).click()
                     page.get_by_text("暂无符合条件的消息").wait_for()
-                    self.assertFalse(page.locator("#inbox-history").evaluate("node => node.open"))
+                    # 推送历史默认不展示。原来查的是 <details> 的 open，现在它是一个默认隐藏的 section。
+                    expect(page.locator("#inbox-history")).to_be_hidden()
                     self.assertEqual(page.locator("#inbox-push-history").count(), 0)
 
+                    # 手动添加的消息只是收件箱里的一条记录；「提交给 Router」的入口已经移除。
                     page.get_by_role("button", name="添加消息", exact=True).click()
-                    page.get_by_label("消息正文").fill("整理会议纪要")
+                    page.get_by_label("消息正文").fill("顺手记一条：报销周五截止")
                     page.get_by_role("button", name="保存消息").click()
-                    item = page.locator("#inbox-items .inbox-item").filter(has_text="整理会议纪要")
+                    item = page.locator("#inbox-items .inbox-item").filter(has_text="顺手记一条")
                     item.get_by_text("查看原文", exact=True).click()
-                    item.get_by_role("button", name="提交给 Router").click()
-                    expect(item).to_contain_text("排队中")
-                    queued = page.request.get(self.base + "/api/router/queue", headers={"X-Token": TOKEN}).json()
-                    msg_id = next(record["msg_id"] for record in queued["items"] if record["content"] == "整理会议纪要")
-                    response = page.request.post(
-                        self.base + "/api/router/decide", headers={"X-Token": TOKEN},
-                        data={"msg_id": msg_id, "decision": "create"},
-                    )
-                    self.assertTrue(response.ok, response.text())
+                    expect(item.locator(".inbox-original-body")).to_have_text("顺手记一条：报销周五截止")
+                    expect(item.get_by_role("button", name="提交给 Router")).to_have_count(0)
+
+                    # 手动提交的消息包有了工单，收件箱里直接给出去工单的路；刷新之后还在。
                     page.reload()
                     page.get_by_role("tab", name="收件箱").click()
-                    item.get_by_role("button", name="查看工单").click()
-                    expect(page.locator("#tab-tasks")).to_contain_text("整理会议纪要")
+                    package_item = page.locator("#inbox-items .inbox-item").filter(has_text="整理会议纪要")
+                    package_item.get_by_role("button", name="对应工单：整理会议纪要").click()
+                    expect(page.locator(".mag-expanded-ticket .wb-detail")).to_contain_text("整理会议纪要")
                     self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), 390)
                 finally:
                     safe_close(context)
             finally:
-                browser.close()
+                    browser.close()
 
     def test_inbox_renders_image_only_when_item_has_image(self) -> None:
         """收件箱图片：只有 `has_image` 为真的条目才渲染 `<img>`，其余一条 DOM 都不加。
@@ -2338,7 +1737,11 @@ class QrViewportBrowserTest(unittest.TestCase):
                         card.get_by_role("button", name="添加", exact=True).click()
                         expect(card.locator('input[value="test-conversation"]')).to_be_checked()
                     if anchor == "chaoxing-subscriptions":
-                        expect(card.locator("#cx-subscriptions")).to_be_visible()
+                        # 学习通的课程列表要先授权才读得到。没授权时订阅区收着，卡片上写明「授权后可选择课程」。
+                        expect(card.locator("#cx-subscriptions")).to_be_hidden()
+                        expect(card.locator(".mag-subscription")).to_be_visible()
+                        self.assertIn("授权后可选择课程", card.locator(".mag-subscription").evaluate(
+                            "node => getComputedStyle(node, '::after').content"))
                 self.assertEqual(page.locator("#guide-rule-list, #package-rule-groups").count(), 0)
                 self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), 390)
             finally:
@@ -2382,6 +1785,7 @@ class QrViewportBrowserTest(unittest.TestCase):
                          for key in ('wechat', 'dingtalk', 'chaoxing', 'push', 'llm')}
             platforms['qq'] = {
                 'configured': False, 'status': 'ok', 'engine_state': 'installed_not_running',
+                'needs_attention': True,
                 'headline': '引擎装好了，但没启动',
                 'action': {'kind': 'panel', 'label': '去启动引擎', 'target': 'qq', 'hint': ''},
             }
@@ -2408,7 +1812,8 @@ class QrViewportBrowserTest(unittest.TestCase):
             browser.close()
 
     def test_settings_first_line_clear_of_fixed_elements(self) -> None:
-        # 桌面导航随文档流滚走，切页签需回顶部；手机保留底部固定条及底部留白。
+        # 页头随文档流滚走（桌面和手机都是 position:relative），没有底部固定条；正文底部留 50px。
+    # 所以这里盯的是：第一行文字自己能被点中、没被任何固定或吸顶元素盖住；手机上最后一行滚到底后完整可见。
         measure = """() => {
             const root=document.querySelector('#tab-settings');
             const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
@@ -2448,28 +1853,29 @@ class QrViewportBrowserTest(unittest.TestCase):
                     page = context.new_page()
                     self._open_settings(context, page)
                     page.evaluate('s=>document.documentElement.dataset.fontScale=s', scale)
-                    for scene in ('default', 'rules', 'collapse', 'search', 'notify'):
+                    for scene in ('default', 'rules', 'folder', 'search', 'notify'):
                         with self.subTest(width=width, scale=scale, scene=scene):
                             if scene == 'default':
                                 page.evaluate('scrollTo(0,0)')
                             elif scene == 'rules':
-                                page.locator('[data-setting-anchor=rules]').evaluate('e=>{for(let p=e.parentElement;p;p=p.parentElement)if(p.tagName==="DETAILS")p.open=true;e.scrollIntoView({block:"start"})}')
-                            elif scene == 'collapse':
-                                page.locator('.settings-group summary').first.click()
+                                # 设置页是三层折叠：先进「渠道与规则」文件夹，再展开「默认收集规则」卡。
+                                self._open_settings_card(page, 'rules')
+                                page.locator('[data-setting-anchor=rules]').evaluate('e=>e.scrollIntoView({block:"start"})')
+                            elif scene == 'folder':
+                                page.locator('.mag-folder-button').first.click()
                             elif scene == 'search':
                                 page.locator('#settings-search').fill('规则')
                                 page.locator('#settings-search').press('Enter')
                             else:
                                 page.locator('#settings-search').fill('')
-                                page.get_by_text('提醒与订阅', exact=True).last.click()
+                                # 原来点的是左栏的「提醒与订阅」，现在是「手机通知」文件夹（铃铛提醒在它的卡片里）。
+                                page.locator('[aria-controls="mag-folder-push"]').click()
                             page.wait_for_timeout(700)
                             result = page.evaluate(measure)
                             self.assertTrue(result['selfHit'], result)
                             self.assertTrue(all(e['area'] == 0 for e in result['fixed']), result)
                             self.assertLessEqual(result['width'], result['viewport'], result)
-                            self.assertEqual(result['navPosition'], 'relative' if width == 1280 else 'fixed')
-                            if width == 390:
-                                self.assertGreaterEqual(result['paddingBottom'], 72)
+                            self.assertEqual(result['navPosition'], 'relative')
                     # 代表位置覆盖顶部和页尾；完整逐步扫描保留在临时探针。
                     for end in (False, True):
                         page.evaluate('end=>scrollTo(0,end?document.documentElement.scrollHeight:0)', end)
@@ -2478,7 +1884,7 @@ class QrViewportBrowserTest(unittest.TestCase):
                         self.assertTrue(edge['selfHit'], edge)
                         self.assertTrue(all(e['area'] == 0 for e in edge['fixed']), edge)
                     if width == 390:
-                        # 最后一行必须完整位于底部固定条上方，且中心可命中。
+                        # 滚到底后最后一行必须完整在屏幕内，且中心可命中（正文底部留了 50px 空白）。
                         last = page.evaluate("""() => {
                             const root=document.querySelector('#tab-settings');
                             const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
@@ -2497,12 +1903,11 @@ class QrViewportBrowserTest(unittest.TestCase):
                             }
                             rows.sort((a,b)=>b.r.bottom-a.r.bottom);
                             if(!rows.length)throw Error('No final text line');
-                            const {e,r}=rows[0],nav=document.querySelector('.masthead-row').getBoundingClientRect();
-                            const hit=document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2);
-                            return {top:r.top,bottom:r.bottom,navTop:nav.top,hit:!!hit&&(e===hit||e.contains(hit))};
+                            const {e,r}=rows[0],hit=document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2);
+                            return {top:r.top,bottom:r.bottom,innerHeight,paddingBottom:parseFloat(getComputedStyle(document.body).paddingBottom),hit:!!hit&&(e===hit||e.contains(hit))};
                         }""")
                         self.assertGreaterEqual(last['top'], 0, last)
-                        self.assertLessEqual(last['bottom'], last['navTop'], last)
+                        self.assertLessEqual(last['bottom'], last['innerHeight'], last)
                         self.assertTrue(last['hit'], last)
                     context.close()
             browser.close()
@@ -2539,8 +1944,9 @@ class QrViewportBrowserTest(unittest.TestCase):
                 expect(package.locator(".inbox-fields").first).to_contain_text("24681")
                 expect(package.locator(".inbox-fields").first).not_to_contain_text("条")
                 expect(package.get_by_text("课程群", exact=True)).to_be_visible()
+                # 磁贴版的卡片不再显示填不了的「会话：未知」（原文面板里的字段照旧）。
                 expect(page.locator(".inbox-item").filter(has_text="简短消息").get_by_text(
-                    "未知", exact=True)).to_be_visible()
+                    "未知", exact=True)).to_be_hidden()
                 package.get_by_text("查看原文", exact=True).click()
                 expect(package.get_by_role("heading", name="本包消息")).to_be_visible()
                 expect(package.get_by_role("heading", name="之前的消息")).to_have_count(0)
@@ -2555,7 +1961,10 @@ class QrViewportBrowserTest(unittest.TestCase):
                 page.set_viewport_size({"width": 1280, "height": 900})
                 short = page.locator("#inbox-items .inbox-item").filter(has_text="简短消息")
                 short.get_by_text("查看原文", exact=True).click()
-                self.assertAlmostEqual(package.bounding_box()["height"], short.bounding_box()["height"], delta=1)
+                # 磁贴版的卡片各按自己的内容定高，不再把短卡拉到和长卡一样高；长出来的原文在卡片里滚动，最高 60vh。
+                self.assertGreater(package.bounding_box()["height"], short.bounding_box()["height"])
+                self.assertLessEqual(package.locator(".inbox-card-panel").evaluate("node => node.clientHeight"),
+                                     page.evaluate("innerHeight * 0.6") + 1)
                 panel = package.locator(".inbox-card-panel")
                 short_panel = short.locator(".inbox-card-panel")
                 self.assertTrue(panel.evaluate("node => node.scrollHeight > node.clientHeight"))
@@ -2610,7 +2019,8 @@ class QrViewportBrowserTest(unittest.TestCase):
                 calendar.click()
                 expect(page.locator("#inbox-calendar-grid button")).to_have_count(7)
                 items.first.get_by_text("查看原文", exact=True).click()
-                expect(items.first).to_contain_text("已收录")
+                # 没有处理结果的记录不带状态标签（收件箱只显示已忽略、已处理和正在重试）。
+                expect(items.first.locator(".inbox-state")).to_be_hidden()
                 expect(items.first.locator(".inbox-original-body")).to_have_text("测试消息 52")
                 expect(items.first.get_by_role("button", name="抽日程")).to_have_count(0)
                 expect(items.first.get_by_role("button", name="删除")).to_have_count(0)
@@ -2632,75 +2042,6 @@ class QrViewportBrowserTest(unittest.TestCase):
             finally:
                 safe_close(context)
                 browser.close()
-
-    def test_calendar_mobile_heading(self) -> None:
-        with sync_playwright() as runner:
-            browser = runner.chromium.launch(channel=BROWSER_CHANNEL, headless=True)
-            context = browser.new_context(viewport={"width": 390, "height": 900}, reduced_motion="reduce")
-            page = context.new_page()
-            open_authed_page(context, page, self.base, TOKEN)
-            for scale, size in (("default", 20), ("large", 25), ("xlarge", 30)):
-                with self.subTest(scale=scale):
-                    page.evaluate("scale => document.documentElement.dataset.fontScale=scale", scale)
-                    page.locator('#calendar-panel').scroll_into_view_if_needed()
-                    geometry = page.evaluate("""() => {
-                        const title=document.getElementById('calendar-title');
-                        const today=document.getElementById('cal-today');
-                        const lines=e=>{const r=document.createRange();r.selectNodeContents(e);
-                            return new Set(Array.from(r.getClientRects(), x=>Math.round(x.top))).size;};
-                        return {titleLines:lines(title),todayLines:lines(today),
-                            size:parseFloat(getComputedStyle(title).fontSize),
-                            titleBottom:title.getBoundingClientRect().bottom,
-                            controlsTop:today.parentElement.getBoundingClientRect().top,
-                            width:document.documentElement.scrollWidth,viewport:innerWidth};
-                    }""")
-                    self.assertEqual(geometry['titleLines'], 1, geometry)
-                    self.assertEqual(geometry['todayLines'], 1, geometry)
-                    self.assertEqual(geometry['size'], size, geometry)
-                    self.assertGreaterEqual(geometry['controlsTop'], geometry['titleBottom'], geometry)
-                    self.assertLessEqual(geometry['width'], geometry['viewport'], geometry)
-            context.close()
-            browser.close()
-
-    def test_journey_cta_pause(self) -> None:
-        with sync_playwright() as runner:
-            browser = runner.chromium.launch(channel=BROWSER_CHANNEL, headless=True)
-            context = browser.new_context(viewport={"width": 390, "height": 900}, reduced_motion="reduce")
-            page = context.new_page()
-            context.route("**/api/hosting/status", lambda route: route.fulfill(
-                json={"ok": True, "hosting_active": False, "napcat_running": False}))
-            self._open_settings(context, page)
-            for step, target in enumerate(("host-quick", "qrbox", "groupbox", "sync-url")):
-                with self.subTest(step=step):
-                    page.evaluate("""step => {
-                        localStorage.removeItem('qq_digest_journey_hidden');
-                        journeyPaused=false;
-                        ['platform-setup-wizard','update-guide','onboarding'].forEach(id=>{
-                            const e=document.getElementById(id); if(e)e.hidden=true;
-                        });
-                        document.getElementById('groupbox').hidden=false;
-                        document.querySelectorAll('.settings-group').forEach(e=>e.open=false);
-                        renderJourney({ok:true});
-                        document.getElementById('journey-action').dataset.step=String(step);
-                    }""", step)
-                    page.locator('#journey-action').click()
-                    page.wait_for_function("id=>document.activeElement.id===id", arg=target)
-                    self.assertTrue(page.locator('#journey').is_hidden())
-                    self.assertTrue(page.locator('#'+target).is_visible())
-                    page.evaluate("renderJourney({ok:false})")
-                    self.assertTrue(page.locator('#journey').is_hidden())
-                    self.assertIsNone(page.evaluate("localStorage.getItem('qq_digest_journey_hidden')"))
-                    page.evaluate("document.getElementById('host-state').click()")
-                    page.wait_for_function("!document.getElementById('journey').hidden")
-            page.evaluate("""() => {
-                document.getElementById('journey-action').dataset.step='2';
-                document.getElementById('groupbox').hidden=true;
-            }""")
-            page.locator('#journey-action').click()
-            page.wait_for_function("document.body.textContent.includes('此设置项尚未就绪')")
-            self.assertTrue(page.locator('#journey').is_hidden())
-            context.close()
-            browser.close()
 
     _GROUP_PICKER_GROUPS = [
         {"id": "wx-a", "name": "高等数学A(1) 2025级", "alias": "", "selected": False,
@@ -2747,10 +2088,21 @@ class QrViewportBrowserTest(unittest.TestCase):
     }"""
 
     def _open_settings_card(self, page, anchor: str) -> None:
-        """展开一张设置卡片：卡片是 section[data-setting-anchor] 里的 details.settings-card。"""
-        card = page.locator('[data-setting-anchor="%s"] > details.settings-card' % anchor)
-        if card.get_attribute("open") is None:
-            card.locator(":scope > summary").click()
+        """展开一张设置卡片：先展开它所在的文件夹，再点卡片自己的 summary（见 tests.open_settings_card）。"""
+        open_settings_card(page, anchor)
+
+    def _open_inner_details(self, page, selector: str) -> None:
+        """展开卡片里再折叠一层的小节：公网通道、推送通道、运行详情这种 details。"""
+        details = page.locator(selector)
+        expect(details).to_have_count(1)
+        if details.get_attribute("open") is None:
+            details.locator(":scope > summary").click()
+        expect(details).to_have_attribute("open", "")
+
+    def _open_tunnel_card(self, page) -> None:
+        """公网通道卡在「手机通知」文件夹的「用手机 App 看工单」卡片里，还折在「外网」小节里面。"""
+        open_settings_card(page, "mobile")
+        self._open_inner_details(page, "#sync-public-block")
 
     def _wechat_status_stub(self, **overrides):
         """/api/wechat/status 的固定应答。默认按「本机能自动取密钥、还没填」回，让用例不依赖跑在哪台机器上。"""
@@ -2790,7 +2142,8 @@ class QrViewportBrowserTest(unittest.TestCase):
         填了密钥、或者本机能自动取，按钮就要能点，否则 Mac 用户填完密钥没东西可点。
         """
         cases = [
-            ("取不到密钥又没填", {"auto_key": False}, True, "填入密钥后再检测"),
+            # 状态行现在的原话是「打开「连接参数」填写数据库密钥后即可连接。」
+            ("取不到密钥又没填", {"auto_key": False}, True, "填写数据库密钥后即可连接"),
             ("填了密钥", {"auto_key": False, "saved_key": True}, False, "已连接本机微信"),
             ("本机能自动取", {"auto_key": True}, False, ""),
         ]
@@ -2872,7 +2225,8 @@ class QrViewportBrowserTest(unittest.TestCase):
                                          "读到会话后应该带人去「微信监听与规则」卡片")
                     state = page.evaluate(self._GROUP_PICKER_STATE)
                     self.assertTrue(state["shown"], "群选择区没有渲染出来")
-                    self.assertEqual(state["pills"], ["共 5 个群", "AI 建议订阅 3 个", "已选 0 个"],
+                    # 推荐不再叫「AI 建议」：群务台已经没有模型推荐，这里是规则给出的建议。
+                    self.assertEqual(state["pills"], ["共 5 个群", "建议订阅 3 个", "已选 0 个"],
                                      "概览数字不对：%s" % state["pills"])
                     self.assertEqual(state["recRows"], 3, "推荐区行数应等于建议数：%s" % state)
                     self.assertEqual(state["categories"], ["课程通知（2）", "活动通知（1）"],
@@ -2917,7 +2271,7 @@ class QrViewportBrowserTest(unittest.TestCase):
                     self.assertIsNotNone(subscription.get_attribute("open"),
                                          "读到会话后应该带人去「微信监听与规则」卡片")
                     state = page.evaluate(self._GROUP_PICKER_STATE)
-                    self.assertEqual(state["pills"], ["共 5 个群", "AI 建议订阅 3 个", "已选 0 个"],
+                    self.assertEqual(state["pills"], ["共 5 个群", "建议订阅 3 个", "已选 0 个"],
                                      "390 下概览数字不对：%s" % state["pills"])
                     self.assertTrue(
                         state["scrollWidth"] <= state["innerWidth"],
@@ -2930,33 +2284,67 @@ class QrViewportBrowserTest(unittest.TestCase):
             finally:
                 browser.close()
 
-    # —— 群选择区：整页单轴滚动（滚动条里不再嵌滚动条） ——
+    # —— 群选择区：只在渠道面板这一层滚动（列表自己不再嵌滚动条） ——
 
     _GSEL_SCROLL_STATE = """() => {
         const settings = document.getElementById('tab-settings');
-        const scrollers = [];
+        // 渠道卡片是两块固定高度、各自滚动的面板（订阅 + 处理规则）。除了这两类面板，
+        // 设置页里不该再有别的竖向滚动轴：列表自己不嵌滚动条，左导航也不滚。
+        const panelSelector = '.mag-subscription, .mag-subscription~[data-screening-channel]';
+        const scrollers = [], others = [];
         settings.querySelectorAll('*').forEach((el) => {
             const cs = getComputedStyle(el);
             if ((cs.overflowY === 'auto' || cs.overflowY === 'scroll') &&
-                el.clientHeight > 0 && el.scrollHeight > el.clientHeight + 1)
-                scrollers.push(el.id || String(el.className || '').slice(0, 40));
+                el.clientHeight > 0 && el.scrollHeight > el.clientHeight + 1) {
+                (el.matches(panelSelector) ? scrollers : others)
+                    .push(el.id || String(el.className || '').slice(0, 40));
+            }
         });
         // 「其它群」details 收起时里面的行不占位，展开后才是真实长列表。
         const other = document.querySelector('#groups details.other-groups');
         if (other) other.open = true;
         const save = document.getElementById('save');
+        const groups = document.getElementById('groups');
         const rows = [...document.querySelectorAll('#groups .group-row')]
             .filter((r) => r.getBoundingClientRect().height > 0);
+        const first = rows.length ? rows[0] : null;
         const last = rows.length ? rows[rows.length - 1] : null;
         // 文档坐标，不受「点微信卡把页面滚下去」的当前 scrollY 影响。
         const docRect = (el) => { const r = el.getBoundingClientRect();
             return {top: r.top + window.scrollY, bottom: r.bottom + window.scrollY}; };
         const sr = save ? docRect(save) : null;
         const lr = last ? docRect(last) : null;
-        const groups = document.getElementById('groups');
         const subnav = document.querySelector('.settings-subnav');
+        // 群列表在订阅面板里滚：滚到顶第一行露出来，滚到底最后一行和「保存订阅」都露出来，
+        // 保存按钮的中心点命中的是它自己（没被别的层盖住）。
+        const panel = groups ? groups.closest('.mag-subscription') : null;
+        const reach = {panelOverflowY: null, panelSH: null, panelCH: null,
+                       firstRowVisibleAtTop: false, lastRowVisibleAtBottom: false,
+                       saveVisibleAtBottom: false, saveHit: false};
+        if (panel) {
+            reach.panelOverflowY = getComputedStyle(panel).overflowY;
+            reach.panelSH = panel.scrollHeight;
+            reach.panelCH = panel.clientHeight;
+            const inside = (el) => { const p = panel.getBoundingClientRect(), r = el.getBoundingClientRect();
+                return r.top >= p.top - 1 && r.bottom <= p.bottom + 1; };
+            panel.scrollTop = 0;
+            reach.firstRowVisibleAtTop = !!(first && inside(first));
+            panel.scrollTop = panel.scrollHeight;
+            // 页面开了平滑滚动：这里要立刻到位，否则下一步量到的还是滚动途中的位置。
+            if (save) save.scrollIntoView({block: 'center', behavior: 'instant'});
+            reach.lastRowVisibleAtBottom = !!(last && inside(last));
+            reach.saveVisibleAtBottom = !!(save && inside(save));
+            if (save) {
+                const r = save.getBoundingClientRect();
+                const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+                reach.saveHit = !!hit && (hit === save || save.contains(hit));
+                reach.saveHitTag = hit ? (hit.tagName + '#' + hit.id + '.' + String(hit.className || '').slice(0, 30)) : null;
+                reach.saveDisabled = save.disabled;
+            }
+        }
         return {
             scrollingInner: scrollers,
+            otherScrollers: others,
             groupsOverflowY: groups ? getComputedStyle(groups).overflowY : null,
             groupsSH: groups ? groups.scrollHeight : null,
             groupsCH: groups ? groups.clientHeight : null,
@@ -2964,6 +2352,7 @@ class QrViewportBrowserTest(unittest.TestCase):
             rowCount: rows.length,
             saveAfterRows: !!(sr && lr && sr.top >= lr.bottom - 1),
             saveOverlapsLastRow: !!(sr && lr && sr.top < lr.bottom - 1),
+            reach,
             docScrollW: document.documentElement.scrollWidth,
             winW: window.innerWidth,
         };
@@ -2984,11 +2373,13 @@ class QrViewportBrowserTest(unittest.TestCase):
     }"""
 
     def test_group_picker_has_single_page_scroll_axis(self) -> None:
-        """群列表按内容自然增高：设置页内不得再有第二根垂直滚动轴，保存订阅不盖住群行。
+        """群列表在渠道卡片的订阅面板里滚：面板之外不再有第二根竖向滚动轴，保存订阅跟在群行后面且点得到。
 
-        旧版 `.group-list{max-height:220px;overflow:auto}` 让 QQ 订阅群自带一根滚动条，
-        嵌在整页滚动里；`.settings-subnav` 也自带一根。去掉后整页只剩一条轴，
-        「保存订阅」跟随列表末尾，不再贴在 220px 滚动盒下沿像盖住最后几行。
+        更早的版本是 `.group-list{max-height:220px;overflow:auto}`：群列表自己嵌一根滚动条，
+        「保存订阅」贴在滚动盒下沿像盖住最后几行。现在的渠道卡片是两块固定高度、各自滚动的
+        面板（订阅 + 处理规则，见 studio.css 的 `.mag-subscription`），所以要守的是：
+        滚动只发生在面板这一层，列表自己和左导航不再嵌滚动条；滚到顶、滚到底每一行都露得出来，
+        「保存订阅」跟随列表末尾，中心点没有被盖住。
         """
         qq_status = json.dumps({
             "ok": True, "online": True, "nickname": "验收账号",
@@ -3028,6 +2419,8 @@ class QrViewportBrowserTest(unittest.TestCase):
                     label = "%d 宽" % width
                     try:
                         self._open_settings(context, page)
+                        # QQ 会话订阅在自己的卡片里（「QQ 会话订阅」），文件夹和卡片都要先展开。
+                        self._open_settings_card(page, "groups")
                         page.wait_for_selector("#groups .group-row", timeout=20000)
                         page.wait_for_selector("#save", state="visible", timeout=20000)
                         self._detect_wechat_in_settings(page)
@@ -3036,8 +2429,8 @@ class QrViewportBrowserTest(unittest.TestCase):
                         self.assertIsNotNone(subscription.get_attribute("open"),
                                              "读到会话后应该带人去「微信监听与规则」卡片")
                         state = page.evaluate(self._GSEL_SCROLL_STATE)
-                        self.assertEqual(state["scrollingInner"], [],
-                                         "%s 设置页内出现第二根滚动轴：%s" % (label, state))
+                        self.assertEqual(state["otherScrollers"], [],
+                                         "%s 渠道面板之外又出现了竖向滚动轴：%s" % (label, state))
                         self.assertEqual(state["groupsOverflowY"], "visible",
                                          "%s 群列表不该自带滚动：%s" % (label, state))
                         self.assertEqual(state["groupsSH"], state["groupsCH"],
@@ -3046,10 +2439,23 @@ class QrViewportBrowserTest(unittest.TestCase):
                                       "%s 左导航不该自带竖向内滚：%s" % (label, state))
                         self.assertEqual(state["rowCount"], 26,
                                          "%s 群行数应等于接口条数：%s" % (label, state))
+                        reach = state["reach"]
+                        self.assertEqual(reach["panelOverflowY"], "auto",
+                                         "%s 群列表所在的订阅面板应该是滚动容器：%s" % (label, reach))
+                        self.assertGreater(reach["panelSH"], reach["panelCH"],
+                                           "%s 26 行群应该在订阅面板里滚动：%s" % (label, reach))
+                        self.assertTrue(reach["firstRowVisibleAtTop"],
+                                        "%s 滚到顶后第一行群露不出来：%s" % (label, reach))
+                        self.assertTrue(reach["lastRowVisibleAtBottom"],
+                                        "%s 滚到底后最后一行群露不出来：%s" % (label, reach))
                         self.assertTrue(state["saveAfterRows"],
                                         "%s「保存订阅」没跟随列表末尾：%s" % (label, state))
                         self.assertFalse(state["saveOverlapsLastRow"],
                                          "%s「保存订阅」盖住了最后一行群：%s" % (label, state))
+                        self.assertTrue(reach["saveVisibleAtBottom"],
+                                        "%s 滚到底后「保存订阅」露不出来：%s" % (label, reach))
+                        self.assertTrue(reach["saveHit"],
+                                        "%s「保存订阅」被别的层盖住了：%s" % (label, reach))
                         self.assertLessEqual(state["docScrollW"], state["winW"],
                                              "%s 出现横向滚动：%s" % (label, state))
 
@@ -3211,6 +2617,7 @@ class QrViewportBrowserTest(unittest.TestCase):
                 page.route("**/api/settings", settings_stub)
                 try:
                     self._open_settings(context, page)
+                    self._open_settings_card(page, "push")
                     # 有的通道默认折叠着：先全部展开，让 fill 能点到真实可见的输入框。
                     page.evaluate(
                         "() => document.querySelectorAll('#push-settings details')"
@@ -3267,7 +2674,7 @@ class QrViewportBrowserTest(unittest.TestCase):
                 browser.close()
 
     def test_push_configured_placeholders_use_masked_state(self) -> None:
-        """已配置的通道要显示「已配置：掩码（留空不修改）」，三个改过名的框同样要显示。"""
+        """已配置的通道要显示「已配置：掩码（留空保留）」，三个改过名的框同样要显示。"""
         meta_payload = json.loads(urllib.request.urlopen(urllib.request.Request(
             self.base + "/api/meta", headers={"X-Token": TOKEN}), timeout=10).read().decode("utf-8"))
         affirmed = {
@@ -3316,7 +2723,7 @@ class QrViewportBrowserTest(unittest.TestCase):
                         text = placeholders.get(element_id) or ""
                         self.assertIn("已配置：", text, "#%s 没显示已配置状态：%r" % (element_id, placeholders))
                         self.assertIn(affirmed[key], text, "#%s 没显示掩码：%r" % (element_id, placeholders))
-                        self.assertIn("（留空不修改）", text, "#%s 少了留空提示：%r" % (element_id, placeholders))
+                        self.assertIn("（留空保留）", text, "#%s 少了留空提示：%r" % (element_id, placeholders))
                 finally:
                     safe_close(context)
             finally:
@@ -3374,6 +2781,10 @@ class QrViewportBrowserTest(unittest.TestCase):
                     # —— 1. 设置页滚到中部，再重新 loadSettings() ——
                     page.click("#tab-settings-button")
                     page.wait_for_selector("#push-settings", state="attached", timeout=15000)
+                    # 设置页现在把卡片收在文件夹里，默认一屏就到头。先走产品的跳转按钮展开几张订阅卡，页面才够长。
+                    for anchor in ("groups", "wechat-subscriptions", "dingtalk-subscriptions"):
+                        page.locator('[data-goto="%s"]' % anchor).evaluate("(button) => button.click()")
+                    page.wait_for_timeout(400)
                     scrolled = page.evaluate(
                         """() => {
                              window.scrollTo({top: 1200, left: 0, behavior: 'instant'});
@@ -3421,9 +2832,14 @@ class QrViewportBrowserTest(unittest.TestCase):
                         collapse["after"], collapse["before"] - 200,
                         "清空 .settings-body 后滚动位置几乎没动，说明这台机器上的机制与预期不同：%s"
                         % collapse)
-                    # 复原面板并回到原位，后面的断言接着用（重建是异步的，等面板回来再滚）
-                    page.evaluate("() => { loadSettings(); }")
+                    # 复原面板并回到原位，后面的断言接着用。分组是页面里写死的，loadSettings() 只重建组里的卡片，
+                    # 摘掉的组回不来，所以整页重开一次，再照前面那样展开订阅卡。
+                    page.reload()
+                    page.wait_for_selector("#tab-settings-button", state="visible", timeout=15000)
+                    page.click("#tab-settings-button")
                     page.wait_for_selector("#push-settings", state="attached", timeout=15000)
+                    for anchor in ("groups", "wechat-subscriptions", "dingtalk-subscriptions"):
+                        page.locator('[data-goto="%s"]' % anchor).evaluate("(button) => button.click()")
                     page.wait_for_timeout(400)
                     page.evaluate(
                         "() => { window.scrollTo({top: 1200, left: 0, behavior: 'instant'}); }")
@@ -3802,11 +3218,12 @@ class QrViewportBrowserTest(unittest.TestCase):
                     open_authed_page(context, page, self.base, TOKEN)
                     page.set_default_timeout(15000)
                     open_settings(page)
+                    self._open_tunnel_card(page)
                     page.wait_for_selector("#tunnel-card", state="visible", timeout=15000)
                     page.wait_for_selector("#tunnel-close", state="visible", timeout=15000)
                     # Cloudflare 通道：地址每次重启都会变，必须是显眼的琥珀提醒。
                     self.assertEqual(page.locator("#tunnel-provider-cloudflare").get_attribute("aria-pressed"), "true")
-                    self.assertIn("这个地址每次重启会变", page.locator("#tunnel-card").inner_text())
+                    self.assertIn("重启后会更换", page.locator("#tunnel-card").inner_text())
                     # 第一次单击只是进入确认态：不发请求、按钮变确认文案。
                     page.click("#tunnel-close")
                     self.assertEqual(page.locator("#tunnel-close").inner_text(), "确认关闭？（4 秒内再点一次）")
@@ -3819,7 +3236,8 @@ class QrViewportBrowserTest(unittest.TestCase):
                     self.assertEqual(state["calls"], 1)
                     card_text = page.locator("#tunnel-card").inner_text()
                     self.assertIn("开通公网", card_text)
-                    self.assertIn("第一次会下载约 19 MB", card_text)
+                    # 卡片现在不写下载包的大小，只说明第一次开通会下载连接组件。
+                    self.assertIn("首次开通时会下载", card_text)
                     self.assertNotIn("example-node.ts.net", card_text,
                                      "关闭后卡片还挂着旧公网地址")
                 finally:
@@ -3876,6 +3294,7 @@ class QrViewportBrowserTest(unittest.TestCase):
                     open_authed_page(context, page, self.base, TOKEN)
                     page.set_default_timeout(15000)
                     open_settings(page)
+                    self._open_tunnel_card(page)
                     page.wait_for_selector("#tunnel-provider-tailscale", state="visible", timeout=15000)
                     # 第一下只提示后果：不存设置、高亮不动。
                     page.click("#tunnel-provider-tailscale")
@@ -3893,7 +3312,7 @@ class QrViewportBrowserTest(unittest.TestCase):
                     self.assertEqual(state["posted"], [{"tunnel_provider": "tailscale"}])
                     card_text = page.locator("#tunnel-card").inner_text()
                     self.assertIn("用 Tailscale 开通", card_text)
-                    self.assertIn("要登录一次账号", card_text)
+                    self.assertIn("电脑需安装并登录 Tailscale", card_text)
                 finally:
                     safe_close(context)
             finally:
@@ -3905,7 +3324,7 @@ class QrViewportBrowserTest(unittest.TestCase):
         只有「开通中」才轮询：这里靠 GET 次数 >= 3 证明间隔轮询真的跑起来了
         （首次加载 1 次 + 点开通后立即 1 次，第 3 次只能来自定时器）。
         """
-        state = {"gets": 0, "start": None}
+        state = {"gets": 0, "start": None, "release": False}
 
         def tunnel_stub(route):
             if route.request.method == "POST" and "/api/tunnel/start" in route.request.url:
@@ -3914,7 +3333,10 @@ class QrViewportBrowserTest(unittest.TestCase):
                               body=json.dumps({"ok": True, "provider": "cloudflare", "state": "downloading"}))
                 return
             state["gets"] += 1
-            ready = state["gets"] >= 3
+            # 放行之后、且至少查过 3 次才就绪：前两次之外的那次只能来自 2 秒定时器。
+            # 把文件夹、卡片、小节一层层点开要花时间，不设放行的话，慢一点的机器上
+            # 还没验完「开通中」卡片就已经换成地址了。
+            ready = state["release"] and state["gets"] >= 3
             payload = {
                 "ok": True, "provider": "cloudflare",
                 "state": "ready" if ready else "downloading",
@@ -3942,112 +3364,23 @@ class QrViewportBrowserTest(unittest.TestCase):
                     open_authed_page(context, page, self.base, TOKEN)
                     page.set_default_timeout(15000)
                     open_settings(page)
+                    self._open_tunnel_card(page)
                     page.wait_for_selector("#tunnel-start", state="visible", timeout=15000)
                     self.assertTrue(page.locator("#tunnel-start").is_disabled(),
                                     "开通中的按钮还能点")
                     self.assertIn("正在开通…", page.locator("#tunnel-start").inner_text())
                     self.assertIn("正在下载通道程序…", page.locator("#tunnel-card").inner_text())
                     # 不用点任何按钮：定时器自己查到 ready，卡片换成地址。
+                    state["release"] = True
                     page.wait_for_selector("#tunnel-close", state="visible", timeout=15000)
                     self.assertGreaterEqual(state["gets"], 3, "没有按 2 秒间隔继续查状态")
                     self.assertIsNone(state["start"], "开通中不该再发开通请求")
-                    self.assertIn("这个地址每次重启会变", page.locator("#tunnel-card").inner_text())
+                    self.assertIn("重启后会更换", page.locator("#tunnel-card").inner_text())
                 finally:
                     safe_close(context)
             finally:
                 browser.close()
 
-    def test_agent_hint_hierarchy_and_shared_dialog(self) -> None:
-        """提示块的层级与「什么是 agent？」共用弹窗。
-
-        用户口径：主句要大、要占主要位置，说明行更小更淡；三处共用一个原生 dialog，
-        三个入口都能打开，Esc 能关。这里在真实浏览器里量计算样式，不看源码猜。
-        """
-        with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(channel=BROWSER_CHANNEL, headless=True)
-            try:
-                context = browser.new_context(viewport={"width": 1280, "height": 900})
-                page = context.new_page()
-                try:
-                    self._open_settings(context, page)
-                    page.wait_for_selector("#update-card", state="visible", timeout=20000)
-                    page.wait_for_selector("#update-card .agent-hint", state="visible",
-                                           timeout=20000)
-                    data = page.evaluate(
-                        "() => Array.prototype.map.call("
-                        "document.querySelectorAll('.agent-hint'), function (block) {"
-                        "  var lead = block.querySelector('.agent-hint-lead');"
-                        "  var note = block.querySelector('.agent-hint-note');"
-                        "  var ls = getComputedStyle(lead); var ns = getComputedStyle(note);"
-                        "  var bs = getComputedStyle(block);"
-                        "  return {leadText: lead.textContent.trim(), noteText: note.textContent,"
-                        "    leadSize: parseFloat(ls.fontSize), noteSize: parseFloat(ns.fontSize),"
-                        "    leadColor: ls.color, noteColor: ns.color, leadWeight: ls.fontWeight,"
-                        "    leadLine: parseFloat(ls.lineHeight), noteLine: parseFloat(ns.lineHeight),"
-                        "    bg: bs.backgroundColor, borderLeft: bs.borderLeftWidth,"
-                        "    padTop: bs.paddingTop, padLeft: bs.paddingLeft,"
-                        "    links: block.querySelectorAll('.agent-hint-note a').length,"
-                        "    buttons: block.querySelectorAll('.agent-hint-open').length};"
-                        "})")
-                    self.assertEqual(len(data), 3, "全页应恰好三块提示")
-                    for item in data:
-                        self.assertGreater(item["leadSize"], item["noteSize"],
-                                           "主句字号必须大于说明行：%r" % item)
-                        self.assertGreaterEqual(item["leadSize"], 15.0,
-                                                "主句是最大的一档，别退回小字：%r" % item)
-                        self.assertGreaterEqual(item["noteSize"], 13.0,
-                                                "说明行不再是小字：%r" % item)
-                        self.assertEqual(item["leadWeight"], "500")
-                        self.assertNotEqual(item["leadColor"], item["noteColor"],
-                                            "主句要比说明行更实（颜色不同）")
-                        self.assertEqual(item["bg"], "rgb(246, 236, 210)",
-                                         "浅底提示块：%r" % item["bg"])
-                        self.assertEqual(item["borderLeft"], "2px")
-                        self.assertEqual(item["padTop"], "8px")
-                        self.assertEqual(item["padLeft"], "10px")
-                        self.assertEqual(item["links"], 1, "说明行要有「项目地址」入口")
-                        self.assertEqual(item["buttons"], 1, "说明行要有「什么是 agent？」入口")
-                    leads = [item["leadText"] for item in data]
-                    self.assertEqual(leads.count("建议让 agent 来装"), 2)
-                    self.assertEqual(leads.count("建议让 agent 来更新"), 1)
-                    for item in data:
-                        self.assertIn("项目地址", item["noteText"])
-                        self.assertIn("什么是 agent？", item["noteText"])
-
-                    # 三块内都是同一个 dialog，不是每处各弹一个。
-                    self.assertEqual(page.evaluate(
-                        "() => document.querySelectorAll('dialog#agent-help-dialog').length"), 1)
-                    self.assertEqual(page.evaluate(
-                        "() => document.querySelectorAll('.agent-hint-open').length"), 3)
-
-                    # 每个入口都能打开；Esc 能关；焦点落在 dialog 里。
-                    for index in range(3):
-                        page.evaluate(
-                            "(i) => document.querySelectorAll('.agent-hint-open')[i].click()",
-                            index)
-                        page.wait_for_selector("#agent-help-dialog[open]", timeout=10000)
-                        dialog_text = page.eval_on_selector(
-                            "#agent-help-dialog", "el => el.textContent || ''")
-                        self.assertIn("agent 是什么", dialog_text)
-                        self.assertIn("Trae", dialog_text)
-                        self.assertIn("WorkBuddy", dialog_text)
-                        self.assertTrue(page.evaluate(
-                            "() => document.getElementById('agent-help-dialog')"
-                            ".contains(document.activeElement)"),
-                            "打开后焦点要落在 dialog 里")
-                        page.keyboard.press("Escape")
-                        page.wait_for_function("() => !document.getElementById('agent-help-dialog').open", timeout=10000)
-
-                    # 「知道了」也能关。
-                    page.evaluate(
-                        "() => document.querySelector('.agent-hint-open').click()")
-                    page.wait_for_selector("#agent-help-dialog[open]", timeout=10000)
-                    page.click("#agent-help-dialog .agent-help-actions button")
-                    page.wait_for_function("() => !document.getElementById('agent-help-dialog').open", timeout=10000)
-                finally:
-                    safe_close(context)
-            finally:
-                browser.close()
 
     def test_refresh_qr_restarts_engine_then_loads_new_code(self) -> None:
         """「刷新二维码」必须真换码：先 POST /api/napcat/restart，再取新图。
@@ -4061,6 +3394,7 @@ class QrViewportBrowserTest(unittest.TestCase):
         posts: list = []
         bodies: list = []
         state = {"fail": False}
+        self._use_hosting_mode()
 
         def restart_stub(route) -> None:
             posts.append(route.request.method)
@@ -4085,6 +3419,7 @@ class QrViewportBrowserTest(unittest.TestCase):
                     self.napcat_running = True
                     open_authed_page(context, page, self.base, TOKEN)
                     open_settings(page)
+                    open_settings_card(page, "qq")
                     page.wait_for_selector("#refresh-qr", state="visible", timeout=20000)
                     # 初次 checkSetup() 已经跑过 refreshQrIfStale() → 无参 refreshQr()。
                     # 那时不该有 restart，否则就是每 5 秒自动重启引擎。

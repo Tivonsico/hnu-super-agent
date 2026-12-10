@@ -260,23 +260,13 @@ def open_settings(page, timeout_ms: int = 45000) -> None:
                 " hidden: (document.getElementById('tab-settings') || {}).hidden,"
                 " handler: typeof (document.getElementById('tab-settings-button') || {}).onclick,"
                 " tasks: !!document.getElementById('tab-tasks')})")
-    # 设置页按用途收成四组（接入与通道 / 提醒与订阅 / 系统与维护 / 关于），卡片默认折在
-    # <details class="settings-group"> 里。浏览器用例断言的多是卡片本身可见，所以切过去之后
-    # 把组摊开——等价于用户逐组点开后的状态；没有分组的页面这里什么都不做。
+    # 设置页的分组现在是文件夹（section.settings-group，由 magnet-pages.js 给每个分组补一个
+    # 文件夹按钮 .mag-folder-button）：默认全部收起，一次只展开一个，里面的卡片也是默认收起的
+    # details.settings-card。这里只负责切到设置页签，不替用户决定展开哪个文件夹——
+    # 要看哪张卡片，用下面的 open_settings_card(page, anchor)。
     #
-    # 只摊一次不够：settings.js 后面还会重挂面板，applyGroups() 见到新的 data-render 就把组
-    # 整批重建，新组的 open 取值来自 groupOpen（点开时才由 toggle 事件写进去）。CI 慢机上重建
-    # 常发生在这次摊开之后，组又收回默认的收起态，于是「#update-card 可见」15 秒超时。
-    # 所以挂一个观察者：只要组被重建就再摊开，等价于用户一直把它们点开着。
-    js_expand_groups = ("() => { const open = () => document.querySelectorAll"
-                        "('#tab-settings details.settings-group')"
-                        ".forEach(d => { if (!d.open) d.open = true; });"
-                        " open();"
-                        " const root = document.getElementById('tab-settings');"
-                        " if (root && window.MutationObserver && !window.__nhGroupsOpen) {"
-                        "   window.__nhGroupsOpen = new MutationObserver(open);"
-                        "   window.__nhGroupsOpen.observe(root, {childList: true, subtree: true});"
-                        " } }")
+    # 以前这里会把 <details class="settings-group"> 全部摊开；页面上早已没有这种元素，
+    # 那段等待每次白等 3 秒后被吞掉，什么也没做。
     deadline = time.monotonic() + timeout_ms / 1000.0
     # 点不动时最需要的是页面里的 JS 报错：主脚本是一大段内联 <script>，中间任何一句抛异常，
     # 后面的页签绑定（`button.onclick = …`）都不会执行，表现就是「按钮在、点了没反应」。
@@ -291,10 +281,11 @@ def open_settings(page, timeout_ms: int = 45000) -> None:
             page.evaluate(js_click)
             page.wait_for_function(js_shown, timeout=5000)
             try:
+                # 等文件夹挂出来：settings.js 建完面板后，magnet-pages.js 才给每个分组补上按钮。
                 page.wait_for_selector(
-                    "#tab-settings details.settings-group", state="attached", timeout=3000)
-                page.evaluate(js_expand_groups)
-            except Exception:                     # noqa: BLE001 - 还没分组的面板不影响本函数
+                    "#tab-settings .settings-group[data-group] > .mag-folder-button",
+                    state="attached", timeout=15000)
+            except Exception:                     # noqa: BLE001 - 没有文件夹的面板不影响本函数
                 pass
             return
         except Exception as exc:                      # noqa: BLE001 - 现场留证后再重试
@@ -313,6 +304,44 @@ def open_settings(page, timeout_ms: int = 45000) -> None:
     raise AssertionError(
         "%.0f 秒内没能切到设置页签（最后一次：%s）；现场=%s；页面报错=%s"
         % (timeout_ms / 1000.0, last, evidence, js_errors))
+
+
+def open_settings_folder(page, group: str, timeout_ms: int = 15000) -> None:
+    """展开设置页的一个文件夹（「渠道与规则」这种分组），走的是用户看得到的那条路。
+
+    分组是 section.settings-group[data-group]。磁贴外观下，没展开的分组整组卡片都不显示，
+    里面的卡片要能点到，得先点它自己的文件夹按钮。文件夹按钮点一下展开、再点一下收起，
+    所以先看 aria-expanded 再决定点不点。文件夹按钮由 magnet-pages.js 异步补上，这里会等它挂出来。
+    """
+    selector = '#tab-settings .settings-group[data-group="%s"]' % group
+    try:
+        page.wait_for_selector(selector + " > .mag-folder-button", state="attached", timeout=timeout_ms)
+    except Exception:                             # noqa: BLE001 - 这一面板没有文件夹（旧结构），不用展开
+        return
+    folder = page.locator(selector + " > .mag-folder-button")
+    if folder.get_attribute("aria-expanded") != "true":
+        folder.click()
+    page.wait_for_function(
+        "selector => document.querySelector(selector).classList.contains('mag-expanded')",
+        arg=selector, timeout=timeout_ms)
+
+
+def open_settings_card(page, anchor: str, timeout_ms: int = 15000) -> None:
+    """展开一张设置卡片：section[data-setting-anchor] 里的 details.settings-card。
+
+    卡片外面还包着一层文件夹，文件夹没收开时卡片和它的 summary 都不显示，
+    所以先把卡片所在的文件夹展开，再点卡片自己的 summary。
+    """
+    selector = '#tab-settings [data-setting-anchor="%s"] > details.settings-card' % anchor
+    card = page.locator(selector)
+    page.wait_for_selector(selector, state="attached", timeout=timeout_ms)
+    group = card.evaluate("el => (el.closest('.settings-group') || {}).dataset ? el.closest('.settings-group').dataset.group : ''")
+    if group:
+        open_settings_folder(page, group, timeout_ms)
+    if card.get_attribute("open") is None:
+        card.locator(":scope > summary").click()
+    page.wait_for_function(
+        "selector => document.querySelector(selector).open === true", arg=selector, timeout=timeout_ms)
 
 
 def wait_for_page_settled(page, timeout_s: float = 15.0, quiet_s: float = 0.4) -> None:

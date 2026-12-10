@@ -32,7 +32,6 @@ html[data-studio] body:has(#tab-tasks:not([hidden]))::before{display:none}
 #workbench .wb-row{padding:15px 17px}#workbench .wb-row[aria-current=true]{box-shadow:inset 3px 0 var(--key)}
 #workbench .wb-detail-head,#workbench .wb-detail-body{padding:20px 24px}
 #workbench .wb-detail-head h2{font-size:clamp(20px,2vw,31px);color:var(--fg)}
-#workbench .wb-notices:not([hidden]){margin:8px 0}
 #task-extras{margin:18px 0;background:var(--sheet);color:var(--fg)}
 @media(max-width:800px){
  :is(body:has(#tab-tasks:not([hidden])),html[data-studio=magnets] body) .top-shell .masthead-row{gap:5px;flex-wrap:nowrap;height:56px}
@@ -68,7 +67,7 @@ html[data-studio=signal] .studio-art{inset-inline-start:43%}
 .concept-workspace,.concept-return{display:none}
 html[data-studio=magnets] .studio-cover{display:none}
 html[data-studio=magnets] #workbench[data-concept-view=home]>.concept-workspace{display:block}
-html[data-studio=magnets] #workbench[data-concept-view=home]>:is(.wb-heading,.wb-grid,.wb-notices),
+html[data-studio=magnets] #workbench[data-concept-view=home]>:is(.wb-heading,.wb-grid),
 html[data-studio=magnets] body:has(#tab-tasks:not([hidden]) [data-concept-view=home]) :is(#calendar-panel,#task-extras){display:none}
 html[data-studio=magnets] #workbench[data-concept-view=detail]{background:#faf9f2;color:#222;padding:18px;border-radius:8px;margin-top:14px}
 html[data-studio=magnets] #workbench[data-concept-view=detail]>.concept-return{display:block;padding:8px 14px;border-radius:6px;background:white;color:#272a24;border:1px solid #a6aaa0;cursor:pointer}
@@ -499,7 +498,11 @@ html[data-studio=magnets] #tab-settings [data-screening-channel] label.field{gri
 html[data-studio=magnets] #tab-settings [data-group=channels] .settings-group-body{padding:10px clamp(12px,2vw,30px) 20px}
 html[data-studio=magnets] #tab-settings [data-group=channels] .settings-card>summary{padding:13px 12px;line-height:1.45;font-weight:650}
 html[data-studio=magnets] #tab-settings [data-group=channels] .settings-card[open]{padding-bottom:16px}
-html[data-studio=magnets] #tab-settings [data-group=channels] :is(.section-title.sr-only,.panel-heading:has(h2.sr-only),.status-slot-fit){display:none}
+html[data-studio=magnets] #tab-settings [data-group=channels] :is(.section-title.sr-only,.panel-heading:has(h2.sr-only)){display:none}
+/* .status-slot-fit 是「连接 QQ」卡片里给黄色提示锁高度的占位（页内 page.html 有说明）：它和 #status 叠在同一格，
+   把高度撑到最长那条文案。它本身是不可见的，但不能 display:none——一拿掉，5 秒轮询换文案时
+   下面的引擎行、启动按钮和二维码就跟着上下跳（1280 宽跳 20px，390 宽跳 80px）。 */
+html[data-studio=magnets] #tab-settings [data-group=channels] .status-slot-fit{visibility:hidden;display:block}
 html[data-studio=magnets] #tab-settings [data-group=channels] .settings-card>p:empty{display:none}
 html[data-studio=magnets] #tab-settings [data-group=channels] .channel-connect-actions{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0 8px}
 html[data-studio=magnets] #tab-settings [data-group=channels] .settings-card :is(.package-rule-windows){display:grid;grid-template-columns:repeat(auto-fit,minmax(min(130px,100%),1fr));gap:10px}
@@ -796,6 +799,9 @@ html[data-studio=magnets] #onboarding #guide-chaoxing-list > :is(p, button) { gr
 #announce-work-items h3 { font-size: 14px; margin: 4px 0 8px }
 .bell-work-row { padding: 10px 3px; text-align: start; background: transparent; color: var(--ink); border: 0; border-bottom: 1px solid var(--line); cursor: pointer }
 .bell-work-row:hover { text-decoration: underline }
+/* 既没工单也没消息包的提问（比如问要不要整理笔记）：没有页面可去，就在铃铛的「待处理」里当场回答。 */
+.bell-work-question { display: grid; justify-items: start; gap: 8px; padding: 10px 3px; border-bottom: 1px solid var(--line) }
+.bell-work-question .wb-box { width: 100% }
 #onboarding .start-guide-channel { padding: 15px; gap: 12px; background: var(--paper-raise); border-radius: 5px }
 #onboarding .start-guide-channel-header p, #onboarding .guide-scope-empty { font-size: 13px; color: var(--dim); margin: 0 }
 #onboarding .start-guide-channel > .start-guide-actions > button:first-child { background: var(--accent-strong); color: var(--on-accent) }
