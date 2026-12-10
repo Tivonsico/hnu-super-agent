@@ -1466,6 +1466,16 @@ class QrViewportBrowserTest(unittest.TestCase):
                 browser.close()
 
     def test_inbox_unified_navigation_and_manual_work_order(self) -> None:
+        """收件箱的统一导航：页签、来源筛选、手动添加的消息，以及手动提交的消息包通向它的工单。"""
+        now = datetime.datetime.now(datetime.timezone.utc)
+        # 手动发起的任务（工单页的「新事务」）提交成的消息包。
+        package = self.server.store.submit_frontend_package(
+            {"kind": "new_task", "operation_id": "manual-order", "text": "整理会议纪要"}, now)["package_ref"]["id"]
+        stamp = now.isoformat()
+        ticket = {"ticket_id": "M", "title": "整理会议纪要", "description": {"text": "整理会议纪要", "visible": 1},
+                  "created_at": stamp, "package_refs": [{"id": package}], "note_refs": [], "nodes": [
+                      {"node_id": "M/1", "kind": "requirement", "text": "整理会议纪要", "created_at": stamp,
+                       "refs": [{"kind": "package", "id": package}]}]}
         self.server.store.insert_message(
             msg_id="wechat:sample", group_id="course", group_name="课程",
             source="wechat", content="微信课程通知",
@@ -1477,6 +1487,9 @@ class QrViewportBrowserTest(unittest.TestCase):
                 context = browser.new_context(viewport={"width": 390, "height": 844})
                 page = context.new_page()
                 try:
+                    page.route("**/api/execution/status", lambda r: r.fulfill(json={"configured": True}))
+                    page.route("**/api/tickets", lambda r: r.fulfill(json={"code": "OK", "items": [{"ticket": ticket}]}))
+                    page.route("**/api/tickets/M", lambda r: r.fulfill(json={"code": "OK", "ticket": ticket}))
                     open_authed_page(context, page, self.base, TOKEN)
                     self.assertEqual(page.get_by_role("tablist", name="主导航").get_by_role("tab").all_text_contents(),
                                      ["工单", "收件箱", "设置"])
@@ -1484,32 +1497,30 @@ class QrViewportBrowserTest(unittest.TestCase):
                     page.locator("#inbox-items .inbox-title").get_by_text("微信课程通知").wait_for()
                     page.get_by_role("button", name="QQ", exact=True).click()
                     page.get_by_text("暂无符合条件的消息").wait_for()
-                    self.assertFalse(page.locator("#inbox-history").evaluate("node => node.open"))
+                    # 推送历史默认不展示。原来查的是 <details> 的 open，现在它是一个默认隐藏的 section。
+                    expect(page.locator("#inbox-history")).to_be_hidden()
                     self.assertEqual(page.locator("#inbox-push-history").count(), 0)
 
+                    # 手动添加的消息只是收件箱里的一条记录；「提交给 Router」的入口已经移除。
                     page.get_by_role("button", name="添加消息", exact=True).click()
-                    page.get_by_label("消息正文").fill("整理会议纪要")
+                    page.get_by_label("消息正文").fill("顺手记一条：报销周五截止")
                     page.get_by_role("button", name="保存消息").click()
-                    item = page.locator("#inbox-items .inbox-item").filter(has_text="整理会议纪要")
+                    item = page.locator("#inbox-items .inbox-item").filter(has_text="顺手记一条")
                     item.get_by_text("查看原文", exact=True).click()
-                    item.get_by_role("button", name="提交给 Router").click()
-                    expect(item).to_contain_text("排队中")
-                    queued = page.request.get(self.base + "/api/router/queue", headers={"X-Token": TOKEN}).json()
-                    msg_id = next(record["msg_id"] for record in queued["items"] if record["content"] == "整理会议纪要")
-                    response = page.request.post(
-                        self.base + "/api/router/decide", headers={"X-Token": TOKEN},
-                        data={"msg_id": msg_id, "decision": "create"},
-                    )
-                    self.assertTrue(response.ok, response.text())
+                    expect(item.locator(".inbox-original-body")).to_have_text("顺手记一条：报销周五截止")
+                    expect(item.get_by_role("button", name="提交给 Router")).to_have_count(0)
+
+                    # 手动提交的消息包有了工单，收件箱里直接给出去工单的路；刷新之后还在。
                     page.reload()
                     page.get_by_role("tab", name="收件箱").click()
-                    item.get_by_role("button", name="查看工单").click()
-                    expect(page.locator("#tab-tasks")).to_contain_text("整理会议纪要")
+                    package_item = page.locator("#inbox-items .inbox-item").filter(has_text="整理会议纪要")
+                    package_item.get_by_role("button", name="对应工单：整理会议纪要").click()
+                    expect(page.locator(".mag-expanded-ticket .wb-detail")).to_contain_text("整理会议纪要")
                     self.assertLessEqual(page.evaluate("document.documentElement.scrollWidth"), 390)
                 finally:
                     safe_close(context)
             finally:
-                browser.close()
+                    browser.close()
 
     def test_inbox_renders_image_only_when_item_has_image(self) -> None:
         """收件箱图片：只有 `has_image` 为真的条目才渲染 `<img>`，其余一条 DOM 都不加。
@@ -1933,8 +1944,9 @@ class QrViewportBrowserTest(unittest.TestCase):
                 expect(package.locator(".inbox-fields").first).to_contain_text("24681")
                 expect(package.locator(".inbox-fields").first).not_to_contain_text("条")
                 expect(package.get_by_text("课程群", exact=True)).to_be_visible()
+                # 磁贴版的卡片不再显示填不了的「会话：未知」（原文面板里的字段照旧）。
                 expect(page.locator(".inbox-item").filter(has_text="简短消息").get_by_text(
-                    "未知", exact=True)).to_be_visible()
+                    "未知", exact=True)).to_be_hidden()
                 package.get_by_text("查看原文", exact=True).click()
                 expect(package.get_by_role("heading", name="本包消息")).to_be_visible()
                 expect(package.get_by_role("heading", name="之前的消息")).to_have_count(0)
@@ -1949,7 +1961,10 @@ class QrViewportBrowserTest(unittest.TestCase):
                 page.set_viewport_size({"width": 1280, "height": 900})
                 short = page.locator("#inbox-items .inbox-item").filter(has_text="简短消息")
                 short.get_by_text("查看原文", exact=True).click()
-                self.assertAlmostEqual(package.bounding_box()["height"], short.bounding_box()["height"], delta=1)
+                # 磁贴版的卡片各按自己的内容定高，不再把短卡拉到和长卡一样高；长出来的原文在卡片里滚动，最高 60vh。
+                self.assertGreater(package.bounding_box()["height"], short.bounding_box()["height"])
+                self.assertLessEqual(package.locator(".inbox-card-panel").evaluate("node => node.clientHeight"),
+                                     page.evaluate("innerHeight * 0.6") + 1)
                 panel = package.locator(".inbox-card-panel")
                 short_panel = short.locator(".inbox-card-panel")
                 self.assertTrue(panel.evaluate("node => node.scrollHeight > node.clientHeight"))
@@ -2004,7 +2019,8 @@ class QrViewportBrowserTest(unittest.TestCase):
                 calendar.click()
                 expect(page.locator("#inbox-calendar-grid button")).to_have_count(7)
                 items.first.get_by_text("查看原文", exact=True).click()
-                expect(items.first).to_contain_text("已收录")
+                # 没有处理结果的记录不带状态标签（收件箱只显示已忽略、已处理和正在重试）。
+                expect(items.first.locator(".inbox-state")).to_be_hidden()
                 expect(items.first.locator(".inbox-original-body")).to_have_text("测试消息 52")
                 expect(items.first.get_by_role("button", name="抽日程")).to_have_count(0)
                 expect(items.first.get_by_role("button", name="删除")).to_have_count(0)
