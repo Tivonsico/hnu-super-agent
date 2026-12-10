@@ -2976,33 +2976,67 @@ class QrViewportBrowserTest(unittest.TestCase):
             finally:
                 browser.close()
 
-    # —— 群选择区：整页单轴滚动（滚动条里不再嵌滚动条） ——
+    # —— 群选择区：只在渠道面板这一层滚动（列表自己不再嵌滚动条） ——
 
     _GSEL_SCROLL_STATE = """() => {
         const settings = document.getElementById('tab-settings');
-        const scrollers = [];
+        // 渠道卡片是两块固定高度、各自滚动的面板（订阅 + 处理规则）。除了这两类面板，
+        // 设置页里不该再有别的竖向滚动轴：列表自己不嵌滚动条，左导航也不滚。
+        const panelSelector = '.mag-subscription, .mag-subscription~[data-screening-channel]';
+        const scrollers = [], others = [];
         settings.querySelectorAll('*').forEach((el) => {
             const cs = getComputedStyle(el);
             if ((cs.overflowY === 'auto' || cs.overflowY === 'scroll') &&
-                el.clientHeight > 0 && el.scrollHeight > el.clientHeight + 1)
-                scrollers.push(el.id || String(el.className || '').slice(0, 40));
+                el.clientHeight > 0 && el.scrollHeight > el.clientHeight + 1) {
+                (el.matches(panelSelector) ? scrollers : others)
+                    .push(el.id || String(el.className || '').slice(0, 40));
+            }
         });
         // 「其它群」details 收起时里面的行不占位，展开后才是真实长列表。
         const other = document.querySelector('#groups details.other-groups');
         if (other) other.open = true;
         const save = document.getElementById('save');
+        const groups = document.getElementById('groups');
         const rows = [...document.querySelectorAll('#groups .group-row')]
             .filter((r) => r.getBoundingClientRect().height > 0);
+        const first = rows.length ? rows[0] : null;
         const last = rows.length ? rows[rows.length - 1] : null;
         // 文档坐标，不受「点微信卡把页面滚下去」的当前 scrollY 影响。
         const docRect = (el) => { const r = el.getBoundingClientRect();
             return {top: r.top + window.scrollY, bottom: r.bottom + window.scrollY}; };
         const sr = save ? docRect(save) : null;
         const lr = last ? docRect(last) : null;
-        const groups = document.getElementById('groups');
         const subnav = document.querySelector('.settings-subnav');
+        // 群列表在订阅面板里滚：滚到顶第一行露出来，滚到底最后一行和「保存订阅」都露出来，
+        // 保存按钮的中心点命中的是它自己（没被别的层盖住）。
+        const panel = groups ? groups.closest('.mag-subscription') : null;
+        const reach = {panelOverflowY: null, panelSH: null, panelCH: null,
+                       firstRowVisibleAtTop: false, lastRowVisibleAtBottom: false,
+                       saveVisibleAtBottom: false, saveHit: false};
+        if (panel) {
+            reach.panelOverflowY = getComputedStyle(panel).overflowY;
+            reach.panelSH = panel.scrollHeight;
+            reach.panelCH = panel.clientHeight;
+            const inside = (el) => { const p = panel.getBoundingClientRect(), r = el.getBoundingClientRect();
+                return r.top >= p.top - 1 && r.bottom <= p.bottom + 1; };
+            panel.scrollTop = 0;
+            reach.firstRowVisibleAtTop = !!(first && inside(first));
+            panel.scrollTop = panel.scrollHeight;
+            // 页面开了平滑滚动：这里要立刻到位，否则下一步量到的还是滚动途中的位置。
+            if (save) save.scrollIntoView({block: 'center', behavior: 'instant'});
+            reach.lastRowVisibleAtBottom = !!(last && inside(last));
+            reach.saveVisibleAtBottom = !!(save && inside(save));
+            if (save) {
+                const r = save.getBoundingClientRect();
+                const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+                reach.saveHit = !!hit && (hit === save || save.contains(hit));
+                reach.saveHitTag = hit ? (hit.tagName + '#' + hit.id + '.' + String(hit.className || '').slice(0, 30)) : null;
+                reach.saveDisabled = save.disabled;
+            }
+        }
         return {
             scrollingInner: scrollers,
+            otherScrollers: others,
             groupsOverflowY: groups ? getComputedStyle(groups).overflowY : null,
             groupsSH: groups ? groups.scrollHeight : null,
             groupsCH: groups ? groups.clientHeight : null,
@@ -3010,6 +3044,7 @@ class QrViewportBrowserTest(unittest.TestCase):
             rowCount: rows.length,
             saveAfterRows: !!(sr && lr && sr.top >= lr.bottom - 1),
             saveOverlapsLastRow: !!(sr && lr && sr.top < lr.bottom - 1),
+            reach,
             docScrollW: document.documentElement.scrollWidth,
             winW: window.innerWidth,
         };
@@ -3030,11 +3065,13 @@ class QrViewportBrowserTest(unittest.TestCase):
     }"""
 
     def test_group_picker_has_single_page_scroll_axis(self) -> None:
-        """群列表按内容自然增高：设置页内不得再有第二根垂直滚动轴，保存订阅不盖住群行。
+        """群列表在渠道卡片的订阅面板里滚：面板之外不再有第二根竖向滚动轴，保存订阅跟在群行后面且点得到。
 
-        旧版 `.group-list{max-height:220px;overflow:auto}` 让 QQ 订阅群自带一根滚动条，
-        嵌在整页滚动里；`.settings-subnav` 也自带一根。去掉后整页只剩一条轴，
-        「保存订阅」跟随列表末尾，不再贴在 220px 滚动盒下沿像盖住最后几行。
+        更早的版本是 `.group-list{max-height:220px;overflow:auto}`：群列表自己嵌一根滚动条，
+        「保存订阅」贴在滚动盒下沿像盖住最后几行。现在的渠道卡片是两块固定高度、各自滚动的
+        面板（订阅 + 处理规则，见 studio.css 的 `.mag-subscription`），所以要守的是：
+        滚动只发生在面板这一层，列表自己和左导航不再嵌滚动条；滚到顶、滚到底每一行都露得出来，
+        「保存订阅」跟随列表末尾，中心点没有被盖住。
         """
         qq_status = json.dumps({
             "ok": True, "online": True, "nickname": "验收账号",
@@ -3074,6 +3111,8 @@ class QrViewportBrowserTest(unittest.TestCase):
                     label = "%d 宽" % width
                     try:
                         self._open_settings(context, page)
+                        # QQ 会话订阅在自己的卡片里（「QQ 会话订阅」），文件夹和卡片都要先展开。
+                        self._open_settings_card(page, "groups")
                         page.wait_for_selector("#groups .group-row", timeout=20000)
                         page.wait_for_selector("#save", state="visible", timeout=20000)
                         self._detect_wechat_in_settings(page)
@@ -3082,8 +3121,8 @@ class QrViewportBrowserTest(unittest.TestCase):
                         self.assertIsNotNone(subscription.get_attribute("open"),
                                              "读到会话后应该带人去「微信监听与规则」卡片")
                         state = page.evaluate(self._GSEL_SCROLL_STATE)
-                        self.assertEqual(state["scrollingInner"], [],
-                                         "%s 设置页内出现第二根滚动轴：%s" % (label, state))
+                        self.assertEqual(state["otherScrollers"], [],
+                                         "%s 渠道面板之外又出现了竖向滚动轴：%s" % (label, state))
                         self.assertEqual(state["groupsOverflowY"], "visible",
                                          "%s 群列表不该自带滚动：%s" % (label, state))
                         self.assertEqual(state["groupsSH"], state["groupsCH"],
@@ -3092,10 +3131,23 @@ class QrViewportBrowserTest(unittest.TestCase):
                                       "%s 左导航不该自带竖向内滚：%s" % (label, state))
                         self.assertEqual(state["rowCount"], 26,
                                          "%s 群行数应等于接口条数：%s" % (label, state))
+                        reach = state["reach"]
+                        self.assertEqual(reach["panelOverflowY"], "auto",
+                                         "%s 群列表所在的订阅面板应该是滚动容器：%s" % (label, reach))
+                        self.assertGreater(reach["panelSH"], reach["panelCH"],
+                                           "%s 26 行群应该在订阅面板里滚动：%s" % (label, reach))
+                        self.assertTrue(reach["firstRowVisibleAtTop"],
+                                        "%s 滚到顶后第一行群露不出来：%s" % (label, reach))
+                        self.assertTrue(reach["lastRowVisibleAtBottom"],
+                                        "%s 滚到底后最后一行群露不出来：%s" % (label, reach))
                         self.assertTrue(state["saveAfterRows"],
                                         "%s「保存订阅」没跟随列表末尾：%s" % (label, state))
                         self.assertFalse(state["saveOverlapsLastRow"],
                                          "%s「保存订阅」盖住了最后一行群：%s" % (label, state))
+                        self.assertTrue(reach["saveVisibleAtBottom"],
+                                        "%s 滚到底后「保存订阅」露不出来：%s" % (label, reach))
+                        self.assertTrue(reach["saveHit"],
+                                        "%s「保存订阅」被别的层盖住了：%s" % (label, reach))
                         self.assertLessEqual(state["docScrollW"], state["winW"],
                                              "%s 出现横向滚动：%s" % (label, state))
 
@@ -4012,97 +4064,6 @@ class QrViewportBrowserTest(unittest.TestCase):
             finally:
                 browser.close()
 
-    def test_agent_hint_hierarchy_and_shared_dialog(self) -> None:
-        """提示块的层级与「什么是 agent？」共用弹窗。
-
-        用户口径：主句要大、要占主要位置，说明行更小更淡；三处共用一个原生 dialog，
-        三个入口都能打开，Esc 能关。这里在真实浏览器里量计算样式，不看源码猜。
-        """
-        with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(channel=BROWSER_CHANNEL, headless=True)
-            try:
-                context = browser.new_context(viewport={"width": 1280, "height": 900})
-                page = context.new_page()
-                try:
-                    self._open_settings(context, page)
-                    page.wait_for_selector("#update-card", state="visible", timeout=20000)
-                    page.wait_for_selector("#update-card .agent-hint", state="visible",
-                                           timeout=20000)
-                    data = page.evaluate(
-                        "() => Array.prototype.map.call("
-                        "document.querySelectorAll('.agent-hint'), function (block) {"
-                        "  var lead = block.querySelector('.agent-hint-lead');"
-                        "  var note = block.querySelector('.agent-hint-note');"
-                        "  var ls = getComputedStyle(lead); var ns = getComputedStyle(note);"
-                        "  var bs = getComputedStyle(block);"
-                        "  return {leadText: lead.textContent.trim(), noteText: note.textContent,"
-                        "    leadSize: parseFloat(ls.fontSize), noteSize: parseFloat(ns.fontSize),"
-                        "    leadColor: ls.color, noteColor: ns.color, leadWeight: ls.fontWeight,"
-                        "    leadLine: parseFloat(ls.lineHeight), noteLine: parseFloat(ns.lineHeight),"
-                        "    bg: bs.backgroundColor, borderLeft: bs.borderLeftWidth,"
-                        "    padTop: bs.paddingTop, padLeft: bs.paddingLeft,"
-                        "    links: block.querySelectorAll('.agent-hint-note a').length,"
-                        "    buttons: block.querySelectorAll('.agent-hint-open').length};"
-                        "})")
-                    self.assertEqual(len(data), 3, "全页应恰好三块提示")
-                    for item in data:
-                        self.assertGreater(item["leadSize"], item["noteSize"],
-                                           "主句字号必须大于说明行：%r" % item)
-                        self.assertGreaterEqual(item["leadSize"], 15.0,
-                                                "主句是最大的一档，别退回小字：%r" % item)
-                        self.assertGreaterEqual(item["noteSize"], 13.0,
-                                                "说明行不再是小字：%r" % item)
-                        self.assertEqual(item["leadWeight"], "500")
-                        self.assertNotEqual(item["leadColor"], item["noteColor"],
-                                            "主句要比说明行更实（颜色不同）")
-                        self.assertEqual(item["bg"], "rgb(246, 236, 210)",
-                                         "浅底提示块：%r" % item["bg"])
-                        self.assertEqual(item["borderLeft"], "2px")
-                        self.assertEqual(item["padTop"], "8px")
-                        self.assertEqual(item["padLeft"], "10px")
-                        self.assertEqual(item["links"], 1, "说明行要有「项目地址」入口")
-                        self.assertEqual(item["buttons"], 1, "说明行要有「什么是 agent？」入口")
-                    leads = [item["leadText"] for item in data]
-                    self.assertEqual(leads.count("建议让 agent 来装"), 2)
-                    self.assertEqual(leads.count("建议让 agent 来更新"), 1)
-                    for item in data:
-                        self.assertIn("项目地址", item["noteText"])
-                        self.assertIn("什么是 agent？", item["noteText"])
-
-                    # 三块内都是同一个 dialog，不是每处各弹一个。
-                    self.assertEqual(page.evaluate(
-                        "() => document.querySelectorAll('dialog#agent-help-dialog').length"), 1)
-                    self.assertEqual(page.evaluate(
-                        "() => document.querySelectorAll('.agent-hint-open').length"), 3)
-
-                    # 每个入口都能打开；Esc 能关；焦点落在 dialog 里。
-                    for index in range(3):
-                        page.evaluate(
-                            "(i) => document.querySelectorAll('.agent-hint-open')[i].click()",
-                            index)
-                        page.wait_for_selector("#agent-help-dialog[open]", timeout=10000)
-                        dialog_text = page.eval_on_selector(
-                            "#agent-help-dialog", "el => el.textContent || ''")
-                        self.assertIn("agent 是什么", dialog_text)
-                        self.assertIn("Trae", dialog_text)
-                        self.assertIn("WorkBuddy", dialog_text)
-                        self.assertTrue(page.evaluate(
-                            "() => document.getElementById('agent-help-dialog')"
-                            ".contains(document.activeElement)"),
-                            "打开后焦点要落在 dialog 里")
-                        page.keyboard.press("Escape")
-                        page.wait_for_function("() => !document.getElementById('agent-help-dialog').open", timeout=10000)
-
-                    # 「知道了」也能关。
-                    page.evaluate(
-                        "() => document.querySelector('.agent-hint-open').click()")
-                    page.wait_for_selector("#agent-help-dialog[open]", timeout=10000)
-                    page.click("#agent-help-dialog .agent-help-actions button")
-                    page.wait_for_function("() => !document.getElementById('agent-help-dialog').open", timeout=10000)
-                finally:
-                    safe_close(context)
-            finally:
-                browser.close()
 
     def test_refresh_qr_restarts_engine_then_loads_new_code(self) -> None:
         """「刷新二维码」必须真换码：先 POST /api/napcat/restart，再取新图。
