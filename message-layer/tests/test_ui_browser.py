@@ -43,7 +43,7 @@ from noticehub.platform.config import Settings  # noqa: E402
 from noticehub.web.webapp import SESSION_COOKIE_NAME, TaskWebServer  # noqa: E402
 from tests import (  # noqa: E402
     harden, isolate_browser_temp_env, open_authed_page, restore_browser_temp_env,
-    scroll_into_view, wait_for_page_settled, open_settings, safe_close,
+    scroll_into_view, wait_for_page_settled, open_settings, open_settings_card, safe_close,
 )
 
 # 浏览器通道：CI 的 Windows runner 预装 Edge，用 msedge；macOS 本地没有 Edge，
@@ -218,7 +218,16 @@ class QrViewportBrowserTest(unittest.TestCase):
         Image.new("RGB", (64, 64), "white").save(buffer, format="PNG")
         route.fulfill(status=200, content_type="image/png", body=buffer.getvalue())
 
+    def _use_hosting_mode(self) -> None:
+        """切到托管（shell）模式：「连接 QQ」卡片的引擎行、启动按钮和二维码只在这一模式下显示。
+
+        Settings 默认是 framework 模式（主链路走 NapCat 的 OneBot 上报），那一下这些控件整块不显示。
+        页面按请求时的设置渲染，所以要在打开页面前切。
+        """
+        self.server.settings.napcat_mode = "shell"
+
     def test_qr_box_renders_inside_viewport(self) -> None:
+        self._use_hosting_mode()
         trace_path = os.path.join(self.artifact_dir, "trace.zip") if self.artifact_dir else ""
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(channel=BROWSER_CHANNEL, headless=True)
@@ -232,9 +241,10 @@ class QrViewportBrowserTest(unittest.TestCase):
                 try:
                     # nowiz=1：跳过「选择要接入的平台」首装向导（page.html:3496 openWizard
                     # 里 nowiz=1 直接 return），否则模态框会盖住整页拦截点击。
+                    # QQ 接入在「设置」页签的「连接 QQ」卡片里：切过去，把文件夹和卡片展开再找这些元素。
                     open_authed_page(context, page, self.base, TOKEN)
-                    # 新 UI：QQ 接入在「设置」页签里，先切过去再找这些元素。
                     open_settings(page)
+                    open_settings_card(page, "qq")
                     # ① 装了没启动：容器在、图片隐藏、主按钮是「启动引擎并显示二维码」（#go）。
                     page.wait_for_selector("#qrbox", state="visible", timeout=15000)
                     page.wait_for_selector("#go", state="visible", timeout=15000)
@@ -318,6 +328,7 @@ class QrViewportBrowserTest(unittest.TestCase):
         """
         posts: list = []
         state = {"mode": "ok"}
+        self._use_hosting_mode()
 
         def connect_stub(route) -> None:
             posts.append(route.request.method)
@@ -350,6 +361,7 @@ class QrViewportBrowserTest(unittest.TestCase):
                     try:
                         open_authed_page(context, page, self.base, TOKEN)
                         open_settings(page)
+                        open_settings_card(page, "qq")
                         page.wait_for_selector("#napcat-connect", state="visible", timeout=15000)
                         # 一个区域只留一个主行动：安装/启动/刷新全收起，重启留作次按钮。
                         for hidden_id in ("#auto-setup", "#go", "#refresh-qr"):
@@ -1407,10 +1419,15 @@ class QrViewportBrowserTest(unittest.TestCase):
                         # 而裸的 page.click 会被首启引导/通知浮层在命中判定与派发之间抢走
                         # （CI 上实测过一次设置页始终 hidden，同 commit 别的轮次全绿）。
                         open_settings(page)
+                        # 「服务端口」这一行在「服务状态」卡片里收起的「运行详情」小节中。
+                        open_settings_card(page, "health")
+                        self._open_inner_details(page, "#rail-health details.settings-extra")
                         if case == "missing":
-                            # 老后端：这一行整行不出现（别的行照旧）。
-                            page.wait_for_selector('[data-setting-anchor="runtime"] h2', timeout=15000)
-                            page.wait_for_timeout(400)
+                            # 老后端：这一行整行不出现（别的行照旧）。先等恒在的三行画出来再数，
+                            # 否则面板还没渲染时数到 0 也会误以为通过。
+                            page.wait_for_function(
+                                "() => document.querySelectorAll('#rail-runtime-values .kv').length >= 3",
+                                timeout=15000)
                             self.assertEqual(
                                 page.evaluate("() => document.querySelectorAll('.kv[data-row=\"web-port\"]').length"),
                                 0, "字段缺失时不该显示这一行")
@@ -1957,16 +1974,17 @@ class QrViewportBrowserTest(unittest.TestCase):
             platforms = {key: {"configured": True, "status": "ok", "headline": "", "action": None}
                          for key in ("qq", "wechat", "dingtalk", "chaoxing", "push", "llm")}
             return {"ok": True, "platforms": platforms}
+        # 体检只列后端标了 needs_attention 的平台（没启用的可选渠道不再提醒），且只读 headline / action。
         return {"ok": True, "platforms": {
-            "qq": {"configured": False, "status": "ok", "engine_state": "running",
+            "qq": {"configured": False, "status": "ok", "engine_state": "running", "needs_attention": True,
                    "headline": "NapCat 在跑，但它的 OneBot 接口没连上",
                    "action": {"kind": "api", "label": "帮我连上它",
                               "target": "/api/napcat/connect", "hint": ""}},
-            "wechat": {"configured": False, "status": "ok",
+            "wechat": {"configured": False, "status": "ok", "needs_attention": True,
                        "headline": "微信接入还没打开",
                        "action": {"kind": "panel", "label": "去打开微信接入",
                                   "target": "wechat-settings-card", "hint": ""}},
-            "dingtalk": {"configured": False, "status": "ok",
+            "dingtalk": {"configured": False, "status": "ok", "needs_attention": True,
                          "headline": "钉钉还没填 AppKey",
                          "action": {"kind": "manual", "label": "看怎么填",
                                     "target": "", "hint": self.CHECKUP_HINT}},
@@ -1976,7 +1994,7 @@ class QrViewportBrowserTest(unittest.TestCase):
         }}
 
     def test_setup_checkup_opens_in_notice_modal(self) -> None:
-        """「还有 N 项没配好」不再占页头横幅：通知卡点开体检弹窗。
+        """需要处理的渠道不占页头横幅：铃铛里的「渠道连接提醒」通知卡点开体检弹窗。
 
         每行 = 平台名 + 后端给的 headline + 一个动作按钮：panel 跳对卡片、api 真发 POST、
         manual 原文展开可选中复制；全部配好时连通知卡都不出现，不留空壳。
@@ -2016,8 +2034,11 @@ class QrViewportBrowserTest(unittest.TestCase):
                         page.wait_for_selector(
                             '#notice-stack [data-notice-id="setup-checkup"]',
                             state="visible", timeout=20000)
-                        self.assertIn("还有 3 项没配好",
-                                      page.inner_text('#notice-stack [data-notice-id="setup-checkup"]'))
+                        # 通知卡现在是标题「渠道连接提醒」加需要处理的平台名单，不再写「还有 N 项」。
+                        notice_text = page.inner_text('#notice-stack [data-notice-id="setup-checkup"]')
+                        self.assertIn("渠道连接提醒", notice_text)
+                        self.assertEqual([name for name in ("QQ", "微信", "钉钉", "学习通", "推送", "AI")
+                                          if name in notice_text], ["QQ", "微信", "钉钉"], notice_text)
                         # 点卡开体检弹窗（与「查看」按钮等价）。
                         page.click('#notice-stack [data-notice-id="setup-checkup"]')
                         page.wait_for_selector("#notice-modal .setup-checkup-row",
@@ -2045,13 +2066,9 @@ class QrViewportBrowserTest(unittest.TestCase):
                             self.assertIn(self.CHECKUP_HINT, page.inner_text(dingtalk_hint))
                             page.click(dingtalk_act)
                             page.wait_for_selector(dingtalk_hint, state="hidden", timeout=15000)
-                            # panel：切到设置页签，焦点落在微信卡上
-                            page.click('.setup-checkup-row[data-platform="wechat"] .setup-checkup-act')
-                            page.wait_for_function(
-                                "() => document.activeElement && document.activeElement.id === 'wechat-settings-card'",
-                                timeout=15000)
-                            self.assertFalse(page.is_hidden("#tab-settings"), "panel 动作应已切到设置页签")
-                            # api：真发 POST；成功后按钮恢复可点
+                            # api：真发 POST；成功后按钮恢复可点。
+                            # 这一步要排在 panel 之前：panel 动作会关掉体检弹窗再跳去设置页，
+                            # 之后弹窗里的按钮就不在了。
                             page.click('.setup-checkup-row[data-platform="qq"] .setup-checkup-act')
                             page.wait_for_function(
                                 "() => document.querySelector('.setup-checkup-row[data-platform=\"qq\"] .setup-checkup-act').disabled === false",
@@ -2062,6 +2079,12 @@ class QrViewportBrowserTest(unittest.TestCase):
                             while not posts and time.monotonic() < deadline:
                                 page.wait_for_timeout(50)
                             self.assertEqual(posts, ["POST " + self.base + "/api/napcat/connect"], posts)
+                            # panel：切到设置页签，焦点落在微信卡上
+                            page.click('.setup-checkup-row[data-platform="wechat"] .setup-checkup-act')
+                            page.wait_for_function(
+                                "() => document.activeElement && document.activeElement.id === 'wechat-settings-card'",
+                                timeout=15000)
+                            self.assertFalse(page.is_hidden("#tab-settings"), "panel 动作应已切到设置页签")
                     finally:
                         safe_close(context)
 
@@ -2391,6 +2414,7 @@ class QrViewportBrowserTest(unittest.TestCase):
                          for key in ('wechat', 'dingtalk', 'chaoxing', 'push', 'llm')}
             platforms['qq'] = {
                 'configured': False, 'status': 'ok', 'engine_state': 'installed_not_running',
+                'needs_attention': True,
                 'headline': '引擎装好了，但没启动',
                 'action': {'kind': 'panel', 'label': '去启动引擎', 'target': 'qq', 'hint': ''},
             }
@@ -2755,36 +2779,22 @@ class QrViewportBrowserTest(unittest.TestCase):
         };
     }"""
 
-    def _open_settings_folder(self, page, group: str) -> None:
-        """展开设置页的一个文件夹（「渠道与规则」这种分组），走的是用户看得到的那条路。
-
-        分组是 section.settings-group。磁贴外观下，没展开的分组整组卡片都不显示，
-        里面的卡片要能点到，得先点它自己的文件夹按钮。文件夹按钮点一下展开、
-        再点一下收起，所以先看 aria-expanded 再决定点不点。
-        文件夹按钮是 settings.js 建完面板后由 magnet-pages.js 补上的，定位会自动等它出现。
-        """
-        folder = page.locator('#tab-settings .settings-group[data-group="%s"] > .mag-folder-button' % group)
-        if folder.count() != 1:
-            return
-        if folder.get_attribute("aria-expanded") != "true":
-            folder.click()
-        expanded = page.locator('#tab-settings .settings-group[data-group="%s"]' % group)
-        expect(expanded).to_have_class(re.compile(r"\bmag-expanded\b"))
-
     def _open_settings_card(self, page, anchor: str) -> None:
-        """展开一张设置卡片：卡片是 section[data-setting-anchor] 里的 details.settings-card。
+        """展开一张设置卡片：先展开它所在的文件夹，再点卡片自己的 summary（见 tests.open_settings_card）。"""
+        open_settings_card(page, anchor)
 
-        卡片外面还包着一层文件夹（分组），文件夹没收开时卡片和它的 summary 都不显示，
-        所以先把卡片所在的文件夹展开，再点卡片自己的 summary。
-        """
-        card = page.locator('[data-setting-anchor="%s"] > details.settings-card' % anchor)
-        expect(card).to_have_count(1)
-        group = card.evaluate("el => (el.closest('.settings-group') || {}).dataset ? el.closest('.settings-group').dataset.group : ''")
-        if group:
-            self._open_settings_folder(page, group)
-        if card.get_attribute("open") is None:
-            card.locator(":scope > summary").click()
-        expect(card).to_have_attribute("open", "")
+    def _open_inner_details(self, page, selector: str) -> None:
+        """展开卡片里再折叠一层的小节：公网通道、推送通道、运行详情这种 details。"""
+        details = page.locator(selector)
+        expect(details).to_have_count(1)
+        if details.get_attribute("open") is None:
+            details.locator(":scope > summary").click()
+        expect(details).to_have_attribute("open", "")
+
+    def _open_tunnel_card(self, page) -> None:
+        """公网通道卡在「手机通知」文件夹的「用手机 App 看工单」卡片里，还折在「外网」小节里面。"""
+        open_settings_card(page, "mobile")
+        self._open_inner_details(page, "#sync-public-block")
 
     def _wechat_status_stub(self, **overrides):
         """/api/wechat/status 的固定应答。默认按「本机能自动取密钥、还没填」回，让用例不依赖跑在哪台机器上。"""
@@ -3247,6 +3257,7 @@ class QrViewportBrowserTest(unittest.TestCase):
                 page.route("**/api/settings", settings_stub)
                 try:
                     self._open_settings(context, page)
+                    self._open_settings_card(page, "push")
                     # 有的通道默认折叠着：先全部展开，让 fill 能点到真实可见的输入框。
                     page.evaluate(
                         "() => document.querySelectorAll('#push-settings details')"
@@ -3838,11 +3849,12 @@ class QrViewportBrowserTest(unittest.TestCase):
                     open_authed_page(context, page, self.base, TOKEN)
                     page.set_default_timeout(15000)
                     open_settings(page)
+                    self._open_tunnel_card(page)
                     page.wait_for_selector("#tunnel-card", state="visible", timeout=15000)
                     page.wait_for_selector("#tunnel-close", state="visible", timeout=15000)
                     # Cloudflare 通道：地址每次重启都会变，必须是显眼的琥珀提醒。
                     self.assertEqual(page.locator("#tunnel-provider-cloudflare").get_attribute("aria-pressed"), "true")
-                    self.assertIn("这个地址每次重启会变", page.locator("#tunnel-card").inner_text())
+                    self.assertIn("重启后会更换", page.locator("#tunnel-card").inner_text())
                     # 第一次单击只是进入确认态：不发请求、按钮变确认文案。
                     page.click("#tunnel-close")
                     self.assertEqual(page.locator("#tunnel-close").inner_text(), "确认关闭？（4 秒内再点一次）")
@@ -3855,7 +3867,8 @@ class QrViewportBrowserTest(unittest.TestCase):
                     self.assertEqual(state["calls"], 1)
                     card_text = page.locator("#tunnel-card").inner_text()
                     self.assertIn("开通公网", card_text)
-                    self.assertIn("第一次会下载约 19 MB", card_text)
+                    # 卡片现在不写下载包的大小，只说明第一次开通会下载连接组件。
+                    self.assertIn("首次开通时会下载", card_text)
                     self.assertNotIn("example-node.ts.net", card_text,
                                      "关闭后卡片还挂着旧公网地址")
                 finally:
@@ -3912,6 +3925,7 @@ class QrViewportBrowserTest(unittest.TestCase):
                     open_authed_page(context, page, self.base, TOKEN)
                     page.set_default_timeout(15000)
                     open_settings(page)
+                    self._open_tunnel_card(page)
                     page.wait_for_selector("#tunnel-provider-tailscale", state="visible", timeout=15000)
                     # 第一下只提示后果：不存设置、高亮不动。
                     page.click("#tunnel-provider-tailscale")
@@ -3929,7 +3943,7 @@ class QrViewportBrowserTest(unittest.TestCase):
                     self.assertEqual(state["posted"], [{"tunnel_provider": "tailscale"}])
                     card_text = page.locator("#tunnel-card").inner_text()
                     self.assertIn("用 Tailscale 开通", card_text)
-                    self.assertIn("要登录一次账号", card_text)
+                    self.assertIn("电脑需安装并登录 Tailscale", card_text)
                 finally:
                     safe_close(context)
             finally:
@@ -3941,7 +3955,7 @@ class QrViewportBrowserTest(unittest.TestCase):
         只有「开通中」才轮询：这里靠 GET 次数 >= 3 证明间隔轮询真的跑起来了
         （首次加载 1 次 + 点开通后立即 1 次，第 3 次只能来自定时器）。
         """
-        state = {"gets": 0, "start": None}
+        state = {"gets": 0, "start": None, "release": False}
 
         def tunnel_stub(route):
             if route.request.method == "POST" and "/api/tunnel/start" in route.request.url:
@@ -3950,7 +3964,10 @@ class QrViewportBrowserTest(unittest.TestCase):
                               body=json.dumps({"ok": True, "provider": "cloudflare", "state": "downloading"}))
                 return
             state["gets"] += 1
-            ready = state["gets"] >= 3
+            # 放行之后、且至少查过 3 次才就绪：前两次之外的那次只能来自 2 秒定时器。
+            # 把文件夹、卡片、小节一层层点开要花时间，不设放行的话，慢一点的机器上
+            # 还没验完「开通中」卡片就已经换成地址了。
+            ready = state["release"] and state["gets"] >= 3
             payload = {
                 "ok": True, "provider": "cloudflare",
                 "state": "ready" if ready else "downloading",
@@ -3978,16 +3995,18 @@ class QrViewportBrowserTest(unittest.TestCase):
                     open_authed_page(context, page, self.base, TOKEN)
                     page.set_default_timeout(15000)
                     open_settings(page)
+                    self._open_tunnel_card(page)
                     page.wait_for_selector("#tunnel-start", state="visible", timeout=15000)
                     self.assertTrue(page.locator("#tunnel-start").is_disabled(),
                                     "开通中的按钮还能点")
                     self.assertIn("正在开通…", page.locator("#tunnel-start").inner_text())
                     self.assertIn("正在下载通道程序…", page.locator("#tunnel-card").inner_text())
                     # 不用点任何按钮：定时器自己查到 ready，卡片换成地址。
+                    state["release"] = True
                     page.wait_for_selector("#tunnel-close", state="visible", timeout=15000)
                     self.assertGreaterEqual(state["gets"], 3, "没有按 2 秒间隔继续查状态")
                     self.assertIsNone(state["start"], "开通中不该再发开通请求")
-                    self.assertIn("这个地址每次重启会变", page.locator("#tunnel-card").inner_text())
+                    self.assertIn("重启后会更换", page.locator("#tunnel-card").inner_text())
                 finally:
                     safe_close(context)
             finally:
@@ -4097,6 +4116,7 @@ class QrViewportBrowserTest(unittest.TestCase):
         posts: list = []
         bodies: list = []
         state = {"fail": False}
+        self._use_hosting_mode()
 
         def restart_stub(route) -> None:
             posts.append(route.request.method)
@@ -4121,6 +4141,7 @@ class QrViewportBrowserTest(unittest.TestCase):
                     self.napcat_running = True
                     open_authed_page(context, page, self.base, TOKEN)
                     open_settings(page)
+                    open_settings_card(page, "qq")
                     page.wait_for_selector("#refresh-qr", state="visible", timeout=20000)
                     # 初次 checkSetup() 已经跑过 refreshQrIfStale() → 无参 refreshQr()。
                     # 那时不该有 restart，否则就是每 5 秒自动重启引擎。
