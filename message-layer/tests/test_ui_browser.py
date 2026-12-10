@@ -920,42 +920,95 @@ class QrViewportBrowserTest(unittest.TestCase):
                 safe_close(context)
                 browser.close()
 
-    def test_workbench_toolbar_hides_and_merges_without_losing_the_source(self) -> None:
-        store = self.server.store
-        store.insert_message(msg_id="qq:origin", group_id="class", content="命中的完整原话", source="onebot")
-        source_id = store.upsert_task(task_key="qq:origin", summary="来源工单")
-        target_id = store.upsert_task(task_key="target", summary="目标工单")
+    def test_workbench_toolbar_archives_and_merges_without_losing_the_source(self) -> None:
+        """执行工单的工具栏：归档、移出归档、合并之后，两头都能从这一头走到那一头；原始消息在收件箱看得到。
+        执行工单没有截止时间（执行宿主给的 deadline 恒为空），「修改截止时间」只属于早已不上这一页的本地任务。"""
+        now = datetime.datetime.now(datetime.timezone.utc)
+        package = self.server.store.submit_frontend_package(
+            {"kind": "new_task", "operation_id": "origin", "text": "命中的完整原话"}, now)["package_ref"]["id"]
+        stamp = now.isoformat()
+
+        def ticket(ticket_id, title):
+            return {"ticket_id": ticket_id, "title": title, "description": {"text": title, "visible": 1},
+                    "created_at": stamp, "package_refs": [], "note_refs": [], "nodes": []}
+
+        source, target = ticket("S", "来源工单"), ticket("T", "目标工单")
+        source["package_refs"].append(package)
+        source["nodes"].append({"node_id": "S/1", "kind": "requirement", "text": "核对原话", "created_at": stamp,
+                                "refs": [{"kind": "package", "id": package}]})
+        tickets = {"S": source, "T": target}
+        merges = []
+
+        def handle(route):
+            args = route.request.post_data_json
+            merges.append(args)
+            # 执行宿主合并之后：来源工单并出（不再显示），目标工单记下并入了谁。
+            for item, kind, other in ((source, "merge_out", "T"), (target, "merge_in", "S")):
+                item["nodes"].append({"node_id": f"{item['ticket_id']}/{len(item['nodes']) + 1}", "kind": kind,
+                                      "text": "", "created_at": stamp,
+                                      "refs": [{"kind": "operation", "id": args["operation_id"]},
+                                               {"kind": "ticket", "id": other}]})
+            source["description"]["visible"] = 0
+            route.fulfill(json={**args, "ticket_id": args["target_ticket_id"], "code": "ACCEPTED"})
+
         with sync_playwright() as runner:
             browser = runner.chromium.launch(channel=BROWSER_CHANNEL, headless=True)
             context = browser.new_context(viewport={"width": 1280, "height": 900})
             page = context.new_page()
             try:
+                page.route("**/api/execution/status", lambda r: r.fulfill(json={"configured": True}))
+                page.route("**/api/tickets", lambda r: r.fulfill(json={"code": "OK", "items": [
+                    {"ticket": item, "available_package_ids": [package]} for item in tickets.values()]}))
+                page.route("**/api/tickets/*", lambda r: r.fulfill(json={
+                    "code": "OK", "ticket": tickets[r.request.url.rsplit("/", 1)[1]],
+                    "available_package_ids": [package]}))
+                page.route("**/api/tickets/actions", handle)
                 open_authed_page(context, page, self.base, TOKEN)
-                page.locator(".wb-filters").get_by_role("button", name="全部").click()
-                queue = page.locator(".wb-list")
-                detail = page.locator(".wb-detail")
-                queue.get_by_role("button", name="来源工单").click()
-                for action in ("补充工单", "合并工单至", "停止工单", "隐藏工单"):
+                card = page.locator(".mag-open", has_text="来源工单")
+                detail = page.locator(".mag-expanded-ticket .wb-detail")
+                filters = page.locator(".mag-controls")
+
+                def open_source(tab):
+                    page.locator(f'.mag-controls [data-filter="{tab}"]').click()
+                    card.click()
+                    expect(detail.get_by_role("heading", name="来源工单")).to_be_visible()
+
+                open_source("all")
+                for action in ("补充工单", "归档"):
                     expect(detail.get_by_role("button", name=action, exact=True)).to_be_visible()
                 detail.get_by_role("button", name="更多操作").click()
-                expect(detail.get_by_role("button", name="修改截止时间")).to_be_visible()
-                detail.get_by_role("button", name="查看原始消息").click()
-                detail.get_by_role("link", name="在收件箱查看原消息包").click()
+                for action in ("合并工单至", "停止工单"):
+                    expect(detail.get_by_role("button", name=action, exact=True)).to_be_visible()
+                detail.get_by_role("link", name="查看原始消息").click()
                 expect(page.locator("#inbox-items .inbox-original-body")).to_have_text("命中的完整原话")
+                self.assertEqual(merges, [])
+
+                # 归档之后从「全部」里消失，但在「归档」里找得回来，也能移出归档。
                 page.locator("#tab-tasks-button").click()
-                queue.get_by_role("button", name="来源工单").click()
-                detail.get_by_role("button", name="隐藏工单", exact=True).click()
-                expect(queue.get_by_role("button", name="来源工单")).to_have_count(0)
-                page.get_by_role("button", name="归档工单").click()
-                queue.get_by_role("button", name="来源工单").click()
-                detail.get_by_role("button", name="恢复显示").click()
-                detail.get_by_role("button", name="合并工单至").click()
-                page.get_by_label("目标工单").select_option(str(target_id))
+                filters.locator('[data-filter="all"]').click()
+                card.click()
+                detail.get_by_role("button", name="归档", exact=True).click()
+                expect(card).to_have_count(0)
+                open_source("archive")
+                detail.get_by_role("button", name="移出归档", exact=True).click()
+                expect(card).to_have_count(0)
+                open_source("all")
+
+                # 合并进目标工单之后，从任一头都能走到另一头。
+                detail.get_by_role("button", name="更多操作").click()
+                detail.get_by_role("button", name="合并工单至", exact=True).click()
+                # 首页磁贴上「置顶这件事 · 目标工单」的按钮也带这几个字，所以只在对话框里找。
+                page.locator(".wb-dialog:visible").get_by_label("目标工单").select_option("T")
                 page.get_by_role("button", name="确认合并").click()
-                expect(detail.get_by_role("button", name=f"查看关联工单 {source_id}")).to_be_visible()
-                detail.get_by_role("button", name=f"查看关联工单 {source_id}").click()
-                expect(detail.get_by_role("button", name=f"查看关联工单 {target_id}")).to_be_visible()
+                expect(page.locator(".wb-dialog:visible")).to_have_count(0)
+                open_source("archive")
+                detail.get_by_role("button", name="打开合并后的工单").click()
+                expect(detail.get_by_role("button", name="查看并入的工单")).to_be_visible()
+                detail.get_by_role("button", name="查看并入的工单").click()
+                expect(detail.get_by_role("button", name="打开合并后的工单")).to_be_visible()
                 expect(detail.get_by_text("工单资料", exact=True)).to_have_count(0)
+                self.assertEqual([(item["operation"], item["source_ticket_id"], item["target_ticket_id"])
+                                  for item in merges], [("merge", "S", "T")])
             finally:
                 safe_close(context)
                 browser.close()
@@ -971,14 +1024,17 @@ class QrViewportBrowserTest(unittest.TestCase):
                         "ok": True, "today": [], "week": [], "later": [],
                         "done": [], "candidates": [], "stats": {},
                     }))
+                    # 没接执行宿主时，「新事务」走的是手动添加消息。
+                    page.route("**/api/execution/status", lambda route: route.fulfill(json={"configured": False}))
                     open_authed_page(context, page, self.base, TOKEN)
-                    page.locator("#tab-tasks #calendar-panel").wait_for()
+                    page.wait_for_selector(".concept-workspace .mag-controls", timeout=20000)
                     for button in ("rail-copy-today", "rail-export-ics", "rail-show-qr", "tasks-clear-done", "rail-top"):
                         self.assertEqual(page.locator("#" + button).count(), 0, button)
                     for stat in ("stat-open", "stat-overdue", "stat-done"):
                         self.assertEqual(page.locator("#" + stat).count(), 0, stat)
                     self.assertEqual(page.get_by_text("今天没有需要处理的事项").count(), 0)
-                    page.locator("#wb-new").click()
+                    # 页头那个「＋ 添加消息」在磁贴首页看不见了，入口是磁贴区右上角的「＋ 新事务」（它点的还是 #wb-new）。
+                    page.locator(".concept-workspace").get_by_role("button", name="＋ 新事务").click()
                     expect(page.locator("#inbox-add-form")).to_be_visible()
                 finally:
                     safe_close(context)
