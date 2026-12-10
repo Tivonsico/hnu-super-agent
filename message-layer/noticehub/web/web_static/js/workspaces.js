@@ -224,12 +224,34 @@
   }
 
   const searchTools = wb.querySelector('.wb-search').cloneNode(true);
+  searchTools.classList.add('mag-search');
+  searchTools.id = 'mag-ticket-search-panel';
+  searchTools.hidden = true;
   const searchField = searchTools.querySelector('input');
   const channelField = searchTools.querySelector('select');
   searchField.id = 'mag-ticket-search';
   channelField.id = 'mag-ticket-channel';
+  let searchOpen = false;
+  let searchToggle = null;
   const ticketRegion = element('div');
   surface.append(searchTools, ticketRegion);
+  function searchIsActive() {
+    return Boolean(searchField.value.trim() || channelField.value);
+  }
+  function updateSearchToggle() {
+    if (!searchToggle) return;
+    searchToggle.dataset.active = String(searchIsActive());
+    searchToggle.setAttribute('aria-expanded', String(searchOpen));
+    searchToggle.setAttribute('aria-label', searchOpen ? '收起工单搜索' : '搜索工单');
+    const label = searchToggle.querySelector('.mag-search-label');
+    if (label) label.textContent = searchOpen ? '收起' : '搜索';
+  }
+  function setSearchOpen(open) {
+    searchOpen = Boolean(open);
+    searchTools.hidden = !searchOpen;
+    updateSearchToggle();
+    if (searchOpen) searchField.focus();
+  }
   function updateSearch() {
     visibleCount = 5;
     const orders = matchingOrders();
@@ -239,9 +261,22 @@
     }
     const grid = ticketRegion.querySelector('.mag-grid');
     if (grid) grid.replaceWith(ticketGrid(orders));
+    updateSearchToggle();
   }
   searchField.addEventListener('input', updateSearch);
   channelField.addEventListener('change', updateSearch);
+  searchField.addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    if (searchIsActive()) {
+      searchField.value = '';
+      channelField.value = '';
+      updateSearch();
+    } else if (searchOpen) {
+      setSearchOpen(false);
+      searchToggle?.focus();
+    }
+  });
   function matchingOrders() {
     return api.deskOrders(filter === 'archive', searchField.value.trim().toLocaleLowerCase(), channelField.value);
   }
@@ -249,11 +284,23 @@
   let visibleCount=5;
   function renderMagnets(orders,records){
     const header=greetingHeader();
-    const controls=element('nav','mag-controls');controls.setAttribute('aria-label','磁贴筛选');
+    const controls=element('nav','mag-controls');controls.setAttribute('aria-label','工单筛选与搜索');
     for(const [key,label] of [['all','全部'],['wait','等我处理'],['active','进行中'],['done','已完成'],['archive','归档']]){
       const b=button('',label,()=>{expanded=null;nativeGrid.append(nativeDetail);visibleCount=5;filter=key;refresh(true);surface.querySelector('[data-filter="'+key+'"]').focus();});
       b.dataset.filter=key;b.setAttribute('aria-pressed',String(filter===key));controls.append(b);
     }
+    searchToggle=button('mag-search-toggle','',()=>setSearchOpen(!searchOpen));
+    searchToggle.setAttribute('aria-controls',searchTools.id);
+    const searchIcon=document.createElementNS('http://www.w3.org/2000/svg','svg');
+    searchIcon.setAttribute('viewBox','0 0 24 24');searchIcon.setAttribute('aria-hidden','true');searchIcon.setAttribute('focusable','false');
+    const lens=document.createElementNS('http://www.w3.org/2000/svg','circle');
+    lens.setAttribute('cx','10.5');lens.setAttribute('cy','10.5');lens.setAttribute('r','6.5');
+    const handle=document.createElementNS('http://www.w3.org/2000/svg','path');
+    handle.setAttribute('d','m15.5 15.5 4.25 4.25');searchIcon.append(lens,handle);
+    searchToggle.append(searchIcon,element('span','mag-search-label','搜索'));
+    controls.append(searchToggle);
+    searchTools.hidden=!searchOpen;
+    updateSearchToggle();
     const activity=element('div','mag-ledger');
     activity.append(monthPanel(records),projectPanel(records));
     surface.querySelector('.mag-greeting')?.remove();
