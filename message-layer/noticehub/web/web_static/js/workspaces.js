@@ -34,7 +34,7 @@
   refreshHealth();
 
   wb.dataset.conceptView="home";
-  const captions = {blocked:'等补充',review:'待确认',interrupted:'待接续',completed:'已完成'};
+  const captions = {blocked:'等补充',review:'待确认',interrupted:'待接续',completed:'已完成',terminated:'已终止',merged:'已并出',hidden:'已隐藏',ignored:'已忽略'};
   const dateFmt = new Intl.DateTimeFormat('zh-CN',{month:'long',day:'numeric',weekday:'long'});
   const read = k => storedPreference('sd-concept-'+k) || '';
   const save = (k,v) => { try {localStorage.setItem('sd-concept-'+k,v);} catch {} };
@@ -67,9 +67,72 @@
   const period = new Date();
   let selectedDay = '', lastToday = dayKey(period);
 
+  const quotes = [
+    "业精于勤，荒于嬉；行成于思，毁于随。——韩愈",
+    "锲而不舍，金石可镂。——荀子",
+    "静以修身，俭以养德。非淡泊无以明志，非宁静无以致远。——诸葛亮",
+    "路漫漫其修远兮，吾将上下而求索。——屈原",
+    "博学之，审问之，慎思之，明辨之，笃行之。——《礼记》",
+    "少壮不努力，老大徒伤悲。——《长歌行》",
+    "天行健，君子以自强不息。——《周易》",
+    "纸上得来终觉浅，绝知此事要躬行。——陆游",
+    "问渠那得清如许？为有源头活水来。——朱熹",
+    "学而不思则罔，思而不学则殆。——孔子",
+    "愿中国青年都摆脱冷气，只是向上走。——鲁迅",
+    "板凳要坐十年冷，文章不写一句空。——范文澜",
+    "勤能补拙是良训，一分辛苦一分才。——华罗庚",
+    "世上无难事，只要肯登攀。——毛泽东",
+    "把每一件简单的事做好就是不简单，把每一件平凡的事做好就是不平凡。——张瑞敏",
+    "不学自知，不问自晓，古今行事，未之有也。——王充",
+    "理想是需要的，是我们前进的方向，现实有理想的指导才有前途。——周恩来",
+    "滴水能把石穿透，万事功到自然成。——佚名",
+    "为学须刚与恒，不刚则隋隳，不恒则退。——冯子咸",
+    "只要坚持不懈，就终会有成果。——钱学森",
+    "知识就是力量。——培根",
+    "吾爱吾师，吾更爱真理。——亚里士多德",
+    "不要因为走得太远，而忘记为什么出发。——苏格拉底",
+    "我未曾见过一个早起勤奋谨慎诚实的人抱怨命运不好。——富兰克林",
+    "一个人能否有成就，只看他是否具备自尊心与自信心两个条件。——苏格拉底",
+    "拖延是时间的窃贼。——爱德华·杨格",
+    "学习不是灌输，而是点燃火焰。——苏格拉底",
+    "最困难之时，就是离成功不远之日。——拿破仑",
+    "天才是百分之一的灵感加上百分之九十九的汗水。——爱迪生",
+    "如果你想要和平，那就准备工作。——维吉提乌斯",
+    "你今天的努力，是幸运的伏笔，当下的付出，是明日的花开。——佚名",
+    "成功的秘诀，在永不改变既定的目的。——卢梭",
+    "生活就像骑自行车，要保持平衡就要不断运动。——爱因斯坦",
+    "不要等待机会，而要创造机会。——林肯",
+    "我们最大的弱点在于放弃。成功的必然之路就是不断的重来一次。——爱迪生",
+    "读书是在别人思想的帮助下，建立起自己的思想。——鲁巴金",
+    "一个人只有在他努力使自己升华时，才成为真正的人。——马尔罗",
+    "凡有所学，皆成性格。——培根",
+    "不要为成功而努力，要为做一个有价值的人而努力。——爱因斯坦",
+    "持续的专注，远比短暂的爆发更有力量。——卡耐基"
+  ];
+
+  let quoteIndex = quotes.indexOf(read('quote'));
+  function nextQuote(){
+    const offset = quoteIndex < 0 ? Math.floor(Math.random()*quotes.length) :
+      quoteIndex + 1 + Math.floor(Math.random()*(quotes.length-1));
+    quoteIndex = offset % quotes.length;
+    save('quote', quotes[quoteIndex]);
+  }
+  nextQuote();
+  const homePanel = document.getElementById('tab-tasks');
+  let wasHome = !homePanel.hidden;
+  new MutationObserver(() => {
+    const isHome = !homePanel.hidden;
+    if(isHome && !wasHome){ nextQuote(); updateGreeting(); }
+    wasHome = isHome;
+  }).observe(homePanel, {attributes:true, attributeFilter:['hidden']});
+  window.addEventListener('pageshow', event => {
+    if(event.persisted && document.body.dataset.tab === 'tasks'){ nextQuote(); updateGreeting(); }
+  });
+
   function updateGreeting(now = new Date()){
     const header = surface.querySelector('.mag-greeting');
     if(!header) return;
+    header.querySelector('.mag-epigraph').textContent = quotes[quoteIndex];
     const hour = now.getHours();
     const greeting = hour < 5 ? '夜深了' : hour < 11 ? '早上好' : hour < 14 ? '中午好' : hour < 18 ? '下午好' : '晚上好';
     header.querySelector('h1').textContent = greeting + '。';
@@ -83,7 +146,7 @@
     const block = element('div'), dateline = element('div','mag-dateline');
     dateline.append(element('time'),element('span','mag-date'));
     block.append(dateline,element('h1'));
-    const quote = element('p','mag-epigraph','把一件挂在心上的事，轻轻放回纸上。');
+    const quote = element('p','mag-epigraph');
     header.append(block,quote,toolbar());
     return header;
   }
@@ -154,7 +217,7 @@
       detail.append(element('strong','',key+' · '+count+' 单'));
       for(const row of dates.get(key)||[])detail.append(button('',row.title,()=>inspect(row.id)));
     }
-    // Each month owns 35 slots. Day one always starts at the top of its first column.
+    // Each month owns four columns of eight days. Day one always starts at the top of its first column.
     for(const cursor=new Date(start.getFullYear(),start.getMonth(),1);cursor<=end;cursor.setMonth(cursor.getMonth()+1)){
       const group=element('div','mag-month-group');
       const cells=element('div','mag-days');
@@ -164,7 +227,7 @@
         chart.append(group);
       }
       const length=new Date(cursor.getFullYear(),cursor.getMonth()+1,0).getDate();
-      for(let slot=1;slot<=35;slot++){
+      for(let slot=1;slot<=32;slot++){
         const date=new Date(cursor.getFullYear(),cursor.getMonth(),slot);
         if(slot>length || date<start || date>end){
           if(!tableView){
@@ -213,13 +276,13 @@
       const row=button('mag-bar-row','',()=>inspect(item.id));
       const track=element('span','mag-track'),bar=element('i');
       bar.style.width=(item.count/rows[0].count*100)+'%';track.append(bar);
-      row.append(element('span','mag-project-name',item.title),element('span','mag-count',item.count+' 条'),track);
+      row.append(element('span','mag-project-name',item.title),element('span','mag-count',item.count+' 次'),track);
       list.append(row);
     }
-    if(!rows.length)list.append(element('p','mag-unit','本周还没有工单进展。'));
+    if(!rows.length)list.append(element('p','mag-unit','本周还没有工单互动。'));
     const total=rows.reduce((sum,row)=>sum+row.count,0);
     const foot=element('div','mag-project-foot');
-    foot.append(element('span','','进展合计'),element('strong','',total+' 条'));
+    foot.append(element('span','','互动合计'),element('strong','',total+' 次'));
     panel.append(head,list,foot);return panel;
   }
 
