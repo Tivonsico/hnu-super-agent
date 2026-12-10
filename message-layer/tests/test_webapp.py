@@ -3847,25 +3847,165 @@ class TaskApiTest(unittest.TestCase):
     def test_recommendation_failure_keeps_group_list_and_returns_human_fallback(self) -> None:
         # 契约变更：走模型的推荐器（group_suggest.suggest_for_source）已删除，推荐环节只剩一种失败——
         # 关键词推荐模块本身不可用（webapp.group_suggest 为 None）。这条路径同样要保住群列表、给出人话说明。
+        # 会话列表读不到时只保留群聊：样例用一个群聊 ID（@chatroom 结尾），否则按订阅列表的规则会被筛掉。
         self.settings.llm_enabled = False
         with mock.patch("noticehub.web.webapp.wechat_locate_storage", return_value=Path(self.tmp.name)), mock.patch(
-            "noticehub.web.webapp.wechat_group_names", return_value={"w1": "课程通知群"}
+            "noticehub.web.webapp.wechat_group_names", return_value={"w1@chatroom": "课程通知群"}
         ), mock.patch("noticehub.web.webapp.group_suggest", None):
             result = self._get("/api/wechat/groups", "secret")
         self.assertTrue(result["ok"])
         # 模块不可用时什么都没识别：说明里不能说「已按关键词分类」，来源也不是 heuristic
         # （页面看到 heuristic 会亮出「按关键词识别」）。
         self.assertIn("没有加载成功", result["suggest_error"])
-        self.assertEqual(result["groups"][0]["id"], "w1")
+        self.assertEqual(result["groups"][0]["id"], "w1@chatroom")
         self.assertEqual(result["suggest_source"], "none")
         self.assertEqual(
             [(group["category"], group["suggested"], group["source"]) for group in result["groups"]],
             [("other", False, "none")],
         )
 
+    def test_wechat_windows_setup_lists_message_index_if_contact_is_unreadable(self) -> None:
+        storage = Path(self.tmp.name)
+        (storage / "contact").mkdir(exist_ok=True)
+        (storage / "contact" / "contact.db").touch()
+        with mock.patch("noticehub.web.webapp.wechat_locate_storage", return_value=storage), mock.patch(
+            "noticehub.web.webapp.wechat_reader_platform", return_value="windows"
+        ), mock.patch("noticehub.web.webapp.wechat_manual_key", return_value=None), mock.patch(
+            "noticehub.web.webapp.wechat_resolve_account_key", return_value=b"k" * 32
+        ), mock.patch("noticehub.web.webapp.wechat_group_names", return_value={}), mock.patch(
+            "noticehub.web.webapp.wechat_message_store_conversations", return_value={"test@chatroom": "test@chatroom"}
+        ):
+            result = self._get("/api/wechat/groups?setup=1", "secret")
+        self.assertTrue(result["ok"])
+        self.assertNotIn("error", result)
+        self.assertIn("联系人库暂不可读", result["notice"])
+        self.assertEqual(result["groups"], [{"id": "test@chatroom", "name": "test@chatroom",
+                                             "alias": "", "selected": False}])
+
+    def test_wechat_groups_sorted_by_last_message_time_then_name(self) -> None:
+        self.settings.llm_enabled = False
+        storage = Path(self.tmp.name)
+        with mock.patch("noticehub.web.webapp.wechat_locate_storage", return_value=storage), mock.patch(
+            "noticehub.web.webapp.wechat_group_names",
+            return_value={"w1@chatroom": "乙群", "w2@chatroom": "甲群", "w3@chatroom": "丙群"},
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_saved_key", return_value=b"k" * 32
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_session_timestamps",
+            return_value={"w1@chatroom": 300, "w2@chatroom": 100, "w3@chatroom": 200},
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_folded_usernames", return_value=set()
+        ):
+            result = self._get("/api/wechat/groups", "secret")
+        self.assertTrue(result["ok"])
+        # 会话列表带最后消息时间：按时间倒序，联系人库里的顺序不影响。
+        self.assertEqual([row["id"] for row in result["groups"]], ["w1@chatroom", "w3@chatroom", "w2@chatroom"])
+
+    def test_wechat_groups_activity_failure_keeps_name_order(self) -> None:
+        self.settings.llm_enabled = False
+        storage = Path(self.tmp.name)
+        with mock.patch("noticehub.web.webapp.wechat_locate_storage", return_value=storage), mock.patch(
+            "noticehub.web.webapp.wechat_group_names",
+            return_value={"w1@chatroom": "B 群", "w2@chatroom": "A 群"},
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_saved_key", return_value=b"k" * 32
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_session_timestamps", return_value={}
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_folded_usernames", return_value=set()
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_conversation_activity", side_effect=RuntimeError("synthetic")
+        ):
+            result = self._get("/api/wechat/groups", "secret")
+        self.assertTrue(result["ok"])
+        self.assertEqual([row["id"] for row in result["groups"]], ["w2@chatroom", "w1@chatroom"])
+
+    def test_wechat_groups_drop_strangers_and_service_accounts(self) -> None:
+        # 联系人库里有大量群成员之类的陌生人：只列微信会话列表里真实存在的会话；
+        # 公众号、openim 客服即使在会话列表里也不是可订阅的会话。
+        self.settings.llm_enabled = False
+        storage = Path(self.tmp.name)
+        with mock.patch("noticehub.web.webapp.wechat_locate_storage", return_value=storage), mock.patch(
+            "noticehub.web.webapp.wechat_group_names",
+            return_value={
+                "g1@chatroom": "课程群",
+                "wxid_friend": "老朋友",
+                "wxid_stranger": "群里的人",
+                "gh_notice": "公众号",
+            },
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_saved_key", return_value=b"k" * 32
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_session_timestamps",
+            return_value={"g1@chatroom": 200, "wxid_friend": 100, "gh_notice": 50},
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_folded_usernames", return_value=set()
+        ):
+            result = self._get("/api/wechat/groups", "secret")
+        self.assertTrue(result["ok"])
+        self.assertEqual([row["id"] for row in result["groups"]], ["g1@chatroom", "wxid_friend"])
+
+    def test_wechat_groups_hide_folded_but_keep_subscribed(self) -> None:
+        # 折叠的会话不显示；已订阅的折叠会话保留，免得悄悄退订。
+        self.settings.llm_enabled = False
+        self.settings.wechat_group_whitelist = ("g2@chatroom",)
+        storage = Path(self.tmp.name)
+        with mock.patch("noticehub.web.webapp.wechat_locate_storage", return_value=storage), mock.patch(
+            "noticehub.web.webapp.wechat_group_names",
+            return_value={"g1@chatroom": "正常群", "g2@chatroom": "折叠但已订阅", "g3@chatroom": "折叠群"},
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_saved_key", return_value=b"k" * 32
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_session_timestamps",
+            return_value={"g1@chatroom": 100, "g2@chatroom": 300, "g3@chatroom": 200},
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_folded_usernames", return_value={"g2@chatroom", "g3@chatroom"}
+        ):
+            result = self._get("/api/wechat/groups", "secret")
+        self.assertTrue(result["ok"])
+        self.assertEqual([row["id"] for row in result["groups"]], ["g2@chatroom", "g1@chatroom"])
+        self.assertTrue(result["groups"][0]["selected"])
+
+    def test_wechat_groups_keep_saved_subscription_even_without_activity(self) -> None:
+        self.settings.llm_enabled = False
+        self.settings.wechat_group_whitelist = ("wxid_saved",)
+        storage = Path(self.tmp.name)
+        with mock.patch("noticehub.web.webapp.wechat_locate_storage", return_value=storage), mock.patch(
+            "noticehub.web.webapp.wechat_group_names",
+            return_value={"wxid_saved": "已订阅的人", "wxid_stranger": "群里的人"},
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_saved_key", return_value=b"k" * 32
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_session_timestamps", return_value={}
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_folded_usernames", return_value=set()
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_conversation_activity", return_value={}
+        ):
+            result = self._get("/api/wechat/groups", "secret")
+        self.assertTrue(result["ok"])
+        self.assertEqual([row["id"] for row in result["groups"]], ["wxid_saved"])
+        self.assertTrue(result["groups"][0]["selected"])
+
     def test_wechat_groups_require_token(self) -> None:
         status, _, _ = self._raw_request("/api/wechat/groups", token="")
         self.assertEqual(status, 401)
+
+    def test_wechat_windows_setup_keeps_normal_contact_names(self) -> None:
+        storage = Path(self.tmp.name)
+        (storage / "contact").mkdir(exist_ok=True)
+        (storage / "contact" / "contact.db").touch()
+        with mock.patch("noticehub.web.webapp.wechat_locate_storage", return_value=storage), mock.patch(
+            "noticehub.web.webapp.wechat_reader_platform", return_value="windows"
+        ), mock.patch("noticehub.web.webapp.wechat_manual_key", return_value=None), mock.patch(
+            "noticehub.web.webapp.wechat_resolve_account_key", return_value=b"k" * 32
+        ), mock.patch("noticehub.web.webapp.wechat_group_names", return_value={"w1@chatroom": "课程群"}), mock.patch(
+            "noticehub.web.webapp.wechat_message_store_conversations"
+        ) as fallback:
+            result = self._get("/api/wechat/groups?setup=1", "secret")
+        fallback.assert_not_called()
+        self.assertEqual(result["groups"][0]["name"], "课程群")
+        self.assertNotIn("notice", result)
 
     def _raw_request(self, path: str, method: str = "GET", payload: dict | None = None, token: str = "secret") -> tuple[int, object, bytes]:
         headers = {"X-Token": token} if token else {}
@@ -9210,3 +9350,58 @@ class NapcatBoundedReadTests(unittest.TestCase):
         self.assertIn("重启引擎", result["error"], "失败文案要给出下一步点哪里")
         self.assertNotIn("JSONDecodeError", result["error"])
         self.assertEqual(response.reads, 2, "deadline 到了就不该再读第三块")
+
+
+class MagnetHomePageTest(unittest.TestCase):
+    """磁贴工单首页的几处约定。
+
+    这些改动都曾在临时工作区里做完没提交：更新日志写了，main 上却没有。所以按源码锁住：
+    首屏只放「搜索」按钮，活跃度每月 4 列 8 行，名言会轮换，已终止的工单不再显示成进行中。
+    """
+
+    @staticmethod
+    def _workspaces() -> str:
+        return _read_normalized(PAGE_DIR / "js" / "workspaces.js")
+
+    @staticmethod
+    def _studio_css() -> str:
+        return _read_normalized(PAGE_DIR / "studio" / "studio.css")
+
+    def test_search_panel_sits_behind_a_toggle_instead_of_on_the_first_screen(self) -> None:
+        script = self._workspaces()
+        self.assertIn("searchTools.hidden = true;", script, "搜索面板默认必须是收起的")
+        self.assertIn("searchTools.id = 'mag-ticket-search-panel';", script)
+        self.assertIn("searchToggle=button('mag-search-toggle','',()=>setSearchOpen(!searchOpen));", script)
+        self.assertIn("searchToggle.setAttribute('aria-controls',searchTools.id);", script)
+        # 每次重绘首页都要保持原状，否则筛选一下它又自己弹出来。
+        self.assertIn("searchTools.hidden=!searchOpen;", script)
+        self.assertIn(".concept-workspace > .wb-search.mag-search[hidden]{display:none}", self._studio_css())
+
+    def test_activity_month_grid_has_exactly_as_many_cells_as_its_layout(self) -> None:
+        css = self._studio_css()
+        layout = re.search(r"\.mag-days\{[^}]*grid-template-columns:repeat\((\d+)[^}]*grid-template-rows:repeat\((\d+)", css)
+        self.assertIsNotNone(layout, "样式里要写明月度网格是几列几行")
+        slots = re.search(r"for\(let slot=1;slot<=(\d+);slot\+\+\)", self._workspaces())
+        self.assertIsNotNone(slots)
+        columns, rows = int(layout.group(1)), int(layout.group(2))
+        self.assertEqual((columns, rows), (4, 8))
+        # 多出来的格子会挤到第五列，变成一列带框的空白。
+        self.assertEqual(int(slots.group(1)), columns * rows)
+
+    def test_home_epigraph_rotates_through_forty_quotes(self) -> None:
+        script = self._workspaces()
+        body = script[script.index("const quotes = ["):script.index("];", script.index("const quotes = ["))]
+        quotes = re.findall(r'"(.+?)——([^"]+)"', body)
+        self.assertEqual(len(quotes), 40)
+        self.assertTrue(all(author.strip() for _, author in quotes), "每句都要带署名")
+        self.assertIn("function nextQuote(){", script)
+        self.assertIn(
+            "header.querySelector('.mag-epigraph').textContent = quotes[quoteIndex];",
+            script,
+            "首页抬头显示的必须是轮换到的那一句",
+        )
+
+    def test_closed_orders_show_their_own_state_on_the_magnet(self) -> None:
+        script = self._workspaces()
+        for state, label in (("terminated", "已终止"), ("merged", "已并出"), ("hidden", "已隐藏"), ("ignored", "已忽略")):
+            self.assertIn("%s:'%s'" % (state, label), script)
