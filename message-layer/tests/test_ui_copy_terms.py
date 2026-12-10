@@ -28,6 +28,10 @@ WEB_STATIC = ROOT / "noticehub" / "web" / "web_static"
 FORBIDDEN = ["OneBot", "API", "token", "webhook", "AppKey", "cookie",
              "incomplete", "未配置", "null", "undefined"]
 
+# 界面的固定叫法：负责人 2026-12-10 确认界面上就叫「API Key」，不换成「密钥」。
+# 只放行这个完整的词组；单独出现的「API」照样算术语。
+ACCEPTED_PHRASES = ["API Key"]
+
 COPY_OK = re.compile(r"copy-ok:\s*(\S.{3,})")
 HTML_TEXT = re.compile(r">([^<>]+)<")
 HTML_ATTR = re.compile(r"""(?:title|placeholder|aria-label|alt)\s*=\s*"([^"]*)\"""")
@@ -46,7 +50,8 @@ INLINE_SCRIPT = re.compile(r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", re.S |
 #   dict_keys:a|b|c         dict 里这些键的字符串值（接口回给前端的 error/message）
 PY_UI_SOURCES: tuple[tuple[str, str, int, str], ...] = (
     ("noticehub/web/webapp.py", "function:_setup_advice", 24, "设置页体检：headline / label / hint"),
-    ("noticehub/web/webapp.py", "dict_keys:error|message|hint|next_step", 10, "/api 回给前端的 error / message 文案"),
+    # 2026-12：去掉 next_step——它只存在于旧的学习通「读取浏览器登录信息」回包里，f971a1bc 改成官方登录窗口后这个字段就没有了；其余键与下限不变。
+    ("noticehub/web/webapp.py", "dict_keys:error|message|hint", 10, "/api 回给前端的 error / message 文案"),
     ("noticehub/update/selfcheck.py", "module", 12, "自检行的状态句"),
     ("noticehub/platform/config_audit.py", "module", 18, "配置体检的 label / note"),
 )
@@ -70,6 +75,8 @@ def strip_markup(source: str) -> str:
 
 
 def hits_in(text: str) -> list[str]:
+    for phrase in ACCEPTED_PHRASES:
+        text = re.sub(re.escape(phrase), "", text, flags=re.I)
     lowered = text.lower()
     return [term for term in FORBIDDEN if term.lower() in lowered]
 
@@ -78,10 +85,14 @@ def scan_page_html() -> tuple[list[str], list[str]]:
     source = (WEB_STATIC / "page.html").read_text(encoding="utf-8")
     findings: list[str] = []
     exemptions: list[str] = []
+    raw_lines = source.split("\n")
     stripped = strip_markup(source)
     for line_no, line in enumerate(stripped.split("\n"), 1):
-        if COPY_OK.search(line):
-            exemptions.append("page.html:%d  %s" % (line_no, COPY_OK.search(line).group(1)))
+        # 豁免标注写在同一行的 HTML 注释里；strip_markup 会把注释抹掉，所以按原始行找标注。
+        # 脚本和样式所在的行抹掉后是空的，它们归 scan_script 管，不在这里重复记一次。
+        exempt = COPY_OK.search(raw_lines[line_no - 1]) if line.strip() else None
+        if exempt:
+            exemptions.append("page.html:%d  %s" % (line_no, exempt.group(1)))
             continue
         for match in HTML_TEXT.finditer(line):
             for term in hits_in(match.group(1)):

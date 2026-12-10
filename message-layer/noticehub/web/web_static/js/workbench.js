@@ -1748,7 +1748,7 @@ window.superdotWorkbench = (function () {
       if (version === loadVersion) reconnect.hidden = configuration.startup !== 'failed';
       if (configuration.startup === 'starting') throw new Error('正在准备执行服务。首次启动需要下载组件，可以先到设置里连接消息渠道。');
       if (configuration.startup === 'failed') throw new Error('执行服务没有连上。请检查网络和剩余磁盘空间，再点重新连接。');
-      if (!configuration.configured) throw new Error('执行服务尚未配置。连接后即可读取工单。');
+      if (!configuration.configured) throw new Error('执行服务尚未设置。连接后即可读取工单。');
       if (version === loadVersion && !execution) {
         execution = true;
         artifactsAvailable = configuration.artifacts_available === true;

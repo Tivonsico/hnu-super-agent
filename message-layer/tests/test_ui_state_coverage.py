@@ -52,7 +52,8 @@ if REQUIRE_BROWSER and not HAVE_PLAYWRIGHT:  # pragma: no cover
 
 TOKEN = "state-coverage-token"
 WEBAPP_SOURCE = (ROOT / "noticehub" / "web" / "webapp.py").read_text(encoding="utf-8")
-NAPCAT_SOURCE = (ROOT / "noticehub" / "qq" / "napcat_admin.py").read_text(encoding="utf-8")
+# 2026-12：napcat_admin.py 现位于 noticehub/receivers/qq/（旧路径 noticehub/qq/ 在本仓库里从未存在），改读新路径。
+NAPCAT_SOURCE = (ROOT / "noticehub" / "receivers" / "qq" / "napcat_admin.py").read_text(encoding="utf-8")
 GUIDE_SOURCE = (ROOT / "noticehub" / "web" / "web_static" / "js" / "guide.js").read_text(encoding="utf-8")
 
 
@@ -65,10 +66,24 @@ def backend_login_states() -> set[str]:
     """`login_state = "online" if … else ("waiting_scan" if … else "not_logged_in")` 里的取值。
 
     先把 `engine_state == "..."` 这种判断条件剔掉，否则会把判断里的值（如 running）也当取值。
+    2026-12：这句赋值是括号续行的三行写法，原来的单行正则只读到 "online"、漏掉另外两个取值；
+    改成从 `login_state =` 读到括号闭合为止。
     """
-    line = re.search(r'^\s*login_state\s*=\s*.*$', WEBAPP_SOURCE, re.M)
-    assert line, "webapp.py 里找不到 login_state 的赋值，测试无法取到取值清单"
-    assignment = re.sub(r'engine_state\s*==\s*"[a-z_]+"', "", line.group(0))
+    match = re.search(r'^\s*login_state\s*=\s*', WEBAPP_SOURCE, re.M)
+    assert match, "webapp.py 里找不到 login_state 的赋值，测试无法取到取值清单"
+    depth, end = 0, match.end()
+    for index in range(match.end(), len(WEBAPP_SOURCE)):
+        char = WEBAPP_SOURCE[index]
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+        elif char == "\n" and depth == 0:
+            break
+        end = index + 1
+        if char == ")" and depth == 0:
+            break
+    assignment = re.sub(r'engine_state\s*==\s*"[a-z_]+"', "", WEBAPP_SOURCE[match.end():end])
     return set(re.findall(r'"([a-z_]+)"', assignment))
 
 

@@ -580,6 +580,7 @@ def build_digest(
         message_ids=message_ids,
         message_count=len(rows),
         groups=groups,
+        omitted_count=omitted,
     )
     return finalize_digest(digest, settings, group_names=group_names)
 

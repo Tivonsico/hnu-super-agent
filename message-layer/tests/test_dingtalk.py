@@ -14,7 +14,7 @@ from noticehub.receivers.dingtalk_receiver import (
     SQLITE_HEADER,
     DingTalkLocalReader,
     can_increment_snapshot,
-    derive_key_v3,
+    # derive_key_v3 不在本仓库的产品代码里：读取器只用用户配置的授权密钥 NOTICEHUB_DINGTALK_DB_KEY，不派生密钥。
     parse_dingtalk_content,
     resume_frame_index,
     wal_generation,
@@ -99,13 +99,6 @@ class DingTalkReaderTest(unittest.TestCase):
         self.assertFalse(can_increment_snapshot(True, main, main, salt, (11, 13), 3, 0, 1, salt))
         self.assertFalse(can_increment_snapshot(True, main, (10, 0), salt, salt, 3, 3, 4, salt))
         self.assertFalse(can_increment_snapshot(True, main, main, salt, salt, 3, 3, 2, salt))
-
-    def test_v3_key_derivation_is_stable(self) -> None:
-        self.assertEqual(
-            derive_key_v3("123456789", bytes.fromhex("00112233445566778899aabbccddeeff")),
-            derive_key_v3("123456789", bytes.fromhex("00112233445566778899aabbccddeeff")),
-        )
-        self.assertEqual(len(derive_key_v3("123456789", b"salt")), 16)
 
     def test_wal_generation_discards_old_generation_and_tail(self) -> None:
         current = (0x11223344, 0x55667788)

@@ -931,75 +931,18 @@ class LauncherWatchdogTests(unittest.TestCase):
 
         return ImmediateThread
 
-    def test_restart_with_pending_update_leaves_pending_record_to_the_apply_script(self):
-        """托盘点「重启并更新」只负责把脚本拉起来，删 pending.json 是脚本解压成功后的事。
-
-        脚本还没跑就在启动器里清掉，一旦脚本失败（哈希不符 / 文件被占用 / 解压异常），
-        用户就失去重试入口，只能重下整个包。
-        """
+    def test_restart_keeps_the_launcher_running(self):
+        # 托盘「重启并更新」的安装交接已随后台更新一起移除（changelog「移除原产品的…后台更新」）；这里只留仍然成立的一半：点「重启服务」不退出启动器进程。
         host = self.make_host(FakeProcess([None]))
-        quit_done = []
-        host._pending_update = lambda: {"zip": str(host.root / "pkg.zip")}
         host._stop_watchdog = lambda: None
         host._start_watchdog = lambda: None
-        host._quit_steps = lambda: quit_done.append(True)
 
         with patch.object(launcher.threading, "Thread", self._sync_thread()), patch.object(
             launcher.os, "_exit"
-        ) as exit_mock, patch(
-            "noticehub.update.updater.apply_async", return_value={"ok": True, "error": "", "script": "apply.ps1"}
-        ), patch("noticehub.update.updater.clear_pending") as clear_pending:
+        ) as exit_mock:
             host.on_restart()
 
-        clear_pending.assert_not_called()
-        self.assertEqual(quit_done, [True])
-        exit_mock.assert_called_once_with(0)
-
-    def test_restart_does_not_clear_pending_even_when_apply_async_fails(self):
-        """脚本都没启动成功时更不能清——那是用户唯一的重试入口。"""
-        host = self.make_host(FakeProcess([None]))
-        notices = []
-        host._notify = notices.append
-        host._pending_update = lambda: {"zip": str(host.root / "pkg.zip")}
-        host._stop_watchdog = lambda: None
-        host._start_watchdog = lambda: None
-        host._quit_steps = lambda: None
-
-        with patch.object(launcher.threading, "Thread", self._sync_thread()), patch.object(
-            launcher.os, "_exit"
-        ) as exit_mock, patch(
-            "noticehub.update.updater.apply_async", return_value={"ok": False, "error": "更新包不存在"}
-        ), patch("noticehub.update.updater.clear_pending") as clear_pending:
-            host.on_restart()
-
-        clear_pending.assert_not_called()
         exit_mock.assert_not_called()
-        self.assertTrue(any("更新包不存在" in message for message in notices), notices)
-
-    def test_restart_hands_the_pending_sha256_to_the_apply_script(self):
-        """apply_async 没有可信哈希会直接拒绝安装；托盘这条路必须把 pending 里的哈希传下去。
-
-        漏传过一次：网页「一键更新」能装，托盘点「重启并更新」每次都失败并提示「请重新下载」，
-        而重新下载根本解决不了——下载是对的，是启动时没把哈希交出去。
-        """
-        host = self.make_host(FakeProcess([None]))
-        host._pending_update = lambda: {
-            "zip": str(host.root / "pkg.zip"),
-            "sha256": "a" * 64,
-        }
-        host._stop_watchdog = lambda: None
-        host._start_watchdog = lambda: None
-        host._quit_steps = lambda: None
-
-        with patch.object(launcher.threading, "Thread", self._sync_thread()), patch.object(
-            launcher.os, "_exit"
-        ), patch(
-            "noticehub.update.updater.apply_async", return_value={"ok": True, "error": "", "script": "apply.ps1"}
-        ) as apply_mock:
-            host.on_restart()
-
-        self.assertEqual(apply_mock.call_args.kwargs.get("expected_sha256"), "a" * 64)
-        self.assertEqual(apply_mock.call_args.kwargs.get("web_port"), 8766)
 
     def test_update_worker_records_a_failed_check_instead_of_staying_silent(self):
         """检查更新抛异常也要落 state.json：否则页面永远显示「还没有检查过更新」。"""
@@ -1073,10 +1016,9 @@ class LauncherWatchdogTests(unittest.TestCase):
         self.assertTrue(log_file.with_name("launcher.log.2").exists())
         self.assertFalse(log_file.with_name("launcher.log.3").exists(), "最多保留 2 个备份")
 
-    def test_menu_restart_label_updates_when_pending_changes(self):
+    def test_menu_restart_label_is_plain_restart(self):
+        # 托盘「重启并更新」随后台更新一起移除（changelog「移除原产品的…后台更新」），菜单项不再随待装更新变文案；这里只留仍然成立的一半。
         host = self.make_host(FakeProcess([None]))
-        pending = [None]
-        host._pending_update = lambda: pending[0]
         menu = host.build_menu(FakePystray)
         restart_item = next(
             item for item in menu.items
@@ -1084,8 +1026,6 @@ class LauncherWatchdogTests(unittest.TestCase):
             and getattr(getattr(item, "action", None), "__func__", None) is host.on_restart.__func__
         )
         self.assertEqual(restart_item.text, "重启服务")
-        pending[0] = {"zip": "update.zip"}
-        self.assertEqual(restart_item.text, "重启并更新")
 
     def test_menu_restart_item_disabled_while_busy(self):
         host = self.make_host(FakeProcess([None]))

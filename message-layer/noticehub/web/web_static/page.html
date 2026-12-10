@@ -1902,7 +1902,7 @@ html[data-theme=cream] #pref-accent{display:none}
             <img id="guide-qq-qr" width="152" height="152" alt="QQ 登录二维码" hidden>
           </div>
           <details id="guide-qq-manual"><summary>手动连接</summary>
-            <div class="package-rule-windows"><label>本机端口<input id="guide-qq-port" type="number" min="1" max="65535" placeholder="OneBot HTTP 端口"></label><label>连接令牌（可选）<input id="guide-qq-token" type="password" autocomplete="new-password"></label></div>
+            <div class="package-rule-windows"><label>本机端口<input id="guide-qq-port" type="number" min="1" max="65535" placeholder="NapCat 的 HTTP 端口"></label><label>连接令牌（可选）<input id="guide-qq-token" type="password" autocomplete="new-password"></label></div>
             <button id="guide-qq-connect" class="btn" type="button">连接</button>
           </details>
 
@@ -1947,7 +1947,7 @@ html[data-theme=cream] #pref-accent{display:none}
           <details id="guide-chaoxing-import" class="cx-alt">
             <summary>高级接入</summary>
             <div class="cx-alt-body">
-              <label class="field"><span>登录凭证（Cookie 或 cURL）</span><textarea data-guide-setting="chaoxing_cookie" rows="3" autocomplete="off" spellcheck="false" disabled></textarea></label>
+              <label class="field"><span>登录凭证（Cookie 或 cURL）</span><textarea data-guide-setting="chaoxing_cookie" rows="3" autocomplete="off" spellcheck="false" disabled></textarea></label><!-- copy-ok: 要粘贴的就是浏览器 Cookie，这里按原名写 -->
               <button id="guide-chaoxing-import-apply" class="btn" type="button">验证并读取课程</button>
             </div>
           </details>
@@ -2261,7 +2261,7 @@ html[data-theme=cream] #pref-accent{display:none}
               <details id="framework-manual">
                 <summary>手动连接</summary>
                 <form id="framework-form">
-                  <label class="field">OneBot 端口 <input name="port" type="number" min="1" max="65535" required></label>
+                  <label class="field">NapCat 的 HTTP 端口 <input name="port" type="number" min="1" max="65535" required></label>
                   <label class="field">连接令牌 <input name="token" type="password" autocomplete="off"></label>
                   <button class="btn" type="submit">连接</button>
                 </form>
@@ -2274,7 +2274,7 @@ html[data-theme=cream] #pref-accent{display:none}
             <div id="napcat-connect-help" class="setting-note" role="status" hidden></div>
             <details id="qq-qr-details" open><summary>登录二维码</summary><div id="qrbox"><p id="qr-note">启动 NapCat 后，这里会显示登录二维码。</p><img id="qr" alt="QQ 登录二维码" hidden></div></details>
             <fieldset class="login-choice"><legend>登录方式</legend><label><input type="radio" name="login-method" value="qr" checked> 页面提示登录（推荐）</label><label><input type="radio" name="login-method" value="uin"> 用指定 QQ 号快速登录</label><input id="uin" inputmode="numeric" pattern="[0-9]*" placeholder="输入 QQ 号" aria-label="QQ 号" disabled></fieldset>
-            <p class="login-note"><strong>独立资料目录。</strong>不会改动日常电脑版 QQ；同一 QQ 号不能同时登录两台电脑。建议使用 QQ 小号接收通知。</p>
+            <p class="login-note"><strong>独立资料目录。</strong>不会改动日常电脑版 QQ，移除该目录即可卸载；同一 QQ 号不能同时登录两台电脑。建议使用 QQ 小号接收通知。</p>
             <div id="steps" role="status" aria-live="polite"></div>
           </section>
           <section id="groupbox" class="subscription-panel" data-setting-anchor="groups" data-setting-static="1" aria-labelledby="groups-title">
@@ -4407,7 +4407,7 @@ function renderRailHealth(metaRequest) {
     calendar: ['calendar', '查看订阅'], hosting: ['hosting', '查看设置']
   };
   var valueNames = {
-    '未配置 Cookie': '未配置登录信息',
+    '未配置 Cookie': '还没填登录信息', // copy-ok: 键名要和接口回给页面的学习通状态值一致
     'Framework 未连接': '未连接桌面 QQ',
     '没有推送通道': '未设置接收渠道',
     '只有局域网地址': '同一 Wi-Fi 内可用'

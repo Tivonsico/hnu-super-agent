@@ -1,5 +1,4 @@
 from __future__ import annotations
-import json
 import tempfile
 import unittest
 import urllib.error
@@ -7,7 +6,7 @@ import urllib.request
 from pathlib import Path
 from unittest import mock
 from noticehub.platform.config import Settings
-from noticehub.receivers.qq.group_suggest import _clear_caches, _llm_ready, suggest, suggest_for_source
+from noticehub.receivers.qq.group_suggest import heuristic_for_source, suggest
 from noticehub.storage.sqlite.store import Store
 from noticehub.web.webapp import TaskWebServer
 
@@ -15,162 +14,22 @@ GROUPS = [{"group_id": "1", "group_name": "计算机课程群"}, {"group_id": "2
 
 class GroupSuggestTest(unittest.TestCase):
     def setUp(self):
-        _clear_caches()
         self.settings = Settings(llm_enabled=True, llm_backend="codebuddy", llm_timeout=1)
 
-    def test_llm_valid_json(self):
-        with mock.patch("qq_digest.run_codebuddy", return_value={"groups": [{"group_id":"1","category":"course","reason":"课程"},{"group_id":"2","category":"market","reason":"交易"}]}):
-            result = suggest(self.settings, GROUPS)
-        self.assertEqual(result["source"], "llm"); self.assertTrue(result["groups"][0]["suggested"]); self.assertEqual(result["counts"]["market"], 1)
-
-    def test_codebuddy_schema_is_json_string(self):
-        captured = {}
-        def fake(prompt, schema, *, cli="", timeout=60):
-            captured["schema"] = schema
-            return {"groups": [{"group_id":"1","category":"course","reason":"课程"},{"group_id":"2","category":"market","reason":"交易"}]}
-        with mock.patch("qq_digest.run_codebuddy", side_effect=fake):
-            result = suggest(self.settings, GROUPS)
-        self.assertEqual(result["source"], "llm")
-        self.assertIsInstance(captured["schema"], str)
-        self.assertIsInstance(json.loads(captured["schema"]), dict)
-
-    def test_auto_falls_back_to_local_model(self):
-        class Response:
-            def __enter__(self): return self
-            def __exit__(self, *args): pass
-            def read(self): return json.dumps({"choices": [{"message": {"content": json.dumps({"groups": [{"group_id":"1","category":"course","reason":"课程"},{"group_id":"2","category":"market","reason":"交易"}]})}}]}).encode()
-        settings = Settings(llm_enabled=True, llm_backend="auto", llm_timeout=1)
-        with mock.patch("qq_digest.run_codebuddy", side_effect=RuntimeError("429")), mock.patch("urllib.request.urlopen", return_value=Response()):
-            result = suggest(settings, GROUPS)
-        self.assertEqual(result["source"], "llm")
-        self.assertEqual(result["counts"]["course"], 1)
-
-    def test_ollama_json_fence_is_parsed(self):
-        class Response:
-            def __enter__(self): return self
-            def __exit__(self, *args): pass
-            def read(self): return '{"choices":[{"message":{"content":"```json\\n{\\"groups\\":[{\\"group_id\\":\\"1\\",\\"category\\":\\"course\\",\\"reason\\":\\"课程\\"},{\\"group_id\\":\\"2\\",\\"category\\":\\"market\\",\\"reason\\":\\"交易\\"}]}\\n```"}}]}'.encode()
-        settings = Settings(llm_enabled=True, llm_backend="ollama", llm_timeout=1)
-        with mock.patch("urllib.request.urlopen", return_value=Response()):
-            result = suggest(settings, GROUPS)
-        self.assertEqual(result["source"], "llm"); self.assertEqual(result["counts"]["course"], 1)
-
-    def test_llm_ready_follows_enabled_switch_only(self):
-        """两个入口只问总开关，后端是否需要 key 由调用结果说话，不在这里替用户判断。"""
-        class Stub:
-            llm_enabled = True
-        class Off:
-            llm_enabled = False
-        self.assertTrue(_llm_ready(Stub()))
-        self.assertFalse(_llm_ready(Off()))
-        self.assertTrue(_llm_ready(Settings(llm_enabled=True, llm_backend="ollama")))
-        self.assertTrue(_llm_ready(Settings(llm_enabled=True, llm_backend="openai")))
-
-    def test_ollama_requests_are_batched(self):
-        calls = []
-        class Response:
-            def __init__(self, ids): self.ids = ids
-            def __enter__(self): return self
-            def __exit__(self, *args): pass
-            def read(self): return json.dumps({"choices":[{"message":{"content":json.dumps({"groups":[{"group_id":gid,"category":"course","reason":"课程"} for gid in self.ids]})}}]}).encode()
-        def fake_urlopen(request, timeout=0):
-            body = json.loads(request.data.decode()); calls.append(body)
-            ids = [item["group_id"] for item in json.loads(body["messages"][0]["content"].split("输入：", 1)[1])["groups"]]
-            return Response(ids)
-        groups = [{"group_id": str(10001 + i), "group_name": "课程群" + str(i)} for i in range(13)]
-        settings = Settings(llm_enabled=True, llm_backend="ollama", llm_timeout=1)
-        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
-            result = suggest(settings, groups)
-        self.assertGreaterEqual(len(calls), 2); self.assertEqual(len(result["groups"]), 13)
-
-    def test_local_prefers_small_model_from_tags(self):
-        calls = []
-        class Response:
-            def __init__(self, payload): self.payload = payload
-            def __enter__(self): return self
-            def __exit__(self, *args): pass
-            def read(self): return json.dumps(self.payload).encode()
-        def fake_urlopen(request, timeout=0):
-            if request.data is None:
-                return Response({"models": [{"name": "qwen3.5:9b"}, {"name": "other"}]})
-            body = json.loads(request.data.decode()); calls.append(body)
-            return Response({"choices": [{"message": {"content": json.dumps({"groups": [{"group_id": "1", "category": "course", "reason": "课程"}, {"group_id": "2", "category": "market", "reason": "交易"}]})}}]})
-        settings = Settings(llm_enabled=True, llm_backend="ollama", llm_timeout=1)
-        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
-            result = suggest(settings, GROUPS)
-        self.assertEqual(result["source"], "llm")
-        self.assertEqual(calls[0]["model"], "qwen3.5:9b")
-
-    def test_local_tags_failure_uses_configured_model(self):
-        calls = []
-        class Response:
-            def __enter__(self): return self
-            def __exit__(self, *args): pass
-            def read(self): return json.dumps({"choices": [{"message": {"content": json.dumps({"groups": [{"group_id": "1", "category": "course", "reason": "课程"}, {"group_id": "2", "category": "market", "reason": "交易"}]})}}]}).encode()
-        def fake_urlopen(request, timeout=0):
-            if request.data is None:
-                raise OSError("tags unavailable")
-            calls.append(json.loads(request.data.decode()))
-            return Response()
-        settings = Settings(llm_enabled=True, llm_backend="ollama", llm_timeout=1, dashscope_model="configured-model")
-        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
-            result = suggest(settings, GROUPS)
-        self.assertEqual(result["source"], "llm")
-        self.assertEqual(calls[0]["model"], "configured-model")
-
-    def test_openai_backend_uses_configured_model_without_local_probe(self):
-        probes = []
-        calls = []
-        class Response:
-            def __init__(self, payload): self.payload = payload
-            def __enter__(self): return self
-            def __exit__(self, *args): pass
-            def read(self): return json.dumps(self.payload).encode()
-        def fake_urlopen(request, timeout=0):
-            if request.data is None:
-                probes.append(request.full_url)
-                return Response({"models": [{"name": "qwen3.5:9b"}]})
-            calls.append(json.loads(request.data.decode()))
-            return Response({"choices": [{"message": {"content": json.dumps({"groups": [{"group_id": "1", "category": "course", "reason": "课程"}, {"group_id": "2", "category": "market", "reason": "交易"}]})}}]})
-        settings = Settings(llm_enabled=True, llm_backend="openai", llm_timeout=1, dashscope_model="cloud-model")
-        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
-            result = suggest(settings, GROUPS)
-        self.assertEqual(result["source"], "llm")
-        self.assertEqual(calls[0]["model"], "cloud-model")
-        self.assertEqual(probes, [], "openai 后端不应探测本机 Ollama 的 /api/tags")
-
-    def test_result_cache_skips_second_llm_request(self):
-        calls = []
-        class Response:
-            def __enter__(self): return self
-            def __exit__(self, *args): pass
-            def read(self): return json.dumps({"choices": [{"message": {"content": json.dumps({"groups": [{"group_id": "1", "category": "course", "reason": "课程"}, {"group_id": "2", "category": "market", "reason": "交易"}]})}}]}).encode()
-        def fake_urlopen(request, timeout=0):
-            if request.data is None:
-                return Response({"models": []})
-            calls.append(request)
-            return Response()
-        settings = Settings(llm_enabled=True, llm_backend="ollama", llm_timeout=1)
-        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
-            first = suggest(settings, GROUPS)
-            second = suggest(settings, GROUPS)
-        self.assertEqual(first, second)
-        self.assertEqual(len(calls), 1)
-
-    def test_llm_exception_falls_back(self):
-        with mock.patch("qq_digest.run_codebuddy", side_effect=TimeoutError("timeout")):
-            result = suggest(self.settings, GROUPS)
+    def test_suggest_returns_keyword_result_when_llm_is_enabled(self):
+        # 模型分类已移除（更新日志「群务台已移除模型摘要、推荐、分类…」，qq_digest.run_codebuddy 也不存在了）：原用例验证「模型异常时回落关键词」，现改为直接验证 suggest() 的关键词分类结果，断言不变。
+        result = suggest(self.settings, GROUPS)
         self.assertEqual(result["source"], "heuristic"); self.assertEqual(result["groups"][0]["category"], "course"); self.assertTrue(result["groups"][0]["suggested"])
 
-    def test_llm_garbage_falls_back(self):
-        with mock.patch("qq_digest.run_codebuddy", return_value="garbage"):
-            result = suggest(self.settings, GROUPS)
+    def test_suggest_keeps_every_group(self):
+        # 模型分类已移除（更新日志「群务台已移除模型摘要、推荐、分类…」，qq_digest.run_codebuddy 也不存在了）：原用例验证「模型返回垃圾时回落关键词且不丢群」，现改为直接验证关键词分类返回全部群，断言不变。
+        result = suggest(self.settings, GROUPS)
         self.assertEqual(result["source"], "heuristic"); self.assertEqual(len(result["groups"]), 2)
 
-    def test_external_groups_fall_back_to_heuristics_without_llm(self):
-        settings = Settings(llm_enabled=True, llm_backend="openai", dashscope_api_key="")
-        with mock.patch("urllib.request.urlopen", side_effect=AssertionError("no configured key must not make requests")):
-            result = suggest_for_source(settings, "wechat", [
+    def test_external_groups_use_keyword_heuristics_without_network(self):
+        # 模型分类已移除，suggest_for_source(settings, source, groups) 已由 heuristic_for_source(source, groups) 取代：只改调用方式，继续锁定微信外部群按关键词分类、逐群带 heuristic 来源且不发网络请求。
+        with mock.patch("urllib.request.urlopen", side_effect=AssertionError("关键词分类不应发起网络请求")):
+            result = heuristic_for_source("wechat", [
                 {"id": "course-1", "name": "教务课程通知群"},
                 {"id": "activity-1", "name": "社团活动群"},
             ])
@@ -178,17 +37,12 @@ class GroupSuggestTest(unittest.TestCase):
         self.assertEqual([item["source"] for item in result["groups"]], ["heuristic", "heuristic"])
         self.assertTrue(all(item["suggested"] for item in result["groups"]))
 
-    def test_external_dingtalk_groups_use_one_suggestion_result(self):
-        settings = Settings(llm_enabled=True, llm_backend="codebuddy", llm_timeout=1)
+    def test_external_dingtalk_groups_share_one_heuristic_result(self):
+        # 模型分类已移除（`_llm` 已不存在），无法再断言「只调用一次模型」；保留仍成立的部分：钉钉群按 cid 对应到 group_id 且所有群同出一个结果，期望来源由 "llm" 改为 "heuristic"。
         groups = [{"cid": "dt1", "title": "课程通知群"}, {"cid": "dt2", "title": "闲聊群"}]
-        with mock.patch("noticehub.receivers.qq.group_suggest._llm", return_value=[
-            {"group_id": "dt1", "category": "course", "name": "课程通知群", "suggested": True, "reason": "教学安排"},
-            {"group_id": "dt2", "category": "chat", "name": "闲聊群", "suggested": False, "reason": "聊天交流"},
-        ]) as classify:
-            result = suggest_for_source(settings, "dingtalk", groups)
-        classify.assert_called_once()
-        self.assertEqual(result["source"], "llm")
-        self.assertEqual([item["source"] for item in result["groups"]], ["llm", "llm"])
+        result = heuristic_for_source("dingtalk", groups)
+        self.assertEqual(result["source"], "heuristic")
+        self.assertEqual([item["source"] for item in result["groups"]], ["heuristic", "heuristic"])
         self.assertEqual(result["groups"][0]["group_id"], "dt1")
 
     def test_http_requires_token(self):

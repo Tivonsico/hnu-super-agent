@@ -74,7 +74,7 @@ $r2 = $LASTEXITCODE
 | 路径 | 干什么 | 关键入口（函数/类名） | 谁调它 | 动它之前要知道 |
 | --- | --- | --- | --- | --- |
 | `main.py` | CLI 参数和命令分派 | `build_parser` | 人/启动脚本 | 新命令同时补 bootstrap CLI 与测试。 |
-| `qq_digest.py` | 消息解析、评分、截止时间、去重、导出文本及模型整理 | `Message`、`analyze_message`、`extract_deadline`、`run_codebuddy` | summarizer、离线调用 | 是现有分析实现，不另起一套同义规则。 |
+| `qq_digest.py` | 消息解析、评分、截止时间、去重、导出文本 | `Message`、`analyze_message`、`extract_deadline` | summarizer、离线调用 | 是现有分析实现，不另起一套同义规则。 |
 | `noticehub/__init__.py` | 包入口 | 模块导入 | Python | 不放服务启动副作用。 |
 | `noticehub/web/announce.py` | 拉取、缓存、按版本/通道筛公告 | `fetch`、`parse`、`active` | updates_api | 请求失败和真正无公告要区分。 |
 | `noticehub/ingest/attachments.py` | 附件识别、格式提取、安全下载、文档/图片模型调用 | `Attachment`、`extract_text`、`download`、`summarize_document` | application/attachments | 有大小、ZIP、地址安全边界；保留失败路径。 |
@@ -93,7 +93,7 @@ $r2 = $LASTEXITCODE
 | `noticehub/floatball/floatball_page.py` | 生成浮球网页内容 | `render` | webapp | 和原生浮球渲染文件不是一份实现。 |
 | `noticehub/floatball/floatball_render.py` | Pillow 绘制球、面板及过渡帧 | `PanelView`、`render_ball`、`render_panel`、`hit_test` | floatball_host | 命中几何必须与绘制一致。 |
 | `noticehub/floatball/floatball_win.py` | Win32 分层窗口、鼠标/滚轮及 GDI | `FloatBallWindow`、`anchor_xy`、`alpha_hit` | floatball_host | DPI、ctypes 签名和资源释放不可省。 |
-| `noticehub/qq/group_suggest.py` | 群用途建议，模型失败时关键词回落 | `suggest`、`suggest_for_source` | webapp | 来源 namespace 与缓存不能串群。 |
+| `noticehub/receivers/qq/group_suggest.py` | 群用途建议（按关键词） | `suggest`、`heuristic_for_source` | webapp | 来源 namespace 与缓存不能串群。 |
 | `noticehub/remote/host_actions.py` | 提权、防火墙命令与宿主动作审计 | `run_elevated`、`firewall_allows`、`audit_host_action` | hosting、webapp、launcher | 会改宿主；区分确认、执行和验证。 |
 | `noticehub/remote/hosting.py` | QQ/NapCat 托管、恢复 QQ、自启偏好 | `start`、`stop`、`hosting_status` | webapp、launcher | 进程必须按安装目录识别，状态查询缓存写后失效。 |
 | `noticehub/ingest/ics.py` | 待办转 ICS | `render_calendar` | application/calendar | 上海时间、转义与折行有专项测试。 |
@@ -199,7 +199,6 @@ $r2 = $LASTEXITCODE
 | `tools/verify_manifest.py` | 更新清单格式/URL 校验 | `check`、`main` | gate | 测试用临时清单，不覆盖正式文件。 |
 | `tools/version_bump.py` | 版本多落点计划、写入和检查 | `check`、`apply`、`main` | 发布者 | `--set` 会写文件，`--check` 检查一致性。 |
 | `tools/watchdog-task.ps1` | 计划任务定期检查并拉服务 | `-InstallRoot` | Windows 计划任务 | 只认本目录进程；手动退出标志不能忽略。 |
-| `tools/wechat_probe.py` | 微信密钥/页解密的独立诊断 | `main`、`decrypt_database` | 维护者 | 读取进程/用户库并输出诊断；输出可能敏感。 |
 | `tools/wiki_sync.ps1` | docs/wiki 同步 GitHub Wiki | 参数 `-Message` | 发布者 | 会操作远程，需单独授权。 |
 | `tools/README.md` | 装包与渲染脚本参数说明 | 文档 | 维护者 | 两个 ExpectTasks 参数语义不同。 |
 | `windows/run.ps1` | 源码计划任务服务入口 | 脚本主体 | install-task | 挑 .venv Python，stdout 字节追加日志；搬迁后需核根路径。 |
@@ -251,7 +250,7 @@ $r2 = $LASTEXITCODE
 | `tests/test_catchup.py` | NapCat 历史补采。 |
 | `tests/test_chaoxing.py` | 学习通客户端、采集、状态及端点替换。 |
 | `tests/test_cloudflare.py` | 快速通道地址、下载校验、进程状态机。 |
-| `tests/test_codebuddy.py` | CodeBuddy JSON、空输出、退出码、子进程环境。 |
+| `tests/test_codebuddy.py` | 子进程环境变量清理（`clean_child_env`）。 |
 | `tests/test_community.py` | 计数键、网络容错、路由及 telemetry 开关。 |
 | `tests/test_community_counts_ui.py` | 社区计数三态与设置开关。 |
 | `tests/test_config.py` | 配置默认值、解析及环境变量行为。 |
@@ -265,7 +264,7 @@ $r2 = $LASTEXITCODE
 | `tests/test_floatball_host.py` | 浮球生命周期、动画、刷新、滚轮、动作、兜底及全屏。 |
 | `tests/test_floatball_render.py` | 绘制几何、命中、滚动、过渡及透明兜底。 |
 | `tests/test_floatball_win.py` | 窗口几何、alpha 命中、鼠标/滚轮、ctypes 签名。 |
-| `tests/test_group_suggest.py` | 群建议及回落。 |
+| `tests/test_group_suggest.py` | 群用途建议（关键词分类，不发网络请求）。 |
 | `tests/test_host_actions.py` | 防火墙命令、平台防护、提权和审计。 |
 | `tests/test_hosting.py` | QQ/NapCat 托管与进程查询缓存。 |
 | `tests/test_ics.py` | 上海时区转换和日历输出。 |
@@ -280,7 +279,6 @@ $r2 = $LASTEXITCODE
 | `tests/test_napcat_admin.py` | NapCat 管理及 OneBot 端口发现。 |
 | `tests/test_napcat_admin_safety.py` | NapCat 安装安全边界。 |
 | `tests/test_no_duplicates.py` | 防止同一职责出现派生实现。 |
-| `tests/test_onboarding_api.py` | 引导下一步、执行动作及错误状态契约。 |
 | `tests/test_overview_sources.py` | 微信/钉钉/推送/学习通来源概览判定。 |
 | `tests/test_page_beta11.py` | 接入引导、二维码阶段、宿主确认及设置加载竞争。 |
 | `tests/test_pairing.py` | 配对生命周期和状态。 |
@@ -297,7 +295,7 @@ $r2 = $LASTEXITCODE
 | `tests/test_service.py` | 窗口/紧急/静默、任务同步、提醒、补采退避及推送闸门。 |
 | `tests/test_store.py` | Store 消息/摘要/待办/投递与隔离契约。 |
 | `tests/test_store_recovery.py` | 坏库隔离、schema 版本、快照及并发 upsert。 |
-| `tests/test_summarizer.py` | 选材、去重、时间、推送正文及模型回落。 |
+| `tests/test_summarizer.py` | 选材、去重、时间、推送正文。 |
 | `tests/test_tasks_latency.py` | tasks 接口群名解析延迟回归。 |
 | `tests/test_temp_hygiene.py` | 测试临时目录清理与忽略规则。 |
 | `tests/test_token_session.py` | URL token 换 HttpOnly cookie、不落 localStorage、清待配对。 |
@@ -317,7 +315,7 @@ $r2 = $LASTEXITCODE
 | `tests/test_web_static_assets.py` | 外置 JS 整文件语法。 |
 | `tests/test_webapp.py` | 页面结构/动效/主题、HTTP API、鉴权、任务及接入状态。 |
 | `tests/test_wechat_integration.py` | 微信配置、白名单、重载、HTTP 及消息回调接线。 |
-| `tests/test_wechat_probe.py` | 独立微信诊断探针。 |
+| `tests/test_wechat_probe.py` | 微信密钥候选、页解密与 WAL 帧解析（`wechat_receiver`）。 |
 | `tests/test_wechat_receiver.py` | 微信记录、存储/密钥发现、解密/WAL、增量及 CLI。 |
 | `tests/test_wiki.py` | wiki 页面、链接和版本更新日志。 |
 | `tests/test_win_text.py` | Windows 输出解码及探测调用者回归。 |
