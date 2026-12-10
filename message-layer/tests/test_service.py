@@ -350,6 +350,59 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(len(self.pusher.calls), 1)
         self.assertEqual(self.store.counts()["unprocessed"], 0)
 
+    def test_service_without_official_bot_credentials_starts_without_an_error(self) -> None:
+        """没配官方机器人是正常用法（主链路是 NapCat），启动时不该在日志里留一条 ERROR。"""
+        settings = Settings.from_env(env={
+            "NOTICEHUB_GROUPS": "g1",
+            "NOTICEHUB_DATA_DIR": str(self.path / "no-bot"),
+            "NOTICEHUB_LOG_DIR": str(self.path / "no-bot-logs"),
+        })
+        settings.attachments_enabled = False
+        settings.web_enabled = False
+        self.assertFalse(settings.official_bot_enabled)
+        bot = FakeBot()
+        svc = DigestService(settings, store=Store(self.path / "no-bot.sqlite3"), bot=bot, pushers=[])
+        with self.assertLogs("noticehub.runtime.service", level="INFO") as logs, self.assertNoLogs(level="ERROR"):
+            svc.start()
+        self.assertIn("没有配置官方 QQ 机器人，仅使用 OneBot/NapCat。", "\n".join(logs.output))
+        self.assertEqual((bot.starts, bot.stops), (0, 0))
+        svc.stop()
+
+    def test_focus_items_over_the_push_limit_are_sent_in_the_next_push(self) -> None:
+        """一次推送放不下的重点消息不能就此算处理完：下一轮接着推，直到全部推完。"""
+        _settings, store, pusher, svc = self.new_service("over-limit", max_items=2)
+        focus_ids = {"m1", "m2", "m3", "m4", "m5"}
+        for index, content in enumerate((
+            "请各班今天18:00前提交材料",
+            "明天9点开会，请准时参加",
+            "四六级报名截止9月30日",
+            "周五前交实验报告",
+            "请填写问卷，今晚截止",
+        ), 1):
+            svc.on_message(record(f"m{index}", content, minutes_ago=11))
+        svc.on_message(record("chat", "哈哈哈哈", minutes_ago=11, sender="同学A"))
+
+        def pushed(produced: list[Digest]) -> set[str]:
+            return {str(item["msg_id"]) for digest in produced for item in digest.items}
+
+        first_tick = svc.tick(now=NOW)
+        # 每条推送都不超过上限。
+        self.assertTrue(first_tick)
+        self.assertTrue(all(len(digest.items) <= 2 for digest in first_tick))
+        first = pushed(first_tick)
+        # 闲聊不是重点，照旧算处理完；放不下的重点还在排队。
+        self.assertNotIn("chat", first)
+        self.assertLess(first, focus_ids)
+        self.assertEqual({row["msg_id"] for row in store.unprocessed_messages()}, focus_ids - first)
+
+        second = pushed(svc.tick(now=NOW))
+        self.assertEqual(second, focus_ids - first)
+        self.assertEqual(store.unprocessed_messages(), [])
+        self.assertEqual(svc.tick(now=NOW), [])
+        self.assertEqual(first | second, focus_ids)
+        # 正文里说清楚了后面还有，不让人以为已经推完。
+        self.assertIn("见下一条推送", "\n".join(pusher.calls))
+
     def test_digest_recognition_goes_to_router_until_it_creates_a_ticket(self) -> None:
         self.svc.on_message(record("m1", "请各班班长今天18:00前提交材料", minutes_ago=11))
         produced = self.svc.tick(now=NOW)

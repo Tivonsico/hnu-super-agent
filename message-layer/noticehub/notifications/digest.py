@@ -154,6 +154,7 @@ class Digest:
     window_end: dt.datetime | None = None
     # 下面两组容器字段各自独立，别让它们共享同一个列表对象
     items: list[dict[str, Any]] = field(default_factory=_EMPTY_LIST)
+    # 推送之后要标「已处理」的消息。放不下、留到下一次推送的重点消息不在里面。
     message_ids: list[str] = field(default_factory=_EMPTY_LIST)
     body: str = field(default_factory=str)
     summary: str = ""
@@ -164,6 +165,7 @@ class Digest:
     message_count: int = 0
     groups: list[str] = field(default_factory=_EMPTY_LIST)
     id: int = 0
+    # 这一次放不下、留到下一次推送的重点条数。
     omitted_count: int = 0
 
     @property
@@ -512,6 +514,35 @@ def _complete_item(item: dict[str, Any], now: dt.datetime) -> dict[str, Any]:
     return item
 
 
+def _item_text(item: Mapping[str, Any]) -> str:
+    message = item.get("message")
+    if isinstance(message, qq_digest.Message):
+        text = message.text
+    elif isinstance(message, Mapping):
+        text = message.get("text")
+    else:
+        text = ""
+    return str(text or "") or str(item.get("summary") or "")
+
+
+def _carried_ids(focus: Sequence[Mapping[str, Any]], selected: Sequence[Mapping[str, Any]]) -> set[str]:
+    """这一次推送没有代表到的重点消息，留到下一次再推。
+
+    被选中的那条已经代表了和它同文案的其它消息（跨群合并），所以只有既没被选中、
+    又不像任何一条已选中的消息，才算「还没推过」。比对方式和合并时一致。
+    """
+    shown = [_item_text(item) for item in selected]
+    shown_ids = {str(item.get("msg_id") or "") for item in selected}
+    carried: set[str] = set()
+    for analysis in focus:
+        msg_id = str(analysis.get("msg_id") or "")
+        text = _item_text(analysis)
+        if msg_id in shown_ids or (text and any(other and qq_digest.similar_text(text, other) for other in shown)):
+            continue
+        carried.add(msg_id)
+    return carried
+
+
 def _order_key(item: Mapping[str, Any]) -> tuple:
     message = item.get("message")
     deadline = item.get("deadline_dt")
@@ -550,13 +581,14 @@ def build_digest(
     candidates = [analysis for analysis in analyses if is_focus(analysis, settings)]
     if history:
         candidates, _suppressed = filter_recent_duplicates(candidates, history, settings)
+    focus = list(candidates)
     candidates = qq_digest.dedupe_items(candidates)
     candidates.sort(key=lambda value: _as_int(value.get("score"), 0), reverse=True)
 
     max_items = max(0, _as_int(getattr(settings, "max_items", 30), 30))
     omitted = max(0, len(candidates) - max_items)
     if omitted:
-        LOGGER.warning("本次 %d 条重点超出单次上限 %d，未展开。", omitted, max_items)
+        LOGGER.info("本次 %d 条重点超出单次上限 %d，留到下一次推送。", omitted, max_items)
     selected = [_complete_item(item, moment) for item in candidates[:max_items]] if max_items else []
 
     selected.sort(key=_order_key)
@@ -565,7 +597,12 @@ def build_digest(
         if label:
             item["group_name"] = label
 
-    message_ids = [str(record.get("msg_id") or "") for record in rows]
+    # 放不进这一次的重点消息不能标「已处理」，否则它们再也不会被推。上限为 0 是用户
+    # 不要推送，那种情况整批照旧归档。
+    carried = _carried_ids(focus, selected) if max_items else set()
+    message_ids = [
+        str(record.get("msg_id") or "") for record in rows if str(record.get("msg_id") or "") not in carried
+    ]
     groups: list[str] = []
     for record in rows:
         name = _display_group(_first_text(record.get("group_name"), record.get("group_id")), names)
@@ -691,7 +728,7 @@ def _push_body(
         len(digest.items),
     )
     if digest.omitted_count:
-        counts += "（还有 %d 条没展开）" % digest.omitted_count
+        counts += "（其余 %d 条见下一条推送）" % digest.omitted_count
     lines.append(counts)
     lines.append("")
 
@@ -848,7 +885,7 @@ def html_push_text(
     names = _group_names(settings, group_names)
     head = "%s · %s · %d 条消息" % (head_time, _group_scope(digest, names), digest.message_count)
     if digest.omitted_count:
-        head += " · 还有 %d 条没展开" % digest.omitted_count
+        head += " · 其余 %d 条见下一条推送" % digest.omitted_count
     blocks = ['<div style="font-size:12px;color:#888">%s</div>' % html_module.escape(head)]
 
     prominent = [

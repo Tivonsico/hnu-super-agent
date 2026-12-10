@@ -3853,9 +3853,15 @@ class TaskApiTest(unittest.TestCase):
         ), mock.patch("noticehub.web.webapp.group_suggest", None):
             result = self._get("/api/wechat/groups", "secret")
         self.assertTrue(result["ok"])
-        self.assertIn("关键词", result["suggest_error"])
+        # 模块不可用时什么都没识别：说明里不能说「已按关键词分类」，来源也不是 heuristic
+        # （页面看到 heuristic 会亮出「按关键词识别」）。
+        self.assertIn("没有加载成功", result["suggest_error"])
         self.assertEqual(result["groups"][0]["id"], "w1")
-        self.assertEqual(result["suggest_source"], "heuristic")
+        self.assertEqual(result["suggest_source"], "none")
+        self.assertEqual(
+            [(group["category"], group["suggested"], group["source"]) for group in result["groups"]],
+            [("other", False, "none")],
+        )
 
     def test_wechat_groups_require_token(self) -> None:
         status, _, _ = self._raw_request("/api/wechat/groups", token="")

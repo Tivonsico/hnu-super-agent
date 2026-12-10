@@ -267,6 +267,23 @@ class ConfigTest(unittest.TestCase):
         self.assertFalse(hasattr(settings, "catchup_hours"))
         self.assertEqual(settings.catchup_count, 25)
 
+    def test_official_bot_stays_off_until_credentials_are_filled(self) -> None:
+        """模板写的是「默认关闭」：没填 AppID/AppSecret 就不算开，免得每次启动都报缺少凭据。"""
+        unset = _env()
+        self.assertFalse(unset.official_bot_enabled)
+        self.assertNotIn("QQ_BOT_APPID", "\n".join(unset.problems()))
+
+        # 填了凭据却没写开关的老配置照旧启动；明确写 0 才关。
+        legacy = _env(QQ_BOT_APPID="1", QQ_BOT_SECRET="x")
+        self.assertTrue(legacy.official_bot_enabled)
+        turned_off = _env(QQ_BOT_APPID="1", QQ_BOT_SECRET="x", NOTICEHUB_OFFICIAL_BOT_ENABLED="0")
+        self.assertFalse(turned_off.official_bot_enabled)
+
+        # 明确要开却没填凭据，仍然要提醒。
+        wanted = _env(NOTICEHUB_OFFICIAL_BOT_ENABLED="1")
+        self.assertTrue(wanted.official_bot_enabled)
+        self.assertIn("QQ_BOT_APPID", "\n".join(wanted.problems()))
+
     def test_frozen_defaults_use_the_platform_profile(self) -> None:
         original = config.RUNTIME_ROOT
         try:

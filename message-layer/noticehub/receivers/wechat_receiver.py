@@ -1040,7 +1040,11 @@ def _target_db(storage: Path, target_db: Any = None) -> Optional[Path]:
 
 
 def _page_key_valid(page: bytes, key: bytes) -> bool:
-    """要求页 1 解出 SQLite magic，并通过 SQLCipher HMAC 复核。"""
+    """用这把钥匙核对页 1：HMAC 对得上才算对。
+
+    页 1 的文件头本来就是明文，decrypt_page 会原样放回去，所以「以 SQLite 头开头」换哪把钥匙
+    都满足，真正挡住错钥匙的是后面的 HMAC 复核；解密这一步只是顺带确认这把钥匙建得出解密器。
+    """
     if len(page) < PAGE_SIZE or len(key) != 32:
         return False
     try:

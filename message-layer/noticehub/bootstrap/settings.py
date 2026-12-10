@@ -43,6 +43,15 @@ def normalize_llm_api_key(value: str) -> str:
     return "".join(value.split())
 
 
+def _official_bot_enabled(source: Mapping[str, str], has_credentials: bool, parse_bool: Callable[..., bool]) -> bool:
+    """官方机器人要不要开。
+
+    没填 AppID/AppSecret 就不算开：模板里写的也是「默认关闭」，否则每次启动都会报
+    「缺少凭据」。填了凭据却没写这一行的老配置照旧启动，只有明确写 0 才关。
+    """
+    return parse_bool(env_value(source, "OFFICIAL_BOT_ENABLED", "1" if has_credentials else "0"), has_credentials)
+
+
 def build_settings(
     cls: type,
     env: Mapping[str, str] | None,
@@ -105,11 +114,13 @@ def build_settings(
 
     windows_napcat = (sys.platform == "win32" and get("SUPERDOT_SOURCE_LAUNCHER") == "1"
                       and env_value(source, "WINDOWS_QQ_BACKEND", "shell").strip().lower() == "shell")
+    appid = get("QQ_BOT_APPID").strip()
+    secret = get("QQ_BOT_SECRET").strip()
     return cls(
-        appid=get("QQ_BOT_APPID").strip(),
-        secret=get("QQ_BOT_SECRET").strip(),
+        appid=appid,
+        secret=secret,
         sandbox=parse_bool(get("QQ_BOT_SANDBOX"), False),
-        official_bot_enabled=parse_bool(env_value(source, "OFFICIAL_BOT_ENABLED", "1"), True),
+        official_bot_enabled=_official_bot_enabled(source, bool(appid and secret), parse_bool),
         group_whitelist=split_list(env_value(source, "GROUPS")),
         qq_private_ids=split_list(env_value(source, "QQ_PRIVATE_IDS")),
         dingtalk_enabled=parse_bool(env_value(source, "DINGTALK_ENABLED", "0"), False),

@@ -90,9 +90,16 @@ class AttachmentError(RuntimeError):
 
 
 class AttachmentHTTPError(AttachmentError):
-    def __init__(self, status: int) -> None:
+    def __init__(self, status: int, detail: str = "") -> None:
         self.status = status
-        super().__init__("下载失败：HTTP %d" % status)
+        # 服务端出错时给的说明，只留开头一小段：够认出「链接过期」，又不把整页正文塞进日志。
+        self.detail = " ".join(str(detail or "").split())[:120]
+        super().__init__("下载失败：HTTP %d%s" % (status, "：%s" % self.detail if self.detail else ""))
+
+    @property
+    def expired(self) -> bool:
+        """服务端明说链接过期。QQ 的图片、文件直链都带有效期，过期后同一个地址一直是这个答复。"""
+        return "expired" in self.detail.lower()
 
 
 # ------------------------------------------------------------------ 数据对象
@@ -784,6 +791,14 @@ def _read_into(response: Any, dest: Path, max_bytes: int, expected_bytes: int = 
     return dest
 
 
+def _status_detail(response: Any) -> str:
+    """出错时服务端给的说明，只读开头 200 字节。"""
+    try:
+        return response.read(200).decode("utf-8", errors="replace")
+    except Exception:  # noqa: BLE001 - 读不到说明不影响报错本身
+        return ""
+
+
 def download(
     url: str,
     dest: Path,
@@ -818,7 +833,7 @@ def download(
                 current = urllib.parse.urljoin(current, location)
                 continue
             if not (200 <= status < 300):
-                raise AttachmentHTTPError(status)
+                raise AttachmentHTTPError(status, _status_detail(response))
             declared = response.getheader("Content-Length")
             declared_bytes = 0
             if declared:
