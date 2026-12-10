@@ -3863,9 +3863,148 @@ class TaskApiTest(unittest.TestCase):
             [("other", False, "none")],
         )
 
+    def test_wechat_windows_setup_lists_message_index_if_contact_is_unreadable(self) -> None:
+        storage = Path(self.tmp.name)
+        (storage / "contact").mkdir(exist_ok=True)
+        (storage / "contact" / "contact.db").touch()
+        with mock.patch("noticehub.web.webapp.wechat_locate_storage", return_value=storage), mock.patch(
+            "noticehub.web.webapp.wechat_reader_platform", return_value="windows"
+        ), mock.patch("noticehub.web.webapp.wechat_manual_key", return_value=None), mock.patch(
+            "noticehub.web.webapp.wechat_resolve_account_key", return_value=b"k" * 32
+        ), mock.patch("noticehub.web.webapp.wechat_group_names", return_value={}), mock.patch(
+            "noticehub.web.webapp.wechat_message_store_conversations", return_value={"test@chatroom": "test@chatroom"}
+        ):
+            result = self._get("/api/wechat/groups?setup=1", "secret")
+        self.assertTrue(result["ok"])
+        self.assertNotIn("error", result)
+        self.assertIn("联系人库暂不可读", result["notice"])
+        self.assertEqual(result["groups"], [{"id": "test@chatroom", "name": "test@chatroom",
+                                             "alias": "", "selected": False}])
+
+    def test_wechat_groups_sorted_by_last_message_time_then_name(self) -> None:
+        self.settings.llm_enabled = False
+        storage = Path(self.tmp.name)
+        with mock.patch("noticehub.web.webapp.wechat_locate_storage", return_value=storage), mock.patch(
+            "noticehub.web.webapp.wechat_group_names",
+            return_value={"w1@chatroom": "乙群", "w2@chatroom": "甲群", "w3@chatroom": "丙群"},
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_saved_key", return_value=b"k" * 32
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_session_timestamps",
+            return_value={"w1@chatroom": 300, "w2@chatroom": 100, "w3@chatroom": 200},
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_folded_usernames", return_value=set()
+        ):
+            result = self._get("/api/wechat/groups", "secret")
+        self.assertTrue(result["ok"])
+        # 会话列表带最后消息时间：按时间倒序，联系人库里的顺序不影响。
+        self.assertEqual([row["id"] for row in result["groups"]], ["w1@chatroom", "w3@chatroom", "w2@chatroom"])
+
+    def test_wechat_groups_activity_failure_keeps_name_order(self) -> None:
+        self.settings.llm_enabled = False
+        storage = Path(self.tmp.name)
+        with mock.patch("noticehub.web.webapp.wechat_locate_storage", return_value=storage), mock.patch(
+            "noticehub.web.webapp.wechat_group_names",
+            return_value={"w1@chatroom": "B 群", "w2@chatroom": "A 群"},
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_saved_key", return_value=b"k" * 32
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_session_timestamps", return_value={}
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_folded_usernames", return_value=set()
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_conversation_activity", side_effect=RuntimeError("synthetic")
+        ):
+            result = self._get("/api/wechat/groups", "secret")
+        self.assertTrue(result["ok"])
+        self.assertEqual([row["id"] for row in result["groups"]], ["w2@chatroom", "w1@chatroom"])
+
+    def test_wechat_groups_drop_strangers_and_service_accounts(self) -> None:
+        # 联系人库里有大量群成员之类的陌生人：只列微信会话列表里真实存在的会话；
+        # 公众号、openim 客服即使在会话列表里也不是可订阅的会话。
+        self.settings.llm_enabled = False
+        storage = Path(self.tmp.name)
+        with mock.patch("noticehub.web.webapp.wechat_locate_storage", return_value=storage), mock.patch(
+            "noticehub.web.webapp.wechat_group_names",
+            return_value={
+                "g1@chatroom": "课程群",
+                "wxid_friend": "老朋友",
+                "wxid_stranger": "群里的人",
+                "gh_notice": "公众号",
+            },
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_saved_key", return_value=b"k" * 32
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_session_timestamps",
+            return_value={"g1@chatroom": 200, "wxid_friend": 100, "gh_notice": 50},
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_folded_usernames", return_value=set()
+        ):
+            result = self._get("/api/wechat/groups", "secret")
+        self.assertTrue(result["ok"])
+        self.assertEqual([row["id"] for row in result["groups"]], ["g1@chatroom", "wxid_friend"])
+
+    def test_wechat_groups_hide_folded_but_keep_subscribed(self) -> None:
+        # 折叠的会话不显示；已订阅的折叠会话保留，免得悄悄退订。
+        self.settings.llm_enabled = False
+        self.settings.wechat_group_whitelist = ("g2@chatroom",)
+        storage = Path(self.tmp.name)
+        with mock.patch("noticehub.web.webapp.wechat_locate_storage", return_value=storage), mock.patch(
+            "noticehub.web.webapp.wechat_group_names",
+            return_value={"g1@chatroom": "正常群", "g2@chatroom": "折叠但已订阅", "g3@chatroom": "折叠群"},
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_saved_key", return_value=b"k" * 32
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_session_timestamps",
+            return_value={"g1@chatroom": 100, "g2@chatroom": 300, "g3@chatroom": 200},
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_folded_usernames", return_value={"g2@chatroom", "g3@chatroom"}
+        ):
+            result = self._get("/api/wechat/groups", "secret")
+        self.assertTrue(result["ok"])
+        self.assertEqual([row["id"] for row in result["groups"]], ["g2@chatroom", "g1@chatroom"])
+        self.assertTrue(result["groups"][0]["selected"])
+
+    def test_wechat_groups_keep_saved_subscription_even_without_activity(self) -> None:
+        self.settings.llm_enabled = False
+        self.settings.wechat_group_whitelist = ("wxid_saved",)
+        storage = Path(self.tmp.name)
+        with mock.patch("noticehub.web.webapp.wechat_locate_storage", return_value=storage), mock.patch(
+            "noticehub.web.webapp.wechat_group_names",
+            return_value={"wxid_saved": "已订阅的人", "wxid_stranger": "群里的人"},
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_saved_key", return_value=b"k" * 32
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_session_timestamps", return_value={}
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_folded_usernames", return_value=set()
+        ), mock.patch(
+            "noticehub.web.webapp.wechat_conversation_activity", return_value={}
+        ):
+            result = self._get("/api/wechat/groups", "secret")
+        self.assertTrue(result["ok"])
+        self.assertEqual([row["id"] for row in result["groups"]], ["wxid_saved"])
+        self.assertTrue(result["groups"][0]["selected"])
+
     def test_wechat_groups_require_token(self) -> None:
         status, _, _ = self._raw_request("/api/wechat/groups", token="")
         self.assertEqual(status, 401)
+
+    def test_wechat_windows_setup_keeps_normal_contact_names(self) -> None:
+        storage = Path(self.tmp.name)
+        (storage / "contact").mkdir(exist_ok=True)
+        (storage / "contact" / "contact.db").touch()
+        with mock.patch("noticehub.web.webapp.wechat_locate_storage", return_value=storage), mock.patch(
+            "noticehub.web.webapp.wechat_reader_platform", return_value="windows"
+        ), mock.patch("noticehub.web.webapp.wechat_manual_key", return_value=None), mock.patch(
+            "noticehub.web.webapp.wechat_resolve_account_key", return_value=b"k" * 32
+        ), mock.patch("noticehub.web.webapp.wechat_group_names", return_value={"w1@chatroom": "课程群"}), mock.patch(
+            "noticehub.web.webapp.wechat_message_store_conversations"
+        ) as fallback:
+            result = self._get("/api/wechat/groups?setup=1", "secret")
+        fallback.assert_not_called()
+        self.assertEqual(result["groups"][0]["name"], "课程群")
+        self.assertNotIn("notice", result)
 
     def _raw_request(self, path: str, method: str = "GET", payload: dict | None = None, token: str = "secret") -> tuple[int, object, bytes]:
         headers = {"X-Token": token} if token else {}

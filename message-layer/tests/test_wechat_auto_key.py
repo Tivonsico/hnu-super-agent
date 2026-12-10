@@ -19,6 +19,7 @@ import hashlib
 import hmac
 import json
 import os
+import sqlite3
 import stat
 import struct
 import subprocess
@@ -39,8 +40,10 @@ RESERVE_SIZE = 80
 RAW_KEY = bytes(range(32))  # Windows 形态：raw key 就是库密钥
 ACCOUNT_KEY = bytes(range(64, 96))  # macOS 形态：账号级密钥，每个库按自己的盐派生
 OTHER_KEY = bytes(range(96, 128))
+CONTACT_KEY = bytes(range(160, 192))  # 微信 4.2 形态：联系人库有一把独立的 raw key
 RAW_SALT = b"maccfg-salt".ljust(16, b"0")
 ACCOUNT_SALT = b"kdf-salt".ljust(16, b"0")
+CONTACT_SALT = b"contact-salt".ljust(16, b"0")
 
 # 模块级保活：自进程扫描要真的能在本进程内存里读到这两段配置字面量。
 _MASK = kc.CONFIG_XOR_MASK
@@ -82,6 +85,13 @@ def make_storage(root: Path, page: bytes, name: str = "message_0.db") -> Path:
     (storage / "message").mkdir(parents=True, exist_ok=True)
     (storage / "message" / name).write_bytes(page)
     return storage
+
+
+def make_contact_db(storage: Path, page: bytes) -> Path:
+    contact = Path(storage) / "contact"
+    contact.mkdir(parents=True, exist_ok=True)
+    (contact / "contact.db").write_bytes(page)
+    return contact / "contact.db"
 
 
 def touch(path: Path, stamp: float) -> None:
@@ -283,6 +293,93 @@ class ResolveKeyOrderTests(_ResetState):
             with self.assertRaises(wr.WechatScanError) as raised:
                 wr.resolve_key(self.storage)
         self.assertEqual(raised.exception.category, "storage_busy")
+
+
+CONTACT_PAGE = build_page1(CONTACT_KEY, CONTACT_SALT)
+
+
+class PerDatabaseKeyTests(_ResetState):
+    """微信 4.2 起各库密钥互相独立：联系人库的密钥要单独取、单独存，不能顶掉消息库的账号密钥。
+
+    真机实测（微信 4.2.0.13）：message_0.db 与 contact.db 各用一把不相干的 raw key，
+    两把都在进程内存里；只拿消息库那把去解联系人库，HMAC 校验过不去。
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        self._manual = mock.patch.object(wr, "manual_key", return_value=None)
+        self._manual.start()
+        self.addCleanup(self._manual.stop)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.storage = make_storage(self.root, RAW_PAGE)
+        make_contact_db(self.storage, CONTACT_PAGE)
+        wr.set_key_store(self.root / "data")
+
+    @staticmethod
+    def _contact_blob() -> bytes:
+        db = sqlite3.connect(":memory:")
+        try:
+            db.execute("CREATE TABLE contact (username TEXT, nick_name TEXT)")
+            db.executemany("INSERT INTO contact VALUES (?, ?)",
+                           [("friends@chatroom", "朋友群"), ("wxid_abc", "老王")])
+            db.commit()
+            return db.serialize()
+        finally:
+            db.close()
+
+    def test_contact_key_is_saved_per_db_without_replacing_the_account_key(self) -> None:
+        with mock.patch.object(wr, "_find_key", return_value=RAW_KEY):
+            self.assertEqual(wr.resolve_account_key(self.storage), RAW_KEY)
+        with mock.patch.object(wr, "_find_key", return_value=CONTACT_KEY):
+            self.assertEqual(
+                wr.resolve_key(self.storage, target_db=Path("contact/contact.db")), CONTACT_KEY)
+        self.assertEqual(wr.saved_key(), RAW_KEY, "联系人库密钥不许顶掉消息库的账号密钥")
+        self.assertEqual(wr.saved_target_key(self.storage, Path("contact/contact.db")), CONTACT_KEY)
+
+    def test_saved_target_key_is_reused_without_rescanning(self) -> None:
+        wr._save_db_key(self.storage, CONTACT_KEY, Path("contact/contact.db"))
+        wr._KEY_CACHE.clear()
+        with mock.patch.object(wr, "_find_key", side_effect=AssertionError("保存过就不该再扫")):
+            self.assertEqual(
+                wr.resolve_key(self.storage, target_db=Path("contact/contact.db")), CONTACT_KEY)
+
+    def test_group_names_falls_back_to_scan_when_account_key_fails_contact(self) -> None:
+        wr._save_found_key(RAW_KEY, self.storage)
+        with mock.patch.object(wr, "_find_key", return_value=CONTACT_KEY) as scan, \
+                mock.patch.object(wr, "decrypt_database", return_value=self._contact_blob()):
+            names = wr.group_names(str(self.storage), RAW_KEY, include_direct=True)
+        self.assertEqual(names, {"friends@chatroom": "朋友群", "wxid_abc": "老王"})
+        scan.assert_called_once()
+        self.assertEqual(wr.saved_target_key(self.storage, Path("contact/contact.db")), CONTACT_KEY,
+                         "扫到的联系人库密钥要存下来，重启后不用再扫")
+
+    def test_group_names_without_scan_uses_saved_target_key_only(self) -> None:
+        wr._save_db_key(self.storage, CONTACT_KEY, Path("contact/contact.db"))
+        with mock.patch.object(wr, "_find_key", side_effect=AssertionError("读取器不许扫内存")), \
+                mock.patch.object(wr, "decrypt_database", return_value=self._contact_blob()):
+            names = wr.group_names(str(self.storage), RAW_KEY, include_direct=False, allow_scan=False)
+        self.assertEqual(names, {"friends@chatroom": "朋友群"})
+
+    def test_group_names_without_scan_and_without_any_key_returns_empty(self) -> None:
+        with mock.patch.object(wr, "_find_key", side_effect=AssertionError("读取器不许扫内存")):
+            self.assertEqual(wr.group_names(str(self.storage), RAW_KEY, allow_scan=False), {})
+
+    def test_account_key_still_opens_contact_by_kdf_without_scanning(self) -> None:
+        """4.1/macOS 形态：联系人库按账号密钥派生，第一级就命中，不该触发兜底扫描。"""
+        storage = make_storage(self.root / "kdf", ACCOUNT_PAGE)
+        make_contact_db(storage, build_page1(account_db_key(salt=CONTACT_SALT), CONTACT_SALT))
+        with mock.patch.object(wr, "_find_key", side_effect=AssertionError("能派生就不该扫")), \
+                mock.patch.object(wr, "decrypt_database", return_value=self._contact_blob()):
+            names = wr.group_names(str(storage), ACCOUNT_KEY, include_direct=False)
+        self.assertEqual(names, {"friends@chatroom": "朋友群"})
+
+    def test_reader_helper_never_scans(self) -> None:
+        with mock.patch.object(wr, "group_names", return_value={}) as names:
+            wr._safe_group_names(self.storage, RAW_KEY, None)
+        self.assertIs(names.call_args.kwargs.get("allow_scan"), False,
+                      "后台读取器取群名只许用现成密钥，不许在读消息的空档里扫内存")
 
 
 class FindKeyMacOSBranchTests(_ResetState):
