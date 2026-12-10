@@ -713,6 +713,52 @@ class DashboardThemeTest(unittest.TestCase):
         light, dark = sorted((luminance(foreground), luminance(background)), reverse=True)
         return (light + 0.05) / (dark + 0.05)
 
+    def test_dark_theme_keeps_the_expanded_ticket_readable(self) -> None:
+        """磁贴里展开的工单是一张不随主题变的浅色纸：暗色主题下纸上的字仍是深色，
+        纸面里跟着主题变深的成果区仍是浅字。2026-12-09 有一处改动把纸上的墨换成了
+        var(--fg)，暗色主题下成了浅字配浅底（对比度 1.1:1）。"""
+        studio = _read_normalized(PAGE_DIR / "studio" / "studio.css")
+        sheet = re.search(r"html\[data-studio=magnets\] #workbench :is\(\.wb-queue,\.wb-detail\)\{([^}]*)\}", studio)
+        self.assertIsNotNone(sheet, "找不到工单纸面的底色规则")
+        paper = re.search(r"(?:^|;)background:(#[0-9a-fA-F]{6})(?:;|$)", sheet.group(1))
+        self.assertIsNotNone(paper, "纸面的底色是写死的颜色，不跟主题走")
+        paper = paper.group(1)
+
+        ink = re.search(r"html\[data-studio=magnets\]\[data-theme=dark\] \.mag-expanded-ticket>\.wb-detail\{([^}]*)\}", studio)
+        self.assertIsNotNone(ink, "找不到暗色主题下工单纸面的墨色规则")
+        self.assertNotIn("var(", ink.group(1), "纸面上的墨色不能跟着主题走：纸面本身不跟主题变")
+        body_ink = re.search(r"(?:^|;)color:(#[0-9a-fA-F]{6})(?:;|$)", ink.group(1))
+        clue_ink = re.search(r"--wb-clue:(#[0-9a-fA-F]{6})(?:;|$)", ink.group(1))
+        self.assertIsNotNone(body_ink, "纸面要写明正文墨色")
+        self.assertIsNotNone(clue_ink, "纸面要写明次要文字（时间、来源、节点正文）的墨色")
+        self.assertGreaterEqual(self._contrast(body_ink.group(1), paper), 7.0, "纸面上的正文墨色")
+        self.assertGreaterEqual(self._contrast(clue_ink.group(1), paper), 4.5, "纸面上的次要文字墨色")
+        # 标题和节点名各自写死了主题墨色（--fg / --ink），在纸上要跟着纸面的墨走。
+        self.assertIn(
+            "html[data-studio=magnets][data-theme=dark] #workbench .mag-expanded-ticket>.wb-detail .wb-detail-head h2{color:inherit}",
+            studio,
+        )
+        self.assertIn(
+            "html[data-studio=magnets][data-theme=dark] .mag-expanded-ticket>.wb-detail .wb-node-heading strong{color:inherit}",
+            studio,
+        )
+        # 纸面里唯一跟着主题变深的是成果区：它仍是深底浅字。
+        self.assertIn(
+            "html[data-studio=magnets][data-theme=dark] .mag-expanded-ticket .wb-stage-result{color:var(--fg);--wb-clue:var(--sub)}",
+            studio,
+        )
+        # 「收起工单」压在磁贴上，磁贴在任何主题下都是浅色：墨色同样不能跟着主题走，
+        # 并且要和样式表里每一种磁贴底色都比得出 4.5:1。
+        collapse = re.search(r"\.mag-expanded-ticket \.mag-collapse\{([^}]*)\}", studio)
+        self.assertIsNotNone(collapse, "找不到「收起工单」按钮的规则")
+        self.assertNotIn("var(", collapse.group(1), "收起按钮的墨色不能跟着主题走")
+        collapse_ink = re.search(r"(?:^|;)color:(#[0-9a-fA-F]{6})(?:;|$)", collapse.group(1))
+        self.assertIsNotNone(collapse_ink, "收起按钮要写明墨色")
+        magnets = re.findall(r"\.mag-note[^{]*\{[^}]*?(?:^|;)background:(#[0-9a-fA-F]{6})", studio)
+        self.assertTrue(magnets, "找不到磁贴的底色规则")
+        for magnet in magnets:
+            self.assertGreaterEqual(self._contrast(collapse_ink.group(1), magnet), 4.5, "收起按钮的墨色配磁贴底色 " + magnet)
+
     def test_console_defaults_to_cream_and_applies_saved_theme(self) -> None:
         self.assertRegex(PAGE_HTML, r'<html\b[^>]*\bdata-theme="cream"(?:\s|>)')
         head = PAGE_HTML.split("</head>", 1)[0].split("<style>", 1)[0]
