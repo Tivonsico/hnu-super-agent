@@ -3847,16 +3847,17 @@ class TaskApiTest(unittest.TestCase):
     def test_recommendation_failure_keeps_group_list_and_returns_human_fallback(self) -> None:
         # 契约变更：走模型的推荐器（group_suggest.suggest_for_source）已删除，推荐环节只剩一种失败——
         # 关键词推荐模块本身不可用（webapp.group_suggest 为 None）。这条路径同样要保住群列表、给出人话说明。
+        # 会话列表读不到时只保留群聊：样例用一个群聊 ID（@chatroom 结尾），否则按订阅列表的规则会被筛掉。
         self.settings.llm_enabled = False
         with mock.patch("noticehub.web.webapp.wechat_locate_storage", return_value=Path(self.tmp.name)), mock.patch(
-            "noticehub.web.webapp.wechat_group_names", return_value={"w1": "课程通知群"}
+            "noticehub.web.webapp.wechat_group_names", return_value={"w1@chatroom": "课程通知群"}
         ), mock.patch("noticehub.web.webapp.group_suggest", None):
             result = self._get("/api/wechat/groups", "secret")
         self.assertTrue(result["ok"])
         # 模块不可用时什么都没识别：说明里不能说「已按关键词分类」，来源也不是 heuristic
         # （页面看到 heuristic 会亮出「按关键词识别」）。
         self.assertIn("没有加载成功", result["suggest_error"])
-        self.assertEqual(result["groups"][0]["id"], "w1")
+        self.assertEqual(result["groups"][0]["id"], "w1@chatroom")
         self.assertEqual(result["suggest_source"], "none")
         self.assertEqual(
             [(group["category"], group["suggested"], group["source"]) for group in result["groups"]],
