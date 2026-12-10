@@ -1195,14 +1195,20 @@ class QrViewportBrowserTest(unittest.TestCase):
                     else:
                         route.fulfill(json={"ok": True, "dingtalk_enabled": True})
 
+                # 渠道配置现在是便利贴按钮，面板里要先读到群，「自动接收所选群聊的消息」
+                # 这个开关才会出现；没装钉钉的机器读不到群，所以把群列表接口打桩。
+                page.route("**/api/dingtalk/groups", lambda route, request: route.fulfill(json={
+                    "ok": True, "groups": [{"id": "dt-fixture", "name": "测试群", "alias": "", "selected": False}],
+                    "suggest_source": "heuristic", "suggest_error": ""}))
                 page.route("**/api/settings", settings)
                 open_authed_page(context, page, self.base, TOKEN)
                 page.evaluate("window.openSuperDotStartGuide()")
                 guide = page.locator("#onboarding")
                 expect(guide).to_be_visible()
                 guide.locator("#guide-api-key").fill("test-deepseek-key")
-                guide.get_by_role("button", name="配置钉钉").click()
-                guide.get_by_label("启用钉钉").check()
+                guide.get_by_role("button", name="配置 钉钉").click()
+                guide.get_by_role("button", name="检测并连接钉钉").click()
+                guide.get_by_label("自动接收所选群聊的消息").check()
                 save = guide.get_by_role("button", name="保存并继续")
                 save.click()
                 expect(guide.get_by_role("status").filter(has_text="钉钉保存失败")).to_be_visible()
@@ -1256,18 +1262,21 @@ class QrViewportBrowserTest(unittest.TestCase):
                 open_authed_page(context, page, self.base, TOKEN)
                 page.evaluate("window.openSuperDotStartGuide()")
                 guide = page.locator("#onboarding")
-                guide.get_by_role("button", name="配置微信").click()
+                # 便利贴按钮的可访问名称是「配置 微信」。点开面板只是展开，检测要再点面板里的
+                # 「检测并连接微信」；这个按钮点过一次后改叫「重新连接微信」。
+                guide.get_by_role("button", name="配置 微信").click()
+                guide.get_by_role("button", name="检测并连接微信").click()
                 expect(guide.get_by_text("请打开并登录桌面微信，再重新检测。")).to_be_visible()
                 expect(guide.get_by_text("本机连接设置")).to_be_visible()
-                guide.get_by_role("button", name="重新检测").click()
+                guide.get_by_role("button", name="重新连接微信").click()
                 expect(guide.get_by_text("待填密钥")).to_be_visible()
                 key_input = guide.get_by_label("解密密钥")
                 expect(key_input).to_be_visible()
                 key_input.fill(fixture_key)
-                guide.get_by_role("button", name="重新检测").click()
+                guide.get_by_role("button", name="重新连接微信").click()
                 guide.get_by_label("项目群").check()
                 expect(key_input).to_have_value("")
-                expect(guide.get_by_label("启用微信")).to_be_checked()
+                expect(guide.get_by_label("自动接收所选会话的消息")).to_be_checked()
                 guide.get_by_role("button", name="保存并继续").click()
                 expect(guide).to_be_hidden()
                 expect(page.locator("#tab-tasks")).to_be_visible()
@@ -2746,11 +2755,36 @@ class QrViewportBrowserTest(unittest.TestCase):
         };
     }"""
 
+    def _open_settings_folder(self, page, group: str) -> None:
+        """展开设置页的一个文件夹（「渠道与规则」这种分组），走的是用户看得到的那条路。
+
+        分组是 section.settings-group。磁贴外观下，没展开的分组整组卡片都不显示，
+        里面的卡片要能点到，得先点它自己的文件夹按钮。文件夹按钮点一下展开、
+        再点一下收起，所以先看 aria-expanded 再决定点不点。
+        文件夹按钮是 settings.js 建完面板后由 magnet-pages.js 补上的，定位会自动等它出现。
+        """
+        folder = page.locator('#tab-settings .settings-group[data-group="%s"] > .mag-folder-button' % group)
+        if folder.count() != 1:
+            return
+        if folder.get_attribute("aria-expanded") != "true":
+            folder.click()
+        expanded = page.locator('#tab-settings .settings-group[data-group="%s"]' % group)
+        expect(expanded).to_have_class(re.compile(r"\bmag-expanded\b"))
+
     def _open_settings_card(self, page, anchor: str) -> None:
-        """展开一张设置卡片：卡片是 section[data-setting-anchor] 里的 details.settings-card。"""
+        """展开一张设置卡片：卡片是 section[data-setting-anchor] 里的 details.settings-card。
+
+        卡片外面还包着一层文件夹（分组），文件夹没收开时卡片和它的 summary 都不显示，
+        所以先把卡片所在的文件夹展开，再点卡片自己的 summary。
+        """
         card = page.locator('[data-setting-anchor="%s"] > details.settings-card' % anchor)
+        expect(card).to_have_count(1)
+        group = card.evaluate("el => (el.closest('.settings-group') || {}).dataset ? el.closest('.settings-group').dataset.group : ''")
+        if group:
+            self._open_settings_folder(page, group)
         if card.get_attribute("open") is None:
             card.locator(":scope > summary").click()
+        expect(card).to_have_attribute("open", "")
 
     def _wechat_status_stub(self, **overrides):
         """/api/wechat/status 的固定应答。默认按「本机能自动取密钥、还没填」回，让用例不依赖跑在哪台机器上。"""
@@ -2790,7 +2824,8 @@ class QrViewportBrowserTest(unittest.TestCase):
         填了密钥、或者本机能自动取，按钮就要能点，否则 Mac 用户填完密钥没东西可点。
         """
         cases = [
-            ("取不到密钥又没填", {"auto_key": False}, True, "填入密钥后再检测"),
+            # 状态行现在的原话是「打开「连接参数」填写数据库密钥后即可连接。」
+            ("取不到密钥又没填", {"auto_key": False}, True, "填写数据库密钥后即可连接"),
             ("填了密钥", {"auto_key": False, "saved_key": True}, False, "已连接本机微信"),
             ("本机能自动取", {"auto_key": True}, False, ""),
         ]
@@ -2872,7 +2907,8 @@ class QrViewportBrowserTest(unittest.TestCase):
                                          "读到会话后应该带人去「微信监听与规则」卡片")
                     state = page.evaluate(self._GROUP_PICKER_STATE)
                     self.assertTrue(state["shown"], "群选择区没有渲染出来")
-                    self.assertEqual(state["pills"], ["共 5 个群", "AI 建议订阅 3 个", "已选 0 个"],
+                    # 推荐不再叫「AI 建议」：群务台已经没有模型推荐，这里是规则给出的建议。
+                    self.assertEqual(state["pills"], ["共 5 个群", "建议订阅 3 个", "已选 0 个"],
                                      "概览数字不对：%s" % state["pills"])
                     self.assertEqual(state["recRows"], 3, "推荐区行数应等于建议数：%s" % state)
                     self.assertEqual(state["categories"], ["课程通知（2）", "活动通知（1）"],
@@ -2917,7 +2953,7 @@ class QrViewportBrowserTest(unittest.TestCase):
                     self.assertIsNotNone(subscription.get_attribute("open"),
                                          "读到会话后应该带人去「微信监听与规则」卡片")
                     state = page.evaluate(self._GROUP_PICKER_STATE)
-                    self.assertEqual(state["pills"], ["共 5 个群", "AI 建议订阅 3 个", "已选 0 个"],
+                    self.assertEqual(state["pills"], ["共 5 个群", "建议订阅 3 个", "已选 0 个"],
                                      "390 下概览数字不对：%s" % state["pills"])
                     self.assertTrue(
                         state["scrollWidth"] <= state["innerWidth"],
