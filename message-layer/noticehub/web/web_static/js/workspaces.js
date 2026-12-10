@@ -8,6 +8,9 @@
   health.hidden = true;
   wb.prepend(health, surface);
   let lastHealth = '';
+  // 渠道配置出问题的提醒：直接指到设置页里那个渠道的连接卡片（#settings?<卡片名>），和桌宠的提醒同一处。
+  const CHANNEL_LINKS = {qq: ['打开 QQ 接入', '#settings?qq'], wechat: ['打开微信接入', '#settings?wechat'],
+    dingtalk: ['打开钉钉接入', '#settings?dingtalk'], chaoxing: ['打开学习通接入', '#settings?chaoxing']};
   async function refreshHealth() {
     if (document.hidden || document.getElementById('tab-tasks').hidden) {
       window.setTimeout(refreshHealth, 15000);
@@ -20,8 +23,9 @@
         health.replaceChildren();
         for (const [channel, incident] of Object.entries(alerts)) {
           const row = element('p', '', incident.message + ' ');
-          const link = element('a', '', channel === 'qq' ? '打开 QQ 接入' : '查看设置');
-          link.href = channel === 'qq' ? '#settings?qq' : '#settings';
+          const [label, href] = CHANNEL_LINKS[channel] || ['查看设置', '#settings'];
+          const link = element('a', '', label);
+          link.href = href;
           row.append(link);
           health.append(row);
         }
