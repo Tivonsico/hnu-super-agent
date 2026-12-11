@@ -97,6 +97,7 @@
 .wb-empty { padding: 20px 15px; margin: 0; color: var(--wb-clue); }
 .wb-status { margin: 0 0 8px; color: var(--wb-blue); }
 .wb-status:empty { margin: 0; }
+.wb-approval .wb-status:empty { display: none; }
 .wb-toolbar { align-items: center; }
 .wb-toolbar .btn { white-space: nowrap; }
 .wb-toolbar .btn[aria-expanded=true] { background: var(--selection-bg); color: var(--ink); border-color: var(--line-strong); }
