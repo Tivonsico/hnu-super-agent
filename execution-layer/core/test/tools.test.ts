@@ -102,6 +102,7 @@ test("appendTicketNote：成果须在 workspace/artifacts", async t => {
   assert.equal((await s.tickets.ticket("B"))?.nodes.at(-1)?.text, "可查看 v1.svg")
   assert.deepEqual((await s.notices.list("pending")).map(n => n.content), ["在工单中查看新版图片。"])
   const content = "按有效名单统计。".repeat(10) + "报名人数为 3 人。"
+  assert.equal((await deliver.execute({ node_id: "B/5", content }) as { code: string }).code, "INVALID_INPUT")
   assert.deepEqual(await deliver.execute({ node_id: "B/5", content, receipt: "3 人" }), { code: "OK", node_id: "B/5", delivery: "3 人", content })
   const published = (await s.tickets.ticket("B"))?.nodes.at(-1)
   assert.equal(published?.summary, "3 人")
@@ -110,9 +111,10 @@ test("appendTicketNote：成果须在 workspace/artifacts", async t => {
   assert.deepEqual(await deliver.execute({ node_id: "B/6", value: 0, receipt: "旧回执" }),
     { code: "OK", node_id: "B/6", delivery: "0" })
   assert.deepEqual((await s.notices.list("pending")).map(n => n.content), ["0"])
-  await append.execute({ ticket_id: "B", node: { node_id: "B/need", kind: "blocked", text: "缺少原始数据", refs: [] } })
+  await append.execute({ ticket_id: "B", node: { node_id: "B/need", kind: "blocked", text: "缺少原始数据",
+    refs: [{ kind: "package", id: "pkg-017" }] } })
   assert.deepEqual(await append.execute({ ticket_id: "B", node: { node_id: "B/repeated", kind: "blocked", text: "缺少原始数据", refs: [] } }),
-    { code: "REPLAYED" })
+    { code: "REPLAYED", node_id: "B/need" })
   assert.deepEqual((await s.tickets.ticket("B"))?.review.blocked_node_ids, ["B/need"])
   assert.equal((await deliver.execute({ node_id: "B/7", content: "待填" }) as { code: string }).code, "CONFLICT")
   await append.execute({ ticket_id: "B", node: { node_id: "B/unblocked", kind: "unblocked",
@@ -121,6 +123,18 @@ test("appendTicketNote：成果须在 workspace/artifacts", async t => {
   assert.deepEqual(await deliver.execute({ node_id: "B/8", content: "这一段是工单里可直接取用的稿件。" }),
     { code: "OK", node_id: "B/8", delivery: "在工单中查看《标题》。", content: "这一段是工单里可直接取用的稿件。" })
   assert.deepEqual((await s.notices.list("pending")).map(n => n.content), ["在工单中查看《标题》。"])
+})
+
+test("相同下载问题可以分别等待两个不同的 QQ 附件", async t => {
+  const s = await setup(t)
+  await make(s)
+  await s.files.append("B", { kind: "input", node_id: "B/files", text: "收到两个 QQ 附件",
+    created_at: "2026-11-17T20:31:00+08:00", refs: ["file-a", "file-b"].map(id => ({ kind: "attachment", id })) })
+  const append = byName(worker(s), "appendTicketNote")
+  for (const id of ["file-a", "file-b"])
+    assert.deepEqual(await append.execute({ ticket_id: "B", node: { node_id: "B/" + id, kind: "blocked",
+      text: "请允许下载附件", refs: [{ kind: "attachment", id }] } }), { code: "OK" })
+  assert.deepEqual((await s.tickets.ticket("B"))?.review.blocked_node_ids, ["B/file-a", "B/file-b"])
 })
 
 test("Worker 重放补充时沿用宿主输入，保留待确认成果", async t => {

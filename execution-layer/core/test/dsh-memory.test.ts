@@ -177,6 +177,46 @@ test("DSH 的首包、归入补包、通知答复和附件交付中断后都可�
   assert.equal(adapter.requests.length, cases.length)
 })
 
+test("在 DSH 停止 Worker 回合后仍可从工单接续", { timeout: 3000 }, async t => {
+  const { promise: started, resolve: entered } = Promise.withResolvers<void>()
+  class CancellableAdapter extends InHistoryAdapter {
+    override async *stream(request: GenerateOptions): AsyncIterable<StreamChunk> {
+      if (!this.requests.length) {
+        this.requests.push(request)
+        entered()
+        await new Promise<void>(resolve => request.signal!.addEventListener("abort", () => resolve(), { once: true }))
+        return
+      }
+      yield* super.stream(request)
+    }
+  }
+  const { ctx, dot, loop, files } = await openLoop(t, new CancellableAdapter())
+  const tickets = new Tickets(files, () => new Date().toISOString())
+  await tickets.create({ ticket_id: "cancel", package_id: "qq-task", title: "任务",
+    description: "任务", requirement: "完成任务" }, "router")
+  await files.saveRecord("worker-package", "qq-task", { ticket_id: "cancel", mode: "queue",
+    input: { kind: "package", package_ref: { id: "qq-task" }, input_node_id: "cancel/1" } })
+  const o = new Orchestrator({ superdot: dot, files, loop, store: new MessageTools({
+    readPackage: async () => ({ code: "OK", records: [], missing_refs: [] }),
+    readRawInBatch: async () => ({ code: "OK", records: [], missing_refs: [] }),
+    download: async () => ({ code: "REF_NOT_FOUND" }),
+  }) })
+  await o.resumePackages()
+  await started
+  ctx.agents.get(workerSessionId("cancel"))!.cancel({ kind: "user" }, { keepInbox: false })
+  await o.waitForPackageWork()
+  const ticket = await o.getTicket("cancel")
+  assert.equal(ticket?.description.visible, 1)
+  const interrupted = ticket.nodes.find(node => node.kind === "interrupted")
+  assert.ok(interrupted)
+  assert.equal((await o.action({ operation: "recover", operation_id: "retry", ticket_id: "cancel",
+    node_id: interrupted.node_id })).code, "ACCEPTED")
+  await o.waitForPackageWork()
+  await using history = await ctx.sessionPersistence.open(workerSessionId("cancel"), "read")
+  const { events } = await history.read(0, 256)
+  assert.equal(events.findLast(event => event.type === "turn/end")?.data.reason.kind, "completed")
+})
+
 test("DSH 直接采用已交付回执并结束当前回合", async t => {
   class DeliveryAdapter extends InHistoryAdapter {
     async *stream(request: GenerateOptions): AsyncIterable<StreamChunk> {

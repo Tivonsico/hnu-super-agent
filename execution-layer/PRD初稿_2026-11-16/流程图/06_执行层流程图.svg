@@ -864,7 +864,7 @@
       "x": 1848,
       "y": 2020,
       "direction": "out",
-      "label": "宿主从 steer 派工，目标 Worker 登记归入包的 input。用户指定两单合并时投递原操作。"
+      "label": "宿主登记归入包的 input，再从 steer 派工。用户指定两单合并时投递原操作。"
     },
     {
       "id": "steer-worker-in",
@@ -872,7 +872,7 @@
       "x": 1848,
       "y": 2112,
       "direction": "in",
-      "label": "宿主从 steer 派工，目标 Worker 登记归入包的 input。用户指定两单合并时投递原操作。"
+      "label": "宿主登记归入包的 input，再从 steer 派工。用户指定两单合并时投递原操作。"
     },
     {
       "id": "worker-ticket-out",
@@ -1223,7 +1223,7 @@
       "sourcePort": "steer-worker-out",
       "targetPort": "steer-worker-in",
       "directed": true,
-      "relation": "宿主从 steer 派工，目标 Worker 登记归入包的 input。用户指定两单合并时投递原操作。",
+      "relation": "宿主登记归入包的 input，再从 steer 派工。用户指定两单合并时投递原操作。",
       "marker": "arrow-role-steer",
       "colorRole": "steer",
       "boundary": "internal",
@@ -3904,6 +3904,10 @@
                 "OK",
                 "REPLAYED"
               ]
+            },
+            "node_id": {
+              "type": "string",
+              "description": "复用未解卡点时返回已有节点 ID。"
             }
           },
           "required": [
@@ -4536,7 +4540,8 @@
         "errorCodes": [
           "INVALID_INPUT",
           "REF_NOT_FOUND",
-          "STORE_UNAVAILABLE"
+          "STORE_UNAVAILABLE",
+          "AUTHORIZATION_REQUIRED"
         ],
         "examples": [
           "package_raw_q",
@@ -4562,7 +4567,7 @@
             "result": "follow_batch"
           }
         ],
-        "rules": "按 package_id 查已提交包，在消息存储内部展开所选原件。一次返回 RawRecord[] 与缺失原件引用，排序和去重沿用 readRawInBatch。包不存在回 REF_NOT_FOUND。"
+        "rules": "按 package_id 查已提交包，在消息存储内部展开所选原件。一次返回 RawRecord[] 与缺失原件引用，排序和去重沿用 readRawInBatch。包不存在回 REF_NOT_FOUND。Worker 读取范围由宿主按当前工单及已并入工单的引用校验。"
       },
       "readRawInBatch": {
         "scope": "database",
@@ -4578,7 +4583,8 @@
         "failure": "StoreError",
         "errorCodes": [
           "INVALID_INPUT",
-          "STORE_UNAVAILABLE"
+          "STORE_UNAVAILABLE",
+          "AUTHORIZATION_REQUIRED"
         ],
         "examples": [
           "batch_pair_q",
@@ -4614,7 +4620,7 @@
             "result": "file_record_batch"
           }
         ],
-        "rules": "已经持有一条或一组原始记录 ref.id 时查询。文字和文件一次批读。按发送时刻排序，同一时刻沿输入首次出现顺序，缺项单列。"
+        "rules": "已经持有一条或一组原始记录 ref.id 时查询。文字和文件一次批读。按发送时刻排序，同一时刻沿输入首次出现顺序，缺项单列。Worker 读取范围由宿主按当前工单及已并入工单的引用校验。"
       },
       "readCandidateTickets": {
         "scope": "database",
@@ -5086,9 +5092,9 @@
           "receipt",
           "artifacts"
         ],
-        "response": "{code,node_id,delivery}",
+        "response": "{code,node_id,delivery,content?,files?}",
         "failure": "StoreError",
-        "rules": "正文交付成品、结论或文件摘要，只交数字时可用 value。文件先写在工单工作区 artifacts。无未解除卡点时，宿主追加 result 并提供成果通知。数值直接显示，其他交付使用简短回执或成果位置。成功后结束当前回合。"
+        "rules": "正文交付成品、结论或文件摘要，只交数字时可用 value。新交付的纯文字正文超过 60 字时必填 receipt，核心结论前置且最多 60 字。文件先写在工单工作区 artifacts。无未解除卡点时，宿主追加 result 并提供成果通知。成功后结束当前回合。"
       },
       "publishConfirmedNote": {
         "scope": "host",
@@ -5124,7 +5130,7 @@
           "CONFLICT",
           "STORE_UNAVAILABLE"
         ],
-        "rules": "用结构与工单节点一致的 node 追加 result、blocked 或 unblocked。目标 Worker 在 steer 的准备步骤登记归入 input，使用同一 input_node_id 和包引用重投时返回 REPLAYED。宿主补 created_at，核对当前工单和引用，发布文件后追加。重复按工单与节点 ID 核对。",
+        "rules": "用结构与工单节点一致的 node 追加 result、blocked 或 unblocked。宿主在 steer 前登记归入 input，使用同一 input_node_id 和包引用重投时返回 REPLAYED。宿主补 created_at，核对当前工单和引用，发布文件后追加。重复按工单与节点 ID 核对，复用未解卡点时返回 REPLAYED 和原 node_id。",
         "examples": [
           "append_input",
           "append_result",
@@ -5200,8 +5206,8 @@
         "caller": "Router",
         "receiver": "目标 Worker 的收件箱",
         "request": "RouterPackageDelivery",
-        "response": "宿主保存归入决定和派工记录，Router 结束；目标 Worker 经 steer 登记输入并继续",
-        "rules": "Router 用 attachToTicket 选择可见工单。用户从通知中明确选择仍可见的目标时，宿主直接采纳。宿主保存决定和派工记录。Router 无需等待 Worker。目标 Worker 在 steer 的准备步骤按稳定 ID 登记带原包引用的 input。",
+        "response": "宿主保存归入决定和派工记录，Router 结束；宿主登记输入后经 steer 交给目标 Worker",
+        "rules": "Router 用 attachToTicket 选择可见工单。用户从通知中明确选择仍可见的目标时，宿主直接采纳。宿主保存决定和派工记录。Router 无需等待 Worker。宿主按稳定 ID 登记带原包引用的 input，再经 steer 投递。",
         "examples": [
           "router_delivery",
           "worker_attach_input"
@@ -7388,17 +7394,17 @@
       "note": "确认后由原 Worker 的 steer 回合调用 publishConfirmedNote。有内容时宿主发布至 superdot/memory/notes/{note_id}.json 并追加 note 节点。"
     },
     "rules": {
-      "IDs": "调用者先分配新业务 ID。Router 用绑定的工单号，Worker 为新节点分配 ID。归入旧单的 input_node_id 按包固定，目标 Worker 在 steer 的准备步骤登记。mergeTickets 的两侧节点 ID 由原操作 ID 稳定计算。",
+      "IDs": "调用者先分配新业务 ID。Router 用绑定的工单号，Worker 为新节点分配 ID。归入旧单的 input_node_id 按包固定，宿主在 steer 前登记。mergeTickets 的两侧节点 ID 由原操作 ID 稳定计算。",
       "time": "业务时间为带时区的 ISO 8601。DSH 原生事件 time 使用 Unix 毫秒。HTTP 请求和响应使用 UTF-8 JSON，GET 无请求体。文件按各接口约定读写。",
       "retries": "接管和建单按包 ID 去重，Router 的归入投递也按包 ID 去重。追加节点按工单 ID 与 node_id 去重，合并按原 operation_id 去重。业务已提交的重复请求回 REPLAYED，同键不同内容回 CONFLICT。合并未写入目标节点时，原操作重投会重新交付目标 Worker。",
       "errors": "存储查询及 HNU 工具的业务错误只返回 StoreError。原生 DSH 错误沿用运行时。",
       "visible": "固定头只写简述原文。程序从 1 起按序处理节点，stop 与 merge_out 变为 0，resume 变为 1，recover 等其余节点保持原值。只有候选查询按 visible == 1 筛选。直接按路径可读取隐藏工单。Router 命中简述再读工单，交包前由执行层核对可见性。",
       "operations": "程序按 ticket_id 查本单固定的 Worker Session，每单同时最多一个 Worker。活跃时按接收顺序交付，上次执行退出后在同一 Session 续跑。stop 追加节点并隐藏简述，resume 恢复可见性，等旧执行退出后续用原会话。recover 指定本单仍待接续的 interrupted 节点；核对本单可见和旧执行确已退出，沿节点取回原 Session。已经接续的中断不再调度。确认成果由工单程序写节点，刷新只读。",
-      "merge": "归入新包时，目标 Worker 用 appendTicketNote 追加引用该包的 input。用户指定两张工单合并时，目标 Worker 用 mergeTickets 提交两单 ID 和原 operation_id。源单停写后依次追加 merge_in、merge_out，两侧均写完返回目标单 ID。",
+      "merge": "归入新包时，宿主追加引用该包的 input。用户指定两张工单合并时，目标 Worker 用 mergeTickets 提交两单 ID 和原 operation_id。源单停写后依次追加 merge_in、merge_out，两侧均写完返回目标单 ID。",
       "nodes": "每单从第一节点起以追加顺序给出稳定 node_id。原始要求引用包与 Router 会话。收到 Router 转来的新包先记 input 节点并引用 package；收到用户补充先记 input 并引用 operation，成果反馈还引用对应成果节点。常规成果可只有文字，有文件则引用 artifact。阶段卡点和解除分别记 blocked、unblocked。确认引用本单 result。 interrupted 节点引用本单固定 Worker Session；recover 节点引用原用户操作及被接续的 interrupted 节点。",
       "indices": "工单的 package_refs、note_refs 都从本单节点按首次引用顺序去重。并入的工单通过 ticket 引用回查，避免复制整段历史。nodes 中每个 node_id 在该工单唯一。单次读取使用一致的提交版本。",
       "notes": "同一工单续用原 Worker Session。一次确认最多发布一份 Note。",
-      "operationEvidence": "宿主先保存用户原操作与附件引用，再交付 Worker。Router 归入的新包直接投递，节点由 Worker 调用 appendTicketNote 记录。宿主保存用户补充和反馈节点。普通卡点的文字答复也按补充记录原话和首次接收时间。",
+      "operationEvidence": "宿主先保存用户原操作与附件引用，再交付 Worker。宿主保存归入包的输入节点，再投递给目标 Worker。宿主保存用户补充和反馈节点。普通卡点的文字答复也按补充记录原话和首次接收时间。",
       "history": "DSH 原生会话以明文 JSONL 保存。Agent 从会话引用或 Note 取 ID，按固定链接使用 read 或 bash。首行的 cwd 可解析历史相对路径，事件按 seq 查。",
       "attachment": "文件记录通过 readRawInBatch 获取。未下载先请求用户许可，下载接口核对回执。下载后的绝对路径交给处理工具，UTF-8 文本可用 read。",
       "downloadFeedback": "通知存储持久保存答复，回执按 notification_id 投递。宿主沿原通知的卡点节点引用找到 raw_id，allow 后下载。以稳定操作 ID 登记补充，交付 Worker 的 download 输入同时给出 blocked_node_id、raw_id 和实际 file_path。",
@@ -7456,9 +7462,9 @@
     "steerWrites": {
       "routerPackage": {
         "inputExample": "router_delivery",
-        "writer": "目标 Worker",
+        "writer": "Worker 宿主",
         "nodeExample": "router_input",
-        "next": "宿主提交 steer 派工，目标 Worker 用原包引用和节点 ID 登记 input",
+        "next": "宿主按原包引用和节点 ID 登记 input 后提交 steer 派工",
         "deliveryExample": "worker_attach_input",
         "tool": "appendTicketNote",
         "callExample": "append_input"
@@ -7891,7 +7897,7 @@ text {font-family:'PingFang SC','Noto Sans CJK SC','Microsoft YaHei',Arial,sans-
     </g>
     <g id="steer-worker-drawing">
       <path id="steer-worker-clearance" d="M 1848 2020 L 1848 2112" fill="none" stroke="#fff" stroke-width="11" stroke-linejoin="round" stroke-linecap="round" data-kind="decoration" data-edge-id="steer-worker" />
-      <path id="steer-worker" d="M 1848 2020 L 1848 2112" fill="none" stroke="#50565b" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-steer)" data-kind="edge" data-source="steer" data-target="worker" data-source-port="steer-worker-out" data-target-port="steer-worker-in" data-directed="true" data-relation="宿主从 steer 派工，目标 Worker 登记归入包的 input。用户指定两单合并时投递原操作。" data-color-role="steer" data-boundary="internal" data-delivery-examples="worker_attach_input,worker_feedback_input,worker_merge_input,worker_download_input" />
+      <path id="steer-worker" d="M 1848 2020 L 1848 2112" fill="none" stroke="#50565b" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-steer)" data-kind="edge" data-source="steer" data-target="worker" data-source-port="steer-worker-out" data-target-port="steer-worker-in" data-directed="true" data-relation="宿主登记归入包的 input，再从 steer 派工。用户指定两单合并时投递原操作。" data-color-role="steer" data-boundary="internal" data-delivery-examples="worker_attach_input,worker_feedback_input,worker_merge_input,worker_download_input" />
     </g>
     <g id="worker-ticket-drawing">
       <path id="worker-ticket-clearance" d="M 1620 2778 L 1620 3846" fill="none" stroke="#fff" stroke-width="11" stroke-linejoin="round" stroke-linecap="round" data-kind="decoration" data-edge-id="worker-ticket" />
@@ -8062,7 +8068,7 @@ text {font-family:'PingFang SC','Noto Sans CJK SC','Microsoft YaHei',Arial,sans-
       <text x="1390" y="2229" class="sub" id="worker-0" data-node-id="worker">接到工单输入</text>
       <text x="1390" y="2269" class="prose" id="worker-1" data-node-id="worker">宿主按工单 ID 找到正在执行的 Worker，交付输入。</text>
       <text x="1390" y="2302" class="prose" id="worker-2" data-node-id="worker">首次绑定 Session，后续执行续用本单原 Session。</text>
-      <text x="1390" y="2335" class="prose" id="worker-3" data-node-id="worker" data-api="routerPackageDelivery">本单 Worker 在 steer 入口登记归入包。</text>
+      <text x="1390" y="2335" class="prose" id="worker-3" data-node-id="worker" data-api="routerPackageDelivery">宿主登记归入包后交给本单 Worker。</text>
       <text x="1390" y="2388" class="sub" id="worker-4" data-node-id="worker">终止与恢复</text>
       <text x="1390" y="2428" class="prose" id="worker-5" data-node-id="worker">终止时宿主记节点、停派新工作，并取消当前执行。</text>
       <text x="1390" y="2461" class="prose" id="worker-6" data-node-id="worker">恢复已终止工单时重新显示简述，旧执行退出后续跑。</text>
@@ -8238,8 +8244,8 @@ text {font-family:'PingFang SC','Noto Sans CJK SC','Microsoft YaHei',Arial,sans-
     <circle id="router-existing-in" data-kind="port" data-node-id="steer" data-direction="in" data-label="Router 把目标工单 ID 和新包引用交给对应 Worker 的补充入口。" cx="1848" cy="1956" r="1.5" fill="none" stroke="none" />
     <circle id="router-ticket-out" data-kind="port" data-node-id="router" data-direction="out" data-label="新建分支调用 createTicket。写入工单头与首节点后返回工单 ID。" cx="1980" cy="815" r="1.5" fill="none" stroke="none" />
     <circle id="router-ticket-in" data-kind="port" data-node-id="ticket" data-direction="in" data-label="新建分支调用 createTicket。写入工单头与首节点后返回工单 ID。" cx="1960" cy="3846" r="1.5" fill="none" stroke="none" />
-    <circle id="steer-worker-out" data-kind="port" data-node-id="steer" data-direction="out" data-label="宿主从 steer 派工，目标 Worker 登记归入包的 input。用户指定两单合并时投递原操作。" cx="1848" cy="2020" r="1.5" fill="none" stroke="none" />
-    <circle id="steer-worker-in" data-kind="port" data-node-id="worker" data-direction="in" data-label="宿主从 steer 派工，目标 Worker 登记归入包的 input。用户指定两单合并时投递原操作。" cx="1848" cy="2112" r="1.5" fill="none" stroke="none" />
+    <circle id="steer-worker-out" data-kind="port" data-node-id="steer" data-direction="out" data-label="宿主登记归入包的 input，再从 steer 派工。用户指定两单合并时投递原操作。" cx="1848" cy="2020" r="1.5" fill="none" stroke="none" />
+    <circle id="steer-worker-in" data-kind="port" data-node-id="worker" data-direction="in" data-label="宿主登记归入包的 input，再从 steer 派工。用户指定两单合并时投递原操作。" cx="1848" cy="2112" r="1.5" fill="none" stroke="none" />
     <circle id="worker-ticket-out" data-kind="port" data-node-id="worker" data-direction="out" data-label="Worker 用 appendTicketNote 追加本单节点，用 mergeTickets 合并两张指定工单并取得目标单 ID。" cx="1620" cy="2778" r="1.5" fill="none" stroke="none" />
     <circle id="worker-ticket-in" data-kind="port" data-node-id="ticket" data-direction="in" data-label="Worker 用 appendTicketNote 追加本单节点，用 mergeTickets 合并两张指定工单并取得目标单 ID。" cx="1620" cy="3846" r="1.5" fill="none" stroke="none" />
     <circle id="out-router-session-out" data-kind="port" data-node-id="router" data-direction="out" data-label="DSH 追加 Router 的原生事件。宿主确认本轮轨迹已保存前须完成 flush。" cx="2040" cy="453" r="1.5" fill="none" stroke="none" />

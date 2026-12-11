@@ -62,7 +62,7 @@ export type ConfirmReceipt = { code: "OK" | "REPLAYED"; operation_id: string; ti
 
 // —— 工单写入工具回执 ——
 export type TicketWriteReceipt = { code: "OK" | "REPLAYED"; ticket_id: string }
-export type CommitAck = { code: "OK" | "REPLAYED" }
+export type CommitAck = { code: "OK" } | { code: "REPLAYED"; node_id?: string }
 
 export type CreateTicketArgs = { package_id: string; ticket_id: string; title: string; description: string; requirement: string }
 export type WorkerTicketNode = {

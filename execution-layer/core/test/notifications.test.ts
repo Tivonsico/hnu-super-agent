@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { mkdtemp } from "node:fs/promises"
+import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Files } from "../src/files.ts"
@@ -117,4 +117,47 @@ test("同一成果的多次提醒合并展示；旧链接仍可标记同一成�
   assert.deepEqual((await n.list("pending")).map(notice => notice.id), ["first"])
   assert.equal((await n.handle("repeat")).state, "pending")
   assert.equal((await n.list("pending"))[0].read, true)
+})
+
+test("同一卡点只留一条待答，历史重复通知只向 Worker 投递一次", async t => {
+  const root = await mkdtemp(join(tmpdir(), "hnu-blocker-"))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const files = new Files(root)
+  const replies: string[] = []
+  const notices = new Notifications(files, { worker: async item => { replies.push(item.notification_id); return { code: "OK" } } })
+  const { notification_id, ...question } = dl
+  await files.create({ ticket_id: "C", title: "活动", description: { text: "名单" }, created_at: dl.occurred_at },
+    { node_id: "C/3", created_at: dl.occurred_at, kind: "blocked", text: dl.content, refs: [] })
+  const attempts = await Promise.all([notices.record(dl), notices.record({ ...dl, notification_id: "repeat" })])
+  assert.deepEqual(attempts.map(result => result.code).sort(), ["OK", "REPLAYED"])
+  const [first] = await notices.list("pending")
+  const duplicate = first.id === notification_id ? "repeat" : notification_id
+  await files.putRecord("notice", duplicate, { ...question, id: duplicate, state: "pending" })
+  assert.equal((await notices.list("pending")).length, 1)
+  await Promise.all([notices.handle(first.id, "allow"), notices.handle(duplicate, "allow")])
+  assert.equal(replies.length, 1)
+  assert.deepEqual(await notices.list("pending"), [])
+  assert.equal((await notices.record({ ...dl, notification_id: "same-question" })).code, "REPLAYED")
+  assert.equal((await notices.record({ ...dl, notification_id: "changed-question", content: "请重新发名单。", options: undefined })).code, "OK")
+  assert.deepEqual((await notices.list("pending")).map(item => item.id), ["changed-question"])
+  await files.append("C", { node_id: "C/4", created_at: dl.occurred_at, kind: "unblocked",
+    text: "已下载名单", refs: [{ kind: "node", id: question.node_id! }] })
+  assert.equal((await notices.handle(duplicate, "allow")).code, "REPLAYED")
+  assert.equal((await notices.handle(duplicate, "decline")).code, "CONFLICT")
+  assert.equal((await notices.handle("changed-question", "稍后发")).code, "CONFLICT")
+  assert.equal(replies.length, 1)
+})
+
+test("回执已持久接收但通知尚未标记已处理时，重启后仍可安全重投", async t => {
+  const root = await mkdtemp(join(tmpdir(), "hnu-receipt-"))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const files = new Files(root)
+  const { notification_id: id, ...question } = dl
+  await files.putRecord("notice", id, { ...question, id, state: "pending" })
+  await files.putRecord("notice-answer", id, { notification_id: id, state: "handled", answer: "allow" })
+  await files.putRecord("notice-delivered", id, { delivered: true })
+  const notices = new Notifications(files, { worker: async () => assert.fail("已接收的答复不可再派发") })
+  assert.deepEqual(await notices.list("pending"), [])
+  assert.equal((await notices.handle(id, "allow")).code, "REPLAYED")
+  assert.equal((await notices.handle(id, "decline")).code, "CONFLICT")
 })

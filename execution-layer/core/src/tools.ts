@@ -269,7 +269,7 @@ export function workerTools(ctx: WorkerCtx): Tool[] {
     },
     {
       name: "appendTicketNote",
-      description: "记录卡点和解卡。输入由宿主登记，新成果交给 publishResult。",
+      description: "记录卡点和解卡。重用旧卡点时回执提供原 node_id，用它关联通知与解卡。输入由宿主登记，新成果交给 publishResult。",
       parameters: obj({
         ticket_id: { ...id, const: ctx.ticketId },
         node: {
@@ -297,7 +297,7 @@ export function workerTools(ctx: WorkerCtx): Tool[] {
         node_id: { ...str, description: "本工单尚未使用的节点 ID。" },
         value: { type: "number", description: "用户只问单个确定数值时填写，宿主直接交付。" },
         content: { ...str, description: "可直接使用的成品正文或结论；附带 artifacts 文件时，写明真实文件名、文件包含的内容与关键变化，无需照抄长文件全文。不写完成声明、过程解释或备选版本。" },
-        receipt: { ...shortText, description: "60 字以内，先写核心结论或新版文件名。长正文请另写一句摘要，完整成稿留在 content。" },
+        receipt: { ...shortText, description: "60 字以内，先写核心结论或新版文件名。无附件且正文超过 60 字时必填，完整成稿留在 content。" },
         artifacts: { type: "array", items: str, description: "本次写入工作区 artifacts/ 的新文件名（改版必须换新名字）；纯文字无需填写。" },
       }, ["node_id"]),
       execute: async a => {
@@ -312,10 +312,15 @@ export function workerTools(ctx: WorkerCtx): Tool[] {
         if (!numeric && receipt !== undefined && (typeof receipt !== "string" || !receipt.trim() || [...receipt.trim()].length > 60))
           return { code: "INVALID_INPUT", detail: "请把 receipt 概括到 60 字以内，完整正文保留在 content。" }
         const summary = numeric ? undefined : receipt?.trim()
-        const delivery = numeric ? text : summary || summarize(`在工单中查看《${artifacts.join("、") || (await ctx.tickets.ticket(ctx.ticketId))?.title || "本次成果"}》。`)
+        const shortResult = [...text].length <= 60
+        const ticket = numeric || summary || artifacts.length ? undefined : await ctx.tickets.ticket(ctx.ticketId)
+        if (!numeric && !summary && !artifacts.length && !shortResult &&
+            !ticket?.nodes.some(node => node.node_id === node_id && node.kind === "result"))
+          return { code: "INVALID_INPUT", detail: "正文超过 60 字，请在 receipt 另写一句核心结论，最多 60 字。" }
+        const delivery = numeric ? text : summary || summarize(`在工单中查看《${artifacts.join("、") || ticket?.title || "本次成果"}》。`)
         const refs = artifacts.map(name => ({ kind: "artifact" as const, id: ctx.ticketId + "/" + name }))
         const saved = await appendWorkerNode({ ticket_id: ctx.ticketId, node: {
-          node_id, kind: "result", text, summary: numeric ? text : summary || ([...text].length <= 60 && !artifacts.length ? text : delivery), refs,
+          node_id, kind: "result", text, summary: numeric ? text : summary || (shortResult && !artifacts.length ? text : delivery), refs,
         } }, ctx, true)
         if (saved.code !== "OK" && saved.code !== "REPLAYED") return saved
         delivered.add(node_id)

@@ -51,8 +51,12 @@ export async function apply(ctx: Context, config: HnuConfig): Promise<void> {
     superdot: config.superdot, files, loop,
     store: new MessageTools(store), prompts: config.prompts,
   })
+  ctx.effect(() => async () => {
+    const stopped = Promise.all([o.stopPackages(), o.stopConfirmedNotes(), o.stopMemory()])
+    loop.stop()
+    await stopped
+  })
   await loop.restoreNativeWorkers(id => o.nativeWorkerSpec(id))
-  ctx.effect(() => o.stopMemory())
   await o.startMemory(id => runDreamer(o, loop, id))
   await o.resumePackages()
   await o.resumeConfirmedNotes()
@@ -64,10 +68,6 @@ export async function apply(ctx: Context, config: HnuConfig): Promise<void> {
     const timer = setInterval(() => { void archive() }, 24 * 60 * 60 * 1000)
     timer.unref()
     return () => clearInterval(timer)
-  })
-  ctx.effect(() => async () => {
-    await o.stopPackages()
-    await o.stopConfirmedNotes()
   })
   if (process.env.SUPERDOT_RUNTIME_ID) {
     ctx.effect(() => ctx.webServer.register({

@@ -87,9 +87,16 @@ export type ModelChoice = { provider?: string; model?: string }
 
 export class DshAgentLoop implements AgentLoop {
   private installed = new WeakMap<object, Installation>()
+  private stopping = false
   private ctx: Context
   private model: ModelChoice
   constructor(ctx: Context, model: ModelChoice = {}) { this.ctx = ctx; this.model = model }
+
+  stop(): void {
+    this.stopping = true
+    for (const agent of this.ctx.agents.list())
+      if (this.installed.has(agent.ctx)) agent.cancel({ kind: "disposed" }, { keepInbox: true })
+  }
 
   async exists(sessionId: string): Promise<boolean> {
     return (await this.ctx.sessionPersistence.stat(SessionId(sessionId))) !== undefined
@@ -124,6 +131,7 @@ export class DshAgentLoop implements AgentLoop {
   }
 
   async create(spec: AgentSpec): Promise<Agent> {
+    if (this.stopping) throw new Error("执行宿主正在关闭")
     const base = spec.worker ?? spec
     const handle = await this.ctx.agents.create({
       sessionId: SessionId(spec.sessionId),
@@ -135,6 +143,7 @@ export class DshAgentLoop implements AgentLoop {
   }
 
   async resume(spec: AgentSpec): Promise<Agent> {
+    if (this.stopping) throw new Error("执行宿主正在关闭")
     const live = this.ctx.agents.get(SessionId(spec.sessionId))
     if (live) {
       if (spec.prompt || spec.worker || spec.tools.length) await this.setup(live, spec.worker ?? spec, !spec.worker)
@@ -317,6 +326,7 @@ export class DshAgentLoop implements AgentLoop {
   }
 
   private wrap(handle: AgentHandle, spec: AgentSpec): Agent {
+    const loop = this
     const agent = handle.agent
     const ctx = this.ctx
     const note = spec.worker ? spec : undefined
@@ -330,6 +340,7 @@ export class DshAgentLoop implements AgentLoop {
     }
     return {
       async send(requestId, text, mode) {
+        if (loop.stopping) throw new Error("执行宿主正在关闭")
         deliveredId = msgId(requestId)
         if (note) {
           if (!phase) throw new Error("Worker confirmation delivery is unavailable")
@@ -338,6 +349,7 @@ export class DshAgentLoop implements AgentLoop {
           phase.stage(noteMessageId, note)
         }
         if (await holds(ctx, agent, requestId)) { await ctx.sessionPersistence.flush(); return }
+        if (loop.stopping) throw new Error("执行宿主正在关闭")
         const message = freezeMessage({
           id: msgId(requestId), role: "user", content: turnParts(spec, text),
           source: { kind: "hnu-exec", form: "relay" },

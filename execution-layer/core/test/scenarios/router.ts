@@ -178,45 +178,45 @@ export const router: Record<string, ScenarioFn> = {
   },
 
   async rt_ignore_confirmed_reminder(c, t, mode) {
-    const [pkg1, pkg2] = pkgKeys(c)
+    const [pkg1, ...reminders] = pkgKeys(c)
+    const receive = async (o: Parameters<typeof snapOf>[0], http: Parameters<typeof tracedHttp>[0]) => {
+      await tracedHttp(http, t, "watchdog", "POST", "/router/notify", { package_ref: { id: pkg1 } })
+      await o.waitForPackageWork()
+      const [ticket] = await o.listTickets()
+      const result = ticket?.review.result_node_id
+      t.check("原工单已有待确认成果", Boolean(result))
+      if (!result) return await snapOf(o)
+      for (const [index, id] of reminders.entries()) {
+        const before = (await o.getTicket(ticket.ticket_id))!.nodes.length
+        await tracedHttp(http, t, "watchdog", "POST", "/router/notify", { package_ref: { id } })
+        await o.waitForPackageWork()
+        const [after] = await o.listTickets()
+        t.check("QQ 催交被忽略且不追加工单节点", (await o.packageStatus([id]))[id] === "ignored" &&
+          after.nodes.length === before && (await o.listTickets()).length === 1)
+        if (index === 0) {
+          t.check("第一次催交后仍可以确认原成果", after.review.result_node_id === result &&
+            (await tracedHttp(http, t, "user", "POST", "/tickets/actions", {
+              operation: "confirm", operation_id: "u-cf-1", ticket_id: ticket.ticket_id, node_id: result,
+            })).status === 200)
+          await o.waitForConfirmedNotes()
+        }
+      }
+      return await snapOf(o)
+    }
     if (mode === "live") {
       const env = await bootLiveEnv(c, t)
-      try {
-        await tracedHttp(env.http, t, "watchdog", "POST", "/router/notify", { package_ref: { id: pkg1 } })
-        await env.o.waitForPackageWork()
-        const tk = (await env.o.listTickets())[0]
-        const res = tk?.nodes.filter(n => n.kind === "result").at(-1)
-        t.check("原工单已交付成果并完成 confirm", Boolean(res))
-        if (tk && res) {
-          await tracedHttp(env.http, t, "user", "POST", "/tickets/actions", { operation: "confirm", operation_id: "u-cf-1", ticket_id: tk.ticket_id, node_id: res.node_id })
-          await env.o.waitForConfirmedNotes()
-          const beforeNodes = (await env.o.getTicket(tk.ticket_id))!.nodes.length
-          await tracedHttp(env.http, t, "watchdog", "POST", "/router/notify", { package_ref: { id: pkg2 } })
-          await env.o.waitForPackageWork()
-          const after = await env.o.listTickets()
-          t.check("常规催交未建新单且未重复归入", after.length === 1 && after[0].nodes.length === beforeNodes)
-        }
-        return await snapOf(env.o)
-      } finally { await env.dispose() }
+      try { return await receive(env.o, env.http) }
+      finally { await env.dispose() }
     }
     const tid = newTicketId(pkg1)
     const { o, http, root } = await makeCoreEnv(c, t, {
       [routerSessionId(pkg1)]: [createTurn(tid, "英语演讲稿")],
-      [routerSessionId(pkg2)]: [async ({ tool }) => { await tool("readPackage", { package_id: pkg2 }); await tool("readCandidateTickets", {}); return { text: "ignore" } }],
+      router: [async ({ tool }) => { await tool("ignorePackage", {}) }, async ({ tool }) => { await tool("ignorePackage", {}) }],
       [workerSessionId(tid)]: [async ({ tool }) => { await tool("appendTicketNote", { ticket_id: tid, node: { node_id: `${tid}/2`, kind: "result", text: "Yuelu Academy speech...", refs: [] } }) }],
       note: [async ({ tool }) => { await tool("publishConfirmedNote", { content: "岳麓书院英语演讲稿已确认。" }) }],
     })
-    try {
-      await tracedHttp(http, t, "watchdog", "POST", "/router/notify", { package_ref: { id: pkg1 } })
-      await o.waitForPackageWork()
-      await tracedHttp(http, t, "user", "POST", "/tickets/actions", { operation: "confirm", operation_id: "u-cf-1", ticket_id: tid, node_id: `${tid}/2` })
-      await o.waitForConfirmedNotes()
-      const before = (await o.getTicket(tid))!.nodes.length
-      await tracedHttp(http, t, "watchdog", "POST", "/router/notify", { package_ref: { id: pkg2 } })
-      await o.waitForPackageWork()
-      t.check("已确认工单收到泛化催交静默忽略（单数与节点数不变）", (await o.listTickets()).length === 1 && (await o.getTicket(tid))!.nodes.length === before)
-      return await snapOf(o)
-    } finally { await o.stopConfirmedNotes(); await rm(root, { recursive: true, force: true }) }
+    try { return await receive(o, http) }
+    finally { await o.stopConfirmedNotes(); await rm(root, { recursive: true, force: true }) }
   },
 
   async rt_route_review(c, t, mode) {

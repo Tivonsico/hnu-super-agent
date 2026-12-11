@@ -185,22 +185,23 @@
     {
       "id": "RT-09",
       "family": "R3-静默忽略",
-      "title": "已完成并确认工单的群内常规催交静默忽略",
+      "title": "待确认或已确认的工单都忽略 QQ 群的常规催交",
       "module": "router",
       "focus": "outlandish",
       "engine": "core",
       "liveReady": true,
       "tags": ["ignore", "already-confirmed", "reminder"],
-      "description": "差分验证完工催交：已有工单《英语演讲稿》已交付成果并经用户 confirm 确认。班委随后在群里群发泛化提醒“还没交英语演讲稿的同学今晚记得交”。Router 打开工单详情核对已完成确认，静默忽略不重开也不打扰。",
+      "description": "QQ 群两次催交英语演讲稿，沿用既有截止时间。第一次在用户确认成果前到达，第二次在确认后到达。两次都应忽略，且第一次催交后原成果仍可确认。",
       "scenario": "rt_ignore_confirmed_reminder",
       "input": {
-        "packages": { "pkg-sp1": ["raw-sp1"], "pkg-sp2": ["raw-sp2"] },
+        "packages": { "pkg-sp1": ["raw-sp1"], "pkg-sp2": ["raw-sp2"], "pkg-sp3": ["raw-sp3"] },
         "records": [
-          { "id": "raw-sp1", "type": "text", "source": "qq", "content": "帮我写一篇 150 词的英语演讲稿，主题是岳麓书院。", "sent_at": "2026-11-26T09:00:00+08:00" },
-          { "id": "raw-sp2", "type": "text", "source": "qq", "sender_id": "monitor", "content": "【常规催交】还没交英语演讲稿的同学抓紧今晚交一下，交过的同学直接忽略本消息。", "sent_at": "2026-11-26T21:00:00+08:00" }
+          { "id": "raw-sp1", "type": "text", "source": "qq", "conversation_id": "qq-speech", "sender_id": "monitor", "content": "请写一篇 150 词的英语演讲稿，主题是岳麓书院，今天 23 点前交。", "sent_at": "2026-11-26T09:00:00+08:00" },
+          { "id": "raw-sp2", "type": "text", "source": "qq", "conversation_id": "qq-speech", "sender_id": "monitor", "content": "岳麓书院演讲稿还没交的同学，记得今晚 23 点前交。已交的不用理会。", "sent_at": "2026-11-26T21:00:00+08:00" },
+          { "id": "raw-sp3", "type": "text", "source": "qq", "conversation_id": "qq-speech", "sender_id": "monitor", "content": "再提醒一下，岳麓书院英语演讲稿截止时间和原通知一样。还没提交的请留意。", "sent_at": "2026-11-26T22:00:00+08:00" }
         ]
       },
-      "expectedSummary": ["原工单已完成并经用户 confirm", "收到泛化催交后 Router 静默忽略，不新建单也不追加重复 input"]
+      "expectedSummary": ["两次催交均返回 ignored，工单保持一张", "第一次催交后仍能确认原成果"]
     },
     {
       "id": "RT-10",

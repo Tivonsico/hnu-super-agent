@@ -12,7 +12,7 @@
 
 ## 执行层核心约定
 
-- **单工单单 Worker 写锁**：Router 只读查证、保存决定并派工后即结束；归入包经 `steer` 交给目标工单固定 Worker，由其准备阶段登记 `input` 节点，并发或重启场景沿用同一决定与投递键。
+- **单工单单 Worker 写锁**：Router 只读查证、保存决定并派工后即结束；宿主登记归入包的 `input` 节点后，经 `steer` 交给目标工单固定 Worker，并发或重启场景沿用同一决定与投递键。
 - **DSH 适配与日志**：执行层自建角色预设与系统提示（剥离 DSH 默认环境说明），历史轨迹按轮 append-only 写入 DSH Session，并在 `<superdot>/sessions/{id}.jsonl` 自动维护软链指向会话日志。
 - **权限边界**：Router 仅保留只读 `read`；Worker 按工单完成需求拥有文件读写与终端执行权限；通知授权按 `(ticket_id, raw_id)` 持久化校验。
 
