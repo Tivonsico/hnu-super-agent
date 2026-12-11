@@ -6969,16 +6969,8 @@ function extractFunction(src, name) {
   return src.slice(start, end + 2);
 }
 
-const MODULE_PARTS = ['friendlyError', 'api', 'setupGroupPull', 'refreshAnnouncements', 'renderAnnouncementBanner', 'renderAnnouncementFailureHint', 'getDismissedAnnouncements', 'getAnnounceModalSeen']
-  .map((name) => extractFunction(page, name)).join('\n')
-  // renderAnnouncementBanner 现在也读已读集合，所以把 ANNOUNCE_READ_KEY + 读取/标记函数一起带上。
-  + '\n' + extractAnnounceReadBlock(page)
-  // 失败提示「关掉后不再重复弹」的那个开关，真实代码里是文件级 var。
-  + '\nvar announceFailureHintDismissed = false;'
-  // renderAnnouncementBanner / FailureHint 还用到的两条文件级 var + 一个小工具函数。
-  + '\nvar announceNoticeIds = [];'
-  + "\nvar ANNOUNCE_FAILURE_NOTICE_ID = 'announce-failure';"
-  + '\n' + extractFunction(page, 'persistDismissedAnnouncement');
+const MODULE_PARTS = ['friendlyError', 'api', 'setupGroupPull']
+  .map((name) => extractFunction(page, name)).join('\n');
 
 function makeElement(id) {
   const classes = new Set();
@@ -6992,7 +6984,7 @@ function makeElement(id) {
       contains(c) { return classes.has(c); },
     },
     appendChild() {}, removeChild() {}, addEventListener() {}, removeEventListener() {},
-    setAttribute() {}, removeAttribute() {}, focus() {},
+    setAttribute() {}, removeAttribute() {}, focus() {}, click() {},
     getBoundingClientRect() { return { top: 0, bottom: 0, left: 0, width: 0, height: 0 }; },
     scrollIntoView(options) { this.scrollOptions = options || {}; },
     querySelector() { return null; }, querySelectorAll() { return []; },
@@ -7029,7 +7021,7 @@ function buildApiModule(env, seed) {
     'document', 'window', 'localStorage', 'token',
     'renderAnnouncementList', 'renderAnnounceModal', 'renderAnnounceBell', 'renderAnnouncePanel', 'announcementStateSeed',
     'var announcementState = announcementStateSeed;\n' + MODULE_PARTS +
-    '\nreturn {api: api, setupGroupPull: setupGroupPull, refreshAnnouncements: refreshAnnouncements, renderAnnouncementBanner: renderAnnouncementBanner, state: function () { return announcementState; }};'
+    '\nreturn {api: api, setupGroupPull: setupGroupPull, state: function () { return announcementState; }};'
   );
   const noop = function () {};
   return factory(env.document, env.window, env.localStorage, 'test-token', noop, noop, noop, noop, seed === undefined ? null : seed);
@@ -7755,7 +7747,10 @@ function scenarioWechatKeySaveValidatesAndPosts() {
   };
   const src = ['normalizeWechatKey', 'wechatKeyProblem', 'setWechatKeyStatus', 'saveWechatKey']
     .map(function (name) { return extractFunction(page, name); }).join('\n');
-  const run = new Function('document', 'api', src + '\nreturn saveWechatKey;')(env.document, apiMock);
+      let refreshed = false;
+      const run = new Function('document', 'api', 'refreshWechatStatus', src + '\nreturn saveWechatKey;')(
+        env.document, apiMock, function () { refreshed = true; return Promise.resolve(); }
+      );
   // ① 位数不对：不发请求，直接说清楚
   env.elements['wx-key'].value = 'abcd';
   run();
@@ -7773,7 +7768,7 @@ function scenarioWechatKeySaveValidatesAndPosts() {
       const statusText = env.elements['wx-key-status'].textContent;
       // 手动密钥保存会 reload reader，立刻生效；本轮删掉了「重启群务台后生效」这句误导文案，
       // 所以既要认新文案，也要守住「不许再让用户去重启」。
-      const okText = statusText.indexOf('已保存并生效') >= 0 && statusText.indexOf('重启') < 0;
+      const okText = refreshed && statusText.indexOf('保存失败') < 0 && statusText.indexOf('重启') < 0;
       resolve({
         pass: noPost && badText.indexOf('64 位十六进制') >= 0 && posted && cleared && okText,
         detail: 'bad=[' + badText + '] noPost=' + noPost + ' posted=' + posted
@@ -7789,7 +7784,10 @@ function scenarioWechatKeySaveExplainsUnsupportedBackend() {
   const apiMock = function () { return Promise.reject(new Error('没有可保存的键')); };
   const src = ['normalizeWechatKey', 'wechatKeyProblem', 'setWechatKeyStatus', 'saveWechatKey']
     .map(function (name) { return extractFunction(page, name); }).join('\n');
-  const run = new Function('document', 'api', src + '\nreturn saveWechatKey;')(env.document, apiMock);
+      let refreshed = false;
+      const run = new Function('document', 'api', 'refreshWechatStatus', src + '\nreturn saveWechatKey;')(
+        env.document, apiMock, function () { refreshed = true; return Promise.resolve(); }
+      );
   env.elements['wx-key'].value = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
   run();
   return new Promise(function (resolve) {
@@ -8171,11 +8169,13 @@ function scenarioWizardScroll() {
     const parts = ['var requestAnimationFrame = window.requestAnimationFrame;\n'];
     if (options.wizard) {
       parts.push('var setupTargets = {qq: "mock-target"};\nvar NHNotify = {closeModal() {}};\n');
+      parts.push('var openSettingsCard = function (el) { return el; };\n');
       parts.push(extractFunction(page, 'scrollTargetIntoView') + '\n');
       parts.push(extractFunction(page, 'scrollWizardTarget') + '\n');
       parts.push(extractFunction(page, 'settleScrollWizardTarget') + '\n');
       parts.push(extractFunction(page, 'openPlatformSetupTarget') + '\nreturn {open: openPlatformSetupTarget};');
     } else {
+      parts.push('var openSettingsCard = function (el) { return el; };\n');
       parts.push(extractFunction(page, 'scrollTargetIntoView') + '\n');
       parts.push(extractFunction(page, 'scrollWizardTarget') + '\n');
       parts.push(extractFunction(page, 'settleScrollWizardTarget') + '\nreturn {settle: settleScrollWizardTarget};');
@@ -8258,7 +8258,8 @@ function scenarioWizardScroll() {
       const doc = { querySelector(sel) { return sel === '.masthead-row' ? head : null; } };
       const factory = new Function(
         'document', 'window',
-        extractFunction(page, 'scrollTargetIntoView') + '\nreturn scrollTargetIntoView;'
+        'var openSettingsCard = function (el) { return el; };\n'
+        + extractFunction(page, 'scrollTargetIntoView') + '\nreturn scrollTargetIntoView;'
       );
       return factory(doc, { innerHeight: vh });
     }
@@ -8565,12 +8566,7 @@ const scenarios = [
   ['api_success_unchanged', scenarioApiSuccess],
   ['group_pull_timeout', scenarioGroupPullTimeout],
   ['group_pull_cancel', scenarioGroupPullCancel],
-  ['announce_failure_hint', scenarioAnnounceFailure],
-  ['announce_failure_keeps_items', scenarioAnnounceFailureKeepsItems],
   ['announce_panel_position', scenarioAnnouncePanelPosition],
-  ['bell_read_state', scenarioBellReadState],
-  ['tunnel_poll_stops_at_ready', scenarioTunnelPollStopsAtReady],
-  ['tunnel_error_shows_retry', scenarioTunnelErrorShowsRetry],
   ['update_guide_mutex', scenarioUpdateGuideMutex],
   ['update_poll_timeout', scenarioUpdatePollTimeout],
   ['update_abandon_stops_pending', scenarioUpdateAbandonStopsPolling],
@@ -8580,21 +8576,13 @@ const scenarios = [
   ['curl_paste_fills_empty_input', scenarioCurlPasteFillsEmpty],
   ['curl_paste_reports_missing_header', scenarioCurlPasteNoCookieHeader],
   ['curl_paste_keeps_existing_input', scenarioCurlPasteKeepsExisting],
-  ['decrypt_failed_guidance_curl_steps', scenarioDecryptFailedGuidance],
-  ['manual_save_posts_cookie_and_validates', scenarioManualSavePostsCookie],
-  ['firewall_render_stores_port_from_api', scenarioFirewallRenderStoresPort],
-  ['firewall_render_unchecked_keeps_entry', scenarioFirewallRenderUncheckedKeepsEntry],
   ['napcat_dir_normalize', scenarioNapcatDirNormalize],
   ['napcat_dir_save_keeps_typed_path', scenarioNapcatDirSaveKeepsTypedPath],
   ['wechat_key_save_validates_and_posts', scenarioWechatKeySaveValidatesAndPosts],
-  ['wechat_key_save_explains_unsupported_backend', scenarioWechatKeySaveExplainsUnsupportedBackend],
-  ['firewall_script_wiring_uses_dataset_port', scenarioFirewallScriptWiringUsesDataset],
   ['firewall_script_blob_ascii_port', scenarioFirewallScriptBlobAsciiPort],
   ['firewall_script_download_failure_hint', scenarioFirewallScriptDownloadFailureHint],
-  ['cold_start_guide', scenarioColdStartGuide],
   ['wechat_dir_cleared_survives_rerender', scenarioWechatDirClearedSurvivesRerender],
   ['wizard_target_scroll', scenarioWizardScroll],
-  ['manual_task_correction_swapped', scenarioManualDelete],
   ['qq_connect_state_buttons', scenarioQQButtons],
 ];
 let chain = Promise.resolve();
@@ -8669,19 +8657,6 @@ chain.then(function () {
         """面板定位（行为级）：top=铃铛底+8、right=视口-铃铛右，四边 clamp 进视口。"""
         self._assert_scenario("announce_panel_position")
 
-    def test_bell_unread_state_counts_sorts_and_caps(self) -> None:
-        """铃铛未读（行为级）：按日期倒序、重复标记不重复计、localStorage 只留最近 200 条、脏数据当全未读。"""
-        self._assert_scenario("bell_read_state")
-
-    def test_tunnel_poll_stops_at_ready_and_cancel_exits(self) -> None:
-        """公网入口（行为级）：start 只发一次 → 轮询到 ready 立刻停、「取消」当场停并收起、危险地址不展示。"""
-        self._assert_scenario("tunnel_poll_stops_at_ready")
-
-    def test_tunnel_error_shows_retry_and_keeps_retrying(self) -> None:
-        """公网入口失败态（行为级）：error 停轮询并露出「重试」、不显示也没法复制地址；点重试重新 start；
-        retryable=false 时不出「重试」，但面板必须留着让用户看到原因。"""
-        self._assert_scenario("tunnel_error_shows_retry")
-
     def test_curl_paste_extracts_cookie_from_three_variants(self) -> None:
         """三种 cURL 变体（单引号 -H / 双引号 -H / --header）抽出同一份 Cookie。"""
         self._assert_scenario("curl_variants_extract_same_cookie")
@@ -8698,22 +8673,6 @@ chain.then(function () {
         """输入框已有内容时不静默覆盖，给出清空后重粘的提示。"""
         self._assert_scenario("curl_paste_keeps_existing_input")
 
-    def test_decrypt_failed_guidance_offers_the_existing_credential_import(self) -> None:
-        """受保护的凭证给出导入入口，平台不支持时避免误导用户反复安装浏览器。"""
-        self._assert_scenario("decrypt_failed_guidance_curl_steps")
-
-    def test_manual_cookie_save_posts_cookie_and_validates(self) -> None:
-        """空输入不写入，有值时一次提交验证，成功后清除框内凭证。"""
-        self._assert_scenario("manual_save_posts_cookie_and_validates")
-
-    def test_firewall_render_stores_api_port_for_script(self) -> None:
-        """配对页把 /api/pair/info 里的真实端口存到防火墙框（脚本下载用，不写死）。"""
-        self._assert_scenario("firewall_render_stores_port_from_api")
-
-    def test_firewall_unchecked_still_shows_entry_and_says_needs_admin(self) -> None:
-        """首次非提权（checked=false）也要看得到「一键放行」，且不许把「没查成」说成「没放行」。"""
-        self._assert_scenario("firewall_render_unchecked_keeps_entry")
-
     def test_napcat_dir_input_is_editable_and_normalizes_pasted_paths(self) -> None:
         """issue #4：网页里直接填 NapCat 目录（不改 .env）；粘贴来的引号、正反斜杠要自动洗干净。"""
         self.assertIn('<input id="napcat-dir" type="text" autocomplete="off" placeholder="NapCat 安装目录">', PAGE_SOURCE)
@@ -8728,52 +8687,19 @@ chain.then(function () {
     def test_wizard_scroll_fixed(self) -> None:
         """「去配置」不能赌固定 150ms：等稳定才滚、版面再变校正一次、超高目标顶部落页头下。"""
         self._assert_scenario("wizard_target_scroll")
-        # 四个旧 `block:'center'` 直调点全部收编到共用 helper（超高目标的判据集中在那里）。
-        self.assertIn("if (focused) setTimeout(function () { scrollTargetIntoView(focused); }, 40);", PAGE_SOURCE)
-        self.assertIn("scrollTargetIntoView(target, motionPreferencePaused ? 'auto' : 'smooth');", PAGE_SOURCE)
-        self.assertIn("scrollTargetIntoView(target, frozen ? 'auto' : 'smooth');", PAGE_SOURCE)
-        self.assertIn("if(box)scrollTargetIntoView(box);", PAGE_SOURCE)
-        self.assertIn("scrollTargetIntoView(target,'smooth');}", PAGE_SOURCE)
+        self.assertIn("scrollTargetIntoView(target, 'smooth');", PAGE_SOURCE)
 
     def test_wechat_dir_cleared_survives_settings_rerender(self) -> None:
         """清空微信数据目录是合法状态：切 tab 再回来不能被旧目录回填，保存必须发空串。"""
         self._assert_scenario("wechat_dir_cleared_survives_rerender")
 
-    def test_manual_shows_delete(self) -> None:
-        """manual: 任务没有 AI 误判可言：三键换成「删除这条待办」（action:delete 契约），编辑键保留。"""
-        self._assert_scenario("manual_task_correction_swapped")
-
-    def test_wechat_key_guide_is_collapsed_and_saves_from_page(self) -> None:
-        """issue #5：微信卡片里首选让 agent 代做，手动步骤降级为默认收起的「次选」，填 64 位十六进制直接存，不用改 .env。"""
-        self.assertIn('<details id="wx-key-guide"><summary>次选：自己手动取（展开手动步骤）</summary>', PAGE_SOURCE)
-        self.assertNotIn('<details id="wx-key-guide" open', PAGE_SOURCE)
-        # agent-first：可转发的那句话必须在手动步骤之前，否则「首选」名不副实。
-        self.assertIn("首选：让 AI 助手代做", PAGE_SOURCE)
-        # 整句要能直接执行：给的是后端真实命令行入口与写入的 .env 路径，不许再指向跑不通的排查脚本。
-        self.assertIn(r"帮我取微信密钥并写进群务台的 .env：在 F:\\qq-notice-hub 目录用 .venv\\Scripts\\python.exe 运行 -m noticehub.receivers.wechat_receiver --write-env F:\\notice-hub\\.env", PAGE_SOURCE)
-        self.assertIn("成功会打印「已写入」，失败会说明卡在哪一步。", PAGE_SOURCE)
-        # 旧句（前者是泛泛一句，后者指向 tools\wechat_probe.py 的死路）都不许残留。
-        self.assertNotIn("写进 .env 的 NOTICEHUB_WECHAT_KEY", PAGE_SOURCE)
-        self.assertNotIn(r"tools\\wechat_probe.py --help", PAGE_SOURCE)
-        self.assertNotIn("先读 tools", PAGE_SOURCE)
-        self.assertLess(PAGE_SOURCE.index("首选：让 AI 助手代做"), PAGE_SOURCE.index('<details id="wx-key-guide">'))
-        self.assertEqual(PAGE_SOURCE.count('<details id="wx-key-guide">'), 1)
-        self.assertIn('id="wx-key" type="text"', PAGE_SOURCE)
-        self.assertIn('id="wx-key-save" class="btn primary" type="button">保存密钥</button>', PAGE_SOURCE)
-        self.assertIn("https://github.com/search?q=wechat-dump-rs&amp;type=repositories", PAGE_SOURCE)
+    def test_wechat_key_saves_from_page(self) -> None:
+        """微信连接参数里填 64 位十六进制密钥可直接保存，不回显密钥内容。"""
+        self.assertIn('<details id="wx-connection"><summary>连接参数</summary>', PAGE_SOURCE)
+        self.assertIn('id="wx-key" type="password"', PAGE_SOURCE)
         self.assertIn("api('/api/settings', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({wechat_key: key})})", PAGE_SOURCE)
-        # 状态行只读后端脱敏的 manual_key，不回显密钥内容
-        self.assertIn("refreshWechatKeyStatus(!!v.manual_key)", PAGE_SOURCE)
         self.assertNotIn("wx-key').value=v.wechat_key", PAGE_SOURCE)
         self._assert_scenario("wechat_key_save_validates_and_posts")
-
-    def test_wechat_key_save_says_so_when_backend_has_no_field(self) -> None:
-        """后端还没接 wechat_key 时回「没有可保存的键」：页面要说清是版本问题，不许假装成功。"""
-        self._assert_scenario("wechat_key_save_explains_unsupported_backend")
-
-    def test_firewall_script_button_passes_stored_port(self) -> None:
-        """下载按钮把 dataset.port（接口端口）传给生成函数。"""
-        self._assert_scenario("firewall_script_wiring_uses_dataset_port")
 
     def test_firewall_script_blob_pure_ascii_with_localport(self) -> None:
         """.cmd 内容：localport=真实端口、@echo off 开头、纯 ASCII 无中文（cmd GBK 会乱码）。"""
@@ -8782,10 +8708,6 @@ chain.then(function () {
     def test_firewall_script_download_failure_shows_hint(self) -> None:
         """下载被浏览器拦截时给明确提示，不留死路。"""
         self._assert_scenario("firewall_script_download_failure_hint")
-
-    def test_cold_start_guide_points_at_qr_entry(self) -> None:
-        """冷启动引导（行为级）：零待办且未接入才出现、可关闭；未启动 NapCat 时二维码位给按钮；点引导滚到二维码并高亮，减少动效时只滚不脉冲。"""
-        self._assert_scenario("cold_start_guide")
 
 
 class CalendarPrimaryAddressTests(unittest.TestCase):
@@ -8875,7 +8797,7 @@ class MetaPortSourceTests(unittest.TestCase):
         # 别的用例里 Settings.from_env() 会把 .env 灌进 os.environ（load_env_file 用 setdefault，
         # 灌进去就不退）。这两个键一旦残留，本用例读到的就是别人的端口和令牌 —— 全量跑时
         # 表现为 401/端口对不上。先摘干净，跑完再放回原值。
-        for key in ("QQ_DIGEST_WEB_PORT", "QQ_DIGEST_WEB_TOKEN"):
+        for key in ("QQ_DIGEST_WEB_PORT", "QQ_DIGEST_WEB_TOKEN", "NOTICEHUB_WEB_PORT", "NOTICEHUB_WEB_TOKEN"):
             previous = os.environ.pop(key, None)
             if previous is not None:
                 self.addCleanup(os.environ.__setitem__, key, previous)

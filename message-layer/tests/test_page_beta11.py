@@ -407,8 +407,8 @@ class SettingsLoadRaceTests(unittest.TestCase):
         )
         self.assertIn("renderGroupPicker('wechat',payload)", self.settings)
         self.assertIn("renderGroupPicker('dingtalk',payload)", self.settings)
-        # 前缀填充不能反过来清掉用户正往里粘的内容
-        self.assertIn("if(document.activeElement!==keyInput)keyInput.value='';", self.settings)
+        # 回填设置时不能覆盖用户正在编辑的输入框
+        self.assertIn("if (input !== document.activeElement) input.value =", self.settings)
         # 日历订阅地址：用户手改过的地址不能被静默刷新覆盖（要换回自动地址得点「换一个地址」）
         self.assertIn("input.dataset.edited = '1';", self.settings)
         self.assertIn("if (input.dataset.edited !== '1') {", self.settings)

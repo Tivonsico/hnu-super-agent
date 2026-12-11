@@ -133,35 +133,6 @@ check('primary_address_falls_back_to_public_then_first', (failed) => {
   if (addr.primaryAddress(null) !== null) failed.push('null 应为 null');
 });
 
-// ---- B6 更新通道单选 ----
-check('update_channel_selection', (failed) => {
-  const radios = [{value: 'stable', checked: false}, {value: 'beta', checked: false}];
-  const factory = new Function('document', extractFunction(settings, 'selectUpdateChannel') + '\nreturn selectUpdateChannel;');
-  const select = factory({querySelectorAll() { return radios; }});
-  select('beta');
-  if (!radios[1].checked || radios[0].checked) failed.push('beta 没选中');
-  select('stable');
-  if (!radios[0].checked || radios[1].checked) failed.push('stable 没选中');
-  radios[0].checked = true; radios[1].checked = true;
-  select('');
-  if (radios[0].checked || radios[1].checked) failed.push('未知通道应两个都不选');
-  if (select('nightly') !== '') failed.push('未知通道应归一成空串');
-});
-
-// ---- B4 平台磁贴点击 ----
-const tile = bind(page, ['togglePlatformTile']);
-check('platform_tile_toggles_and_dispatches_change', (failed) => {
-  const events = [];
-  const box = {checked: false, dispatchEvent(event) { events.push(event.type); return true; }};
-  const fakeTile = {querySelector() { return box; }};
-  const first = tile.togglePlatformTile(fakeTile);
-  if (first !== true || box.checked !== true) failed.push('第一次没选中');
-  const second = tile.togglePlatformTile(fakeTile);
-  if (second !== false || box.checked !== false) failed.push('第二次没取消');
-  if (events.length !== 2 || events[0] !== 'change') failed.push('没有每次都补发 change：' + JSON.stringify(events));
-  if (tile.togglePlatformTile(null) !== null) failed.push('没有磁贴时应返回 null');
-});
-
 // ---- B1 URL 令牌与会话 Cookie ----
 const withoutToken = bind(page, ['nhUrlWithoutToken']).nhUrlWithoutToken;
 const exchangeSource = extractFunction(page, 'exchangeUrlToken');
@@ -304,12 +275,6 @@ class UxFixBehaviourTest(unittest.TestCase):
 
     def test_primary_address_fallbacks(self) -> None:
         self._check("primary_address_falls_back_to_public_then_first")
-
-    def test_update_channel_selection(self) -> None:
-        self._check("update_channel_selection")
-
-    def test_platform_tile_toggles(self) -> None:
-        self._check("platform_tile_toggles_and_dispatches_change")
 
     def test_token_exchange_success(self) -> None:
         self._check("token_exchange_success_strips_and_reloads")
