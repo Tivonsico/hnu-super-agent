@@ -1,4 +1,5 @@
 import { mkdir, rm, writeFile } from "node:fs/promises"
+import { setTimeout as sleep } from "node:timers/promises"
 import { join } from "node:path"
 import { LlmError } from "@deepseek-ai/dsh-llm"
 import { SessionId } from "@deepseek-ai/dsh-session"
@@ -17,11 +18,18 @@ export const dsh: Record<string, ScenarioFn> = {
   async dsh_plugin_mount_and_guards(c, t) {
     const [pkg] = pkgKeys(c), tid = newTicketId(pkg)
     let step = 0
+    const workerStarted = Promise.withResolvers<AbortSignal>()
+    let workerAborted = false
     const { root, superdot, ctx, dispose } = await bootMockDsh(async function* (opts) {
       if (String(opts.sessionId ?? "") === routerSessionId(pkg)) {
         step++
         if (step === 1) { yield* toolReply("c1", "readCandidateTickets", {}); return }
         if (step === 2) { yield* toolReply("c2", "createTicket", { package_id: pkg, ticket_id: tid, title: "迎新节目单", description: "简述。", requirement: "做一份迎新晚会节目单。" }); return }
+      }
+      if (opts.sessionId === workerSessionId(tid) && opts.signal) {
+        workerStarted.resolve(opts.signal)
+        try { await sleep(5000, undefined, { signal: opts.signal }) }
+        finally { workerAborted = opts.signal.aborted }
       }
       yield* textReply("ok")
     })
@@ -37,6 +45,14 @@ export const dsh: Record<string, ScenarioFn> = {
       ctx.provide("workspaceRegistry" as never, { create: async () => folder } as never)
       ctx.provide("sessionTitle" as never, { get: (s: any) => ({ title: s.title }), rename: (s: any, title: string) => { s.title = title } } as never)
       ctx.provide("sessionProjectionCache" as never, { cachedSnapshot: () => undefined, write: async () => {}, coldSnapshot: () => {} } as never)
+      const files = new Files(superdot)
+      const notesTicket = "timed-note"
+      const at = new Date(Date.now() - 86_400_000 + 1200).toISOString()
+      await files.create({ ticket_id: notesTicket, title: "已确认工单", description: { text: "纪要" }, created_at: at },
+        { node_id: notesTicket + "/note", kind: "note", text: "纪要用学校模板。", refs: [{ kind: "note", id: "timed-note" }], created_at: at })
+      await files.putRecord("memory-settings", "policy", {
+        note_delay_minutes: 0, review_strategy: "time", review_days: 1, review_count: 10, habits: "",
+      })
       await ctx.plugin(HnuPlugin, { superdot, executionToken: "bench-token", store: traceStore(await buildDatasetStore(c, root), t) })
       const send = async (actor: "watchdog" | "user", method: string, url: string, body?: string, headers?: Record<string, string>) => {
         const ev = t.emit(actor, "http", `${method} ${url}`, { target: "host" })
@@ -47,19 +63,22 @@ export const dsh: Record<string, ScenarioFn> = {
       t.check("/api/rpc 与 HNU 子前缀共存", (await send("user", "GET", "/api/rpc")).body === "dsh-rpc")
       t.check("HTTP 400 无效包拦截生效", (await send("watchdog", "POST", "/api/router/notify", "{}")).status === 400)
       const okRes = await send("watchdog", "POST", "/api/router/notify", JSON.stringify({ package_ref: { id: pkg } }))
-      const files = new Files(superdot)
-      let completed = false
-      for (let i = 0; i < 120; i++) {
-        completed = Boolean(await files.getRecord("package-done", pkg) &&
-          await files.getRecord("worker-package-done", key(tid, pkg)))
-        if (completed) break
-        await new Promise(r => setTimeout(r, 25))
-      }
+      const signal = await Promise.race([workerStarted.promise, sleep(3000, undefined, { ref: false })])
       const listed = JSON.parse((await send("user", "GET", "/api/tickets")).body).items ?? []
       t.check("建单、持久化 Worker 会话与目录挂载全部成功",
-        okRes.status === 200 && completed && listed.length === 1 && folder.sessionIds.includes(routerSessionId(pkg))
+        okRes.status === 200 && !!signal && listed.some(({ ticket }) => ticket.ticket_id === tid) && folder.sessionIds.includes(routerSessionId(pkg))
         && Boolean(await ctx.sessionPersistence.stat(SessionId(workerSessionId(tid)))))
-      return { tickets: listed.map(x => x.ticket), notifications: JSON.parse((await send("user", "GET", "/api/notifications")).body).items ?? [] }
+      let reviews: string[] = []
+      for (let i = 0; i < 80 && !reviews.length; i++) {
+        await sleep(25)
+        reviews = await files.recordIds("memory-review")
+      }
+      t.check("装载插件后只按时间自动开批", reviews.length === 1)
+      const notifications = JSON.parse((await send("user", "GET", "/api/notifications")).body).items ?? []
+      await dispose()
+      t.check("卸载取消在途模型并落盘中断节点", workerAborted &&
+        Boolean((await files.ticket(tid))?.nodes.some(node => node.kind === "interrupted")))
+      return { tickets: listed.map(x => x.ticket), notifications }
     } finally {
       if (prevModel === undefined) delete process.env.HNU_EXECUTION_MODEL
       else process.env.HNU_EXECUTION_MODEL = prevModel

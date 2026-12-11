@@ -10,7 +10,7 @@ import { MessageTools } from "../src/message-tools.ts"
 import { Orchestrator } from "../src/orchestrator.ts"
 import { Http, route } from "../src/http.ts"
 import { serveExecutionApi } from "../src/dsh/web-api.ts"
-import { newTicketId, routerSessionId, workerSessionId } from "../src/ids.ts"
+import { key, newTicketId, routerSessionId, workerSessionId } from "../src/ids.ts"
 import { FakeLoop, type Turn } from "./fake-loop.ts"
 import type { MessageStore } from "../src/ports.ts"
 
@@ -180,10 +180,21 @@ test("批量查看已归入、忽略、失败和待判消息包", async t => {
   await o.notify({ id: "ignore" })
   await o.waitForPackageWork()
   await files.putRecord("takeover-paused", "failed", { paused: true })
+  await files.putRecord("takeover", "receipt-1", { package_id: "qq-recheck" })
+  await files.putRecord("takeover-paused", "receipt-1", { paused: true })
   assert.deepEqual(await call(http, "POST", "/router/package-status", { ids: [pkg, "ignore", "failed", "unknown"] }), {
     status: 200, body: { code: "OK", states: { [pkg]: "linked", ignore: "ignored", failed: "failed", unknown: "pending" } },
   })
   assert.equal((await call(http, "POST", "/router/package-status", { ids: [" "] })).status, 400)
+  assert.deepEqual((await call(http, "POST", "/router/package-status", { ids: ["qq-recheck"] })).body.states,
+    { "qq-recheck": "failed" })
+  await files.putRecord("takeover-paused", "receipt-1", { paused: false })
+  assert.deepEqual((await call(http, "POST", "/router/package-status", { ids: ["qq-recheck"] })).body.states,
+    { "qq-recheck": "pending" })
+  await files.putRecord("takeover-paused", "receipt-1", { paused: true })
+  await files.putRecord("package-ignored", "qq-recheck", { ignored: true })
+  assert.deepEqual((await call(http, "POST", "/router/package-status", { ids: ["qq-recheck"] })).body.states,
+    { "qq-recheck": "ignored" })
 })
 
 test("actions supplement 首次 202，重投 200 REPLAYED，异内容 409", async t => {
@@ -225,11 +236,26 @@ test("列表隔离坏工单及坏评审，旧工单末尾缺换行时仍可追�
   await o.waitForPackageWork()
   await writeFile(files.ticketPath("bad-ticket"), "{")
   const valid = await readFile(files.ticketPath(tid), "utf8")
+  const [header, first] = valid.trimEnd().split("\n").map(line => JSON.parse(line))
+  const { text: _text, ...brokenNode } = first
+  await writeFile(files.ticketPath("bad-node"), [
+    JSON.stringify({ ...header, ticket_id: "bad-node" }),
+    JSON.stringify({ ...brokenNode, node_id: "bad-node/1" }),
+  ].join("\n"))
   await writeFile(files.ticketPath(tid), valid.trimEnd())
   await o.notices.record({ notification_id: "bad-review", origin: "Dreamer", code: "MEMORY_REVIEW",
     content: "记忆整理", occurred_at: "2026-11-17T20:30:00+08:00" })
   await files.putRecord("memory-review", "bad-review", {})
   await writeFile(join(files.superdot, "host", "memory-review", "bad-review.json"), "{")
+  await writeFile(join(files.superdot, "host", "notice", "bad-shape.json"), "null")
+  await files.putRecord("notice", "bad-options", { id: "bad-options", origin: "worker", code: "INPUT_NEEDED",
+    occurred_at: "2026-11-17T20:30:00+08:00", state: "pending", content: "坏通知", options: [{}] })
+  await files.append(tid, { node_id: tid + "/res", kind: "result", text: "成果", refs: [], created_at: "2026-11-17T20:30:00+08:00" })
+  await files.putRecord("result-read", key(tid, tid + "/res"), {})
+  await writeFile(join(files.superdot, "host", "result-read", encodeURIComponent(key(tid, tid + "/res")) + ".json"), "{")
+  const before = await http.notifications("pending")
+  assert.deepEqual(before.body.items.map(item => item.code).sort(), ["MEMORY_REVIEW", "RESULT_READY"])
+  assert.equal(before.body.items.find(item => item.code === "RESULT_READY").read, false)
   const action = await http.actions({ operation: "supplement", operation_id: "extra", ticket_id: tid, text: "补充材料" })
   assert.equal(action.status, 202)
   await o.waitForPackageWork()

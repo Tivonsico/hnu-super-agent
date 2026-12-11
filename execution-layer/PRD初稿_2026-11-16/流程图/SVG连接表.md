@@ -35,7 +35,7 @@
 | `edge-global-recover-input` | 恢复异常中断工单<br>`node-global-recover` | 工单补充／反馈（steer）<br>`node-input` | 恢复异常中断工单进入同一steer入口，依据已保存工单、Session和输入记录安排继续；旧执行退出未确认时不另开。 |
 | `edge-user-package-queue` | 拼预制描述模板并打包<br>`node-user-package` | 消息包队列<br>`node-message-queue` | 新任务模板消息包进入既有消息包队列。 |
 | `edge-review-input` | 阶段成果／反馈<br>`node-review` | 工单补充／反馈（steer）<br>`node-input` | 前端把用户补充或反馈送到指定工单。宿主先保存原操作及节点，再交给 Worker 执行。 |
-| `edge-router-input` | 归入已有工单<br>`node-router-merge` | 工单补充／反馈（steer）<br>`node-input` | Router 选择归入目标，从工单补充／反馈（steer）交付，由目标 Worker 登记输入。 |
+| `edge-router-input` | 归入已有工单<br>`node-router-merge` | 工单补充／反馈（steer）<br>`node-input` | Router 选择归入目标，由宿主登记输入后，通过 steer 交给目标 Worker。 |
 | `edge-input-worker` | 工单补充／反馈（steer）<br>`node-input` | Worker（对应工单 A）<br>`node-worker-a` | 指定合并、两类恢复、补充、成果反馈和终止统一经工单输入入口处理；给对应Worker的新增要求先留节点，终止按已有规则收尾。 |
 | `edge-frontend-skills` | 编辑 Skills<br>`node-edit-skills` | Skills（左侧视图）<br>`node-skills-left` | 前端编辑Skills直接连接左侧数据库的Skills存储框；沿图外缘走线，不与其他业务线交叉。 |
 | `edge-frontend-memory` | 查看／编辑记忆<br>`node-edit-memory` | 用户记忆与分类记忆等<br>`node-memories-right` | 用户查看／编辑合并后的用户记忆与分类记忆等。 |
@@ -63,7 +63,7 @@
 | `router-dispatch` | Router<br>`router` | Worker<br>`worker` | 建单成功后，宿主交付本单路径、Worker Session ID 和首个包引用。 |
 | `router-existing` | Router<br>`router` | 工单补充／反馈（steer）<br>`steer` | Router 把目标工单 ID 和新包引用交给对应 Worker 的补充入口。 |
 | `router-ticket` | Router<br>`router` | 工单与节点<br>`ticket` | 新建分支调用 createTicket。写入工单头与首节点后返回工单 ID。 |
-| `steer-worker` | 工单补充／反馈（steer）<br>`steer` | Worker<br>`worker` | 宿主从 steer 派工，目标 Worker 登记归入包的 input。用户指定两单合并时投递原操作。 |
+| `steer-worker` | 工单补充／反馈（steer）<br>`steer` | Worker<br>`worker` | 宿主登记归入包的 input，再从 steer 派工。用户指定两单合并时投递原操作。 |
 | `worker-ticket` | Worker<br>`worker` | 工单与节点<br>`ticket` | Worker 用 appendTicketNote 追加本单节点，用 mergeTickets 合并两张指定工单并取得目标单 ID。 |
 | `out-router-session` | Router<br>`router` | 上下文与新增轨迹<br>`contexts` | DSH 追加 Router 的原生事件。宿主确认本轮轨迹已保存前须完成 flush。 |
 | `out-worker-session` | Worker<br>`worker` | 上下文与新增轨迹<br>`contexts` | DSH 追加 Worker 的消息、工具调用及返回。本轮正常收尾时确认 flush 成功。 |

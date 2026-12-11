@@ -1698,7 +1698,7 @@
       "sourcePort": "edge-router-input-out",
       "targetPort": "edge-router-input-in",
       "directed": true,
-      "relation": "Router 选择归入目标，从工单补充／反馈（steer）交付，由目标 Worker 登记输入。",
+      "relation": "Router 选择归入目标，由宿主登记输入后，通过 steer 交给目标 Worker。",
       "marker": "arrow-role-router",
       "boundary": "internal",
       "colorRole": "router"
@@ -2029,7 +2029,7 @@
     </g>
     <g id="edge-router-input-drawing">
       <path id="edge-router-input-module-contrast" data-kind="decoration" data-edge-id="edge-router-input" d="M 2250 1570 L 2250 1748 Q 2250 1760 2262 1760 L 2780 1760" fill="none" stroke="white" stroke-width="13" stroke-linecap="round" stroke-linejoin="round" clip-path="url(#router-line-contrast-clip)" />
-      <path id="edge-router-input" data-kind="edge" data-source="node-router-merge" data-target="node-input" data-source-port="edge-router-input-out" data-target-port="edge-router-input-in" data-directed="true" data-relation="Router 选择归入目标，从工单补充／反馈（steer）交付，由目标 Worker 登记输入。" data-boundary="internal" data-color-role="router" d="M 2250 1570 L 2250 1748 Q 2250 1760 2262 1760 L 2780 1760" fill="none" stroke="rgb(153,255,153)" stroke-width="5.3" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-router)" />
+      <path id="edge-router-input" data-kind="edge" data-source="node-router-merge" data-target="node-input" data-source-port="edge-router-input-out" data-target-port="edge-router-input-in" data-directed="true" data-relation="Router 选择归入目标，由宿主登记输入后，通过 steer 交给目标 Worker。" data-boundary="internal" data-color-role="router" d="M 2250 1570 L 2250 1748 Q 2250 1760 2262 1760 L 2780 1760" fill="none" stroke="rgb(153,255,153)" stroke-width="5.3" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-router)" />
     </g>
     <g id="edge-input-worker-drawing">
       <path id="edge-input-worker-clearance-0" data-kind="decoration" data-edge-id="edge-input-worker" d="M 2389.5 1860 Q 2377.5 1836 2365.5 1860" fill="none" stroke="white" stroke-width="13" />

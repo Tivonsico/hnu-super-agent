@@ -9,7 +9,7 @@ import type { CommitAck, MergeTicketsArgs } from "./io.ts"
 import { KeyedSerial } from "./serial.ts"
 import { reviewNodes, ticketVisibility } from "./tickets.ts"
 import type { Node, Note, StoreError, Ticket, TicketHeader } from "./types.ts"
-import { artifactName, isNote } from "./validate.ts"
+import { artifactName, isNote, validTimestamp } from "./validate.ts"
 
 export { ID } from "./ids.ts"
 
@@ -18,6 +18,7 @@ class CorruptTicket extends Error {}
 
 export type CommittedNote = { note_id: string; ticket_id: string; node_id: string; committed_at: string }
 const noteCommits = "memory/notes"
+const attachmentIds = (node: Node) => new Set(node.refs.filter(ref => ref.kind === "attachment").map(ref => ref.id))
 
 export type Saved = { state: "fresh" | "replay"; saved: unknown } | { state: "conflict" }
 type UserMemory = { markdown: string; path: string }
@@ -200,7 +201,9 @@ export class Files {
       const lines = data.toString("utf8").split("\n").filter(Boolean).map(line => JSON.parse(line))
       const [header, ...nodes] = lines
       if (header?.ticket_id !== id || typeof header.title !== "string" || typeof header.description?.text !== "string" ||
-          nodes.some(node => !node || typeof node.node_id !== "string" || !Array.isArray(node.refs) ||
+          !validTimestamp(header.created_at) ||
+          nodes.some(node => !node || typeof node.node_id !== "string" || typeof node.kind !== "string" ||
+            typeof node.text !== "string" || !validTimestamp(node.created_at) || !Array.isArray(node.refs) ||
             node.refs.some(ref => !ref || typeof ref.kind !== "string" || typeof ref.id !== "string")))
         throw new CorruptTicket(id)
       return lines as [TicketHeader, ...Node[]]
@@ -281,9 +284,10 @@ export class Files {
     if (hit && !same(hit, node)) return { code: "CONFLICT" }
     if (!hit && node.kind === "blocked") {
       const { blocked_node_ids } = reviewNodes(old)
-      if (old.some(previous => blocked_node_ids.includes(previous.node_id) &&
-        previous.text.trim() === node.text.trim() && isDeepStrictEqual(previous.refs, node.refs)))
-        return { code: "REPLAYED" }
+      const attachments = attachmentIds(node)
+      const previous = old.find(previous => blocked_node_ids.includes(previous.node_id) &&
+        previous.text.trim() === node.text.trim() && isDeepStrictEqual(attachmentIds(previous), attachments))
+      if (previous) return { code: "REPLAYED", node_id: previous.node_id }
     }
     if (!hit && requireUnblocked) {
       const { blocked_node_ids } = reviewNodes(old)
@@ -515,14 +519,16 @@ export class Files {
     return this.writes.run(path, () => publish(path, `${JSON.stringify(value)}\n`))
   }
 
-  async listRecords<T>(kind: string, skipInvalidJson = false): Promise<T[]> {
+  async listRecords<T>(kind: string, valid?: (record: unknown, id: string) => record is T): Promise<T[]> {
     const out: T[] = []
     for (const id of await this.recordIds(kind)) {
       try {
         const record = await this.getRecord<T>(kind, id)
-        if (record !== undefined) out.push(record)
+        if (record === undefined) continue
+        if (!valid || valid(record, id)) out.push(record)
+        else console.warn("记录无法读取", kind, id)
       } catch (error) {
-        if (!skipInvalidJson || !(error instanceof SyntaxError)) throw error
+        if (!valid || !(error instanceof SyntaxError)) throw error
         console.warn("记录无法读取", kind, id)
       }
     }

@@ -199,15 +199,19 @@ export class Orchestrator {
     if (!states.size) return {}
     for await (const ticket of this.files.readableTickets())
       for (const { id } of ticket.package_refs) if (states.has(id)) states.set(id, "linked")
+    const failed = new Set<string>()
+    for (const jobId of await this.files.recordIds("takeover-paused")) {
+      if (!(await this.files.getRecord<{ paused: boolean }>("takeover-paused", jobId))?.paused) continue
+      const job = await this.files.getRecord<RouterDispatch>("takeover", jobId)
+      failed.add(job?.package_id ?? jobId)
+    }
     await Promise.all([...states].map(async ([id, state]) => {
       if (state === "linked") return
-      if ((await this.files.getRecord<{ paused: boolean }>("takeover-paused", id))?.paused) states.set(id, "failed")
-      else {
-        const attempt = (await this.files.getRecord<{ n: number }>("router-attempt-package", id))?.n ?? 0
-        const request = deliveryRequestId(routerSessionId(id), "package", id)
-        const decision = await this.files.getRecord<RouterDecision>("router-decision", attempt ? request + "-" + attempt : request)
-        if ((decision && "ignore" in decision) || await this.files.getRecord("package-ignored", id)) states.set(id, "ignored")
-      }
+      const attempt = (await this.files.getRecord<{ n: number }>("router-attempt-package", id))?.n ?? 0
+      const request = deliveryRequestId(routerSessionId(id), "package", id)
+      const decision = await this.files.getRecord<RouterDecision>("router-decision", attempt ? request + "-" + attempt : request)
+      if ((decision && "ignore" in decision) || await this.files.getRecord("package-ignored", id)) states.set(id, "ignored")
+      else if (failed.has(id)) states.set(id, "failed")
     }))
     return Object.fromEntries(states)
   }
@@ -739,7 +743,7 @@ export class Orchestrator {
       await agent.send(delivery, JSON.stringify(binding), mode)
       if (active.cancelled) agent.cancel()
       const end = await agent.idle()
-      if (!end.ok && !end.aborted && !active.cancelled) {
+      if (!end.ok && !active.cancelled) {
         await this.recordInterrupted(ticketId, delivery, input.kind === "operation" ? input.operation_id : undefined)
         if (modelAccessFailure(end)) await this.reportFailure("worker", delivery, "模型鉴权失败或额度不足。修复后可在工单接续执行。", ticketId)
       }
