@@ -796,14 +796,113 @@ html[data-studio=magnets] #onboarding #guide-chaoxing-list > :is(p, button) { gr
   width: 8px; height: 8px; background: #c84035; border-radius: 50%;
   box-shadow: 0 0 0 2px var(--paper-raise);
 }
-#announce-work-items { display: grid; gap: 0; max-height: 42dvh; overflow: auto }
+#announce-work-items { display: grid; gap: 10px; max-height: 46dvh; overflow: auto; padding: 2px 0 4px }
 #announce-work-items[hidden] { display: none }
-#announce-work-items h3 { font-size: 14px; margin: 4px 0 8px }
-.bell-work-row { padding: 10px 3px; text-align: start; background: transparent; color: var(--ink); border: 0; border-bottom: 1px solid var(--line); cursor: pointer }
-.bell-work-row:hover { text-decoration: underline }
+#announce-work-items h3 {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 12px; font-weight: 650; letter-spacing: .02em; color: var(--sub);
+  margin: 2px 2px 0;
+}
+#announce-work-items h3::before {
+  content: ""; width: 7px; height: 7px; border-radius: 50%;
+  background: #c84035; flex: none;
+}
+html[data-studio=magnets] #announce-panel {
+  border-radius: 12px;
+  border-color: color-mix(in srgb, var(--fg) 14%, transparent);
+  background: var(--sheet);
+  box-shadow: 0 18px 42px -12px rgba(24, 34, 48, .22), 0 4px 12px rgba(24, 34, 48, .08);
+}
+html[data-studio=magnets] #announce-panel .announce-panel-head {
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--line);
+}
+html[data-studio=magnets] #announce-panel .announce-panel-head h2 {
+  font-size: 15px; font-weight: 700; color: var(--fg);
+}
+html[data-studio=magnets] #announce-panel .announce-panel-close {
+  display: inline-grid; place-items: center;
+  width: 28px; height: 28px; border-radius: 8px;
+  border-color: transparent; color: var(--sub);
+  transition: background-color 120ms ease, color 120ms ease;
+}
+html[data-studio=magnets] #announce-panel .announce-panel-close:hover {
+  background: color-mix(in srgb, var(--fg) 8%, transparent);
+  color: var(--fg);
+}
+html[data-studio=magnets] #announce-panel .announce-panel-main {
+  padding: 12px 14px 14px;
+}
+.bell-work-row {
+  padding: 12px 14px; text-align: start;
+  background: color-mix(in srgb, var(--base) 42%, var(--sheet));
+  color: var(--ink); border: 1px solid var(--line); border-radius: 10px;
+}
+.bell-work-row p { font-size: 14px; line-height: 1.5; font-weight: 550; color: var(--fg) }
+.bell-work-row a {
+  font-size: 13px; font-weight: 600; color: var(--edit-ink);
+  text-decoration: none;
+}
+.bell-work-row a:hover { text-decoration: underline }
+.bell-work-row > button.btn {
+  margin-left: auto; min-height: 28px; padding: 3px 9px;
+  font-size: 12.5px; color: var(--sub);
+  background: transparent; border-color: transparent;
+}
+.bell-work-row > button.btn:hover {
+  background: color-mix(in srgb, var(--fg) 7%, transparent);
+  color: var(--fg);
+}
 /* 既没工单也没消息包的提问（比如问要不要整理笔记）：没有页面可去，就在铃铛的「待处理」里当场回答。 */
-.bell-work-question { display: grid; justify-items: start; gap: 8px; padding: 10px 3px; border-bottom: 1px solid var(--line) }
-.bell-work-question .wb-box { width: 100% }
+.bell-work-question {
+  position: relative; display: grid; gap: 10px;
+  padding: 13px 14px 14px;
+  border: 1px solid var(--line); border-radius: 10px;
+  background: color-mix(in srgb, var(--base) 42%, var(--sheet));
+}
+.bell-work-question .wb-box {
+  width: 100%; border: 0; padding: 0; border-radius: 0; background: transparent;
+}
+.bell-work-question .wb-copy {
+  font-size: 14.5px; font-weight: 650; line-height: 1.45; color: var(--fg);
+  padding-right: 44px;
+}
+.bell-work-question .wb-meta {
+  margin-top: 3px; font-size: 12px; color: var(--sub);
+}
+.bell-work-question .wb-approval {
+  margin-top: 12px; gap: 8px;
+}
+.bell-work-question .wb-approval:has(> select) {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+.bell-work-question .wb-approval:has(> select) .wb-status {
+  grid-column: 1 / -1;
+}
+.bell-work-question .wb-approval select {
+  min-height: 36px; padding: 6px 32px 6px 11px;
+  border-radius: 8px; font-size: 13.5px;
+  border-color: color-mix(in srgb, var(--fg) 18%, transparent);
+}
+.bell-work-question .wb-approval textarea {
+  border-radius: 8px; font-size: 13.5px; padding: 8px 10px;
+}
+.bell-work-question .wb-approval button[type="submit"] {
+  min-height: 36px; padding: 0 14px; border-radius: 8px;
+  font-size: 13.5px; font-weight: 600; white-space: nowrap;
+  justify-self: end;
+}
+.bell-work-question > button.btn {
+  position: absolute; top: 9px; right: 10px;
+  min-height: 26px; padding: 2px 8px; border-radius: 6px;
+  font-size: 12px; color: var(--sub);
+  background: transparent; border-color: transparent;
+}
+.bell-work-question > button.btn:hover {
+  background: color-mix(in srgb, var(--fg) 8%, transparent);
+  color: var(--fg);
+}
 #onboarding .start-guide-channel { padding: 15px; gap: 12px; background: var(--paper-raise); border-radius: 5px }
 #onboarding .start-guide-channel-header p, #onboarding .guide-scope-empty { font-size: 13px; color: var(--dim); margin: 0 }
 #onboarding .start-guide-channel > .start-guide-actions > button:first-child { background: var(--accent-strong); color: var(--on-accent) }
