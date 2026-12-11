@@ -63,6 +63,31 @@ def _command():
     raise RuntimeError("找不到 DSH Web 启动器。安装 DeepSeek Harness 或设置 SUPERDOT_DSH_BIN。")
 
 
+def _plugin_bundle_fingerprint(package: Path, dssa: Path) -> str:
+    hasher = hashlib.sha256()
+    roots = [
+        (BUILD, ("build-plugin.mjs", "build-client.mjs", "package-lock.json")),
+        (package, ("src", "prompts", "skills", "locale", "package.json")),
+        (dssa, ("src", "prompts", "skills", "locale", "package.json", "cordis.patch.yml")),
+    ]
+    for base, names in roots:
+        for name in names:
+            target = base / name
+            if target.is_file():
+                files = [target]
+            elif target.is_dir():
+                files = sorted(p for p in target.rglob("*") if p.is_file())
+            else:
+                continue
+            for file in files:
+                rel = file.relative_to(base.parent).as_posix()
+                hasher.update(rel.encode("utf-8"))
+                hasher.update(b"\0")
+                hasher.update(file.read_bytes())
+                hasher.update(b"\0")
+    return hasher.hexdigest()
+
+
 def _prepare(root, message_url):
     package = PROJECT.parent / "execution-layer/core"
     dssa = PROJECT.parent / "execution-layer/dsh-superagent-prototype"
@@ -85,27 +110,40 @@ def _prepare(root, message_url):
     # Keep installed package paths stable for existing DSH profiles across source moves.
     destinations = {package: tools / "hnu-execution", dssa: tools / dssa.name}
     entries = [(package, "src/dsh/plugin.ts"), (dssa, "src/index.ts")]
-    for source, entry in entries:
-        output = destinations[source] / "lib/plugin.mjs"
-        output.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(["node", str(BUILD / "build-plugin.mjs"), str(tools), str(source / entry),
-                        str(output)], check=True)
-        for name in ("prompts", "skills", "locale"):
-            if (source / name).is_dir():
-                shutil.copytree(source / name, output.parent.parent / name, dirs_exist_ok=True)
-        shutil.copyfile(source / "package.json", output.parent.parent / "package.json")
+    bundle_marker = tools / "bundle.sha256"
+    bundle_digest = _plugin_bundle_fingerprint(package, dssa)
+    bundle_outputs = [
+        destinations[package] / "lib/plugin.mjs",
+        destinations[package] / "lib/client.js",
+        destinations[package] / "package.json",
+        destinations[dssa] / "lib/plugin.mjs",
+        destinations[dssa] / "lib/client.js",
+        destinations[dssa] / "package.json",
+    ]
+    if not (bundle_marker.is_file() and bundle_marker.read_text(encoding="utf-8") == bundle_digest
+            and all(path.is_file() for path in bundle_outputs)):
+        for source, entry in entries:
+            output = destinations[source] / "lib/plugin.mjs"
+            output.parent.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["node", str(BUILD / "build-plugin.mjs"), str(tools), str(source / entry),
+                            str(output)], check=True)
+            for name in ("prompts", "skills", "locale"):
+                if (source / name).is_dir():
+                    shutil.copytree(source / name, output.parent.parent / name, dirs_exist_ok=True)
+            shutil.copyfile(source / "package.json", output.parent.parent / "package.json")
 
-    hnu_manifest_path = destinations[package] / "package.json"
-    manifest = json.loads(hnu_manifest_path.read_text(encoding="utf-8"))
-    manifest["exports"] = {".": "./lib/plugin.mjs", "./client": "./lib/client.js", "./package.json": "./package.json"}
-    manifest["dsh"] = {"manifestVersion": 1, "client": {"platform": "web", "inject": [
-        "@deepseek-ai/dsh-client-ui-renderer", "@deepseek-ai/dsh-client-ui-layout", "@deepseek-ai/dsh-client-ui-sidebar",
-        "@deepseek-ai/dsh-client-ui-workspace",
-    ]}}
-    hnu_manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
-    shutil.copyfile(package / "src/dsh/workbench-client.js", destinations[package] / "lib/client.js")
-    subprocess.run(["node", str(BUILD / "build-client.mjs"), str(tools), str(dssa),
-                    str(tools / dssa.name / "lib/client.js")], check=True)
+        hnu_manifest_path = destinations[package] / "package.json"
+        manifest = json.loads(hnu_manifest_path.read_text(encoding="utf-8"))
+        manifest["exports"] = {".": "./lib/plugin.mjs", "./client": "./lib/client.js", "./package.json": "./package.json"}
+        manifest["dsh"] = {"manifestVersion": 1, "client": {"platform": "web", "inject": [
+            "@deepseek-ai/dsh-client-ui-renderer", "@deepseek-ai/dsh-client-ui-layout", "@deepseek-ai/dsh-client-ui-sidebar",
+            "@deepseek-ai/dsh-client-ui-workspace",
+        ]}}
+        hnu_manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        shutil.copyfile(package / "src/dsh/workbench-client.js", destinations[package] / "lib/client.js")
+        subprocess.run(["node", str(BUILD / "build-client.mjs"), str(tools), str(dssa),
+                        str(tools / dssa.name / "lib/client.js")], check=True)
+        bundle_marker.write_text(bundle_digest, encoding="utf-8")
 
     # Keep DSSA's own Router/Worker role definitions. The project consumes local message
     # packages, so does not start DSSA's GitHub or Feishu source watchers.

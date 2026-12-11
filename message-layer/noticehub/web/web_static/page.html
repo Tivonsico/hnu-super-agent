@@ -2965,10 +2965,17 @@ else wireTabs();
 // 引导脚本 guide.js 没加载到时 runAutoSetup 不存在，这个按钮本来也做不了事，别连带炸掉整页。
 if (typeof runAutoSetup === 'function') document.getElementById('auto-setup').onclick=runAutoSetup; document.getElementById('go').onclick=run; document.getElementById('refresh-qr').onclick=refreshQr; document.getElementById('restart-napcat').onclick=runRestart; document.getElementById('napcat-connect').onclick=runConnectNapcat; document.querySelectorAll('input[name="login-method"]').forEach(function(radio){radio.onchange=function(){document.getElementById('uin').disabled=radio.value!=='uin';};});
 document.getElementById('group-search').addEventListener('input',function(event){if(!event.isComposing)renderGroupFilter();});document.getElementById('group-search').addEventListener('compositionend',renderGroupFilter);document.getElementById('retry-groups').onclick=loadGroups;document.getElementById('clear-groups').onclick=function(){document.querySelectorAll('#groups input[type="checkbox"]').forEach(function(input){input.checked=false;});scheduleBulkSync();};
-document.getElementById('save').onclick=function(){var save=document.getElementById('save');var ids=Array.from(document.querySelectorAll('#groups input:checked'),function(input){return input.value;});var selection={groups:ids.filter(function(id){return !id.startsWith('private:');})};if(document.getElementById('groups').dataset.privateReady==='true')selection.private_ids=ids.filter(function(id){return id.startsWith('private:');}).map(function(id){return id.slice(8);});if(!ids.length&&!window.confirm('未选择任何会话，将清空当前列表的订阅。确认继续？'))return;save.disabled=true;document.getElementById('result').textContent='正在保存…';setupApi('/api/subscriptions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(selection)}).then(function(result){if(!result.applied)throw Error(result.error||'服务端未保存订阅');document.getElementById('result').textContent='订阅已保存并生效';}).catch(function(e){document.getElementById('result').textContent='保存失败：'+e.message;}).then(function(){save.disabled=false;});}; refreshQr(); checkSetup();
+document.getElementById('save').onclick=function(){var save=document.getElementById('save');var ids=Array.from(document.querySelectorAll('#groups input:checked'),function(input){return input.value;});var selection={groups:ids.filter(function(id){return !id.startsWith('private:');})};if(document.getElementById('groups').dataset.privateReady==='true')selection.private_ids=ids.filter(function(id){return id.startsWith('private:');}).map(function(id){return id.slice(8);});if(!ids.length&&!window.confirm('未选择任何会话，将清空当前列表的订阅。确认继续？'))return;save.disabled=true;document.getElementById('result').textContent='正在保存…';setupApi('/api/subscriptions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(selection)}).then(function(result){if(!result.applied)throw Error(result.error||'服务端未保存订阅');document.getElementById('result').textContent='订阅已保存并生效';}).catch(function(e){document.getElementById('result').textContent='保存失败：'+e.message;}).then(function(){save.disabled=false;});};
+var qqSetupLoaded = false;
+function ensureQqSetup() {
+  qqSetupLoaded = true;
+  refreshQr();
+  checkSetup();
+}
+if (document.body.dataset.tab === 'settings') ensureQqSetup();
 // 未连接时每 5 秒复查登录态；二维码只在 NapCat 换了新图（qr_stamp 变了）时才重取。
 // 连上后 #qrbox 会被隐藏，轮询自动停止，避免反复重载群列表覆盖用户已勾选的订阅。
-window.setInterval(function () { if (window.nhInstallInProgress) return; if (document.hidden) return; var box = document.getElementById('qrbox'); if (document.body.dataset.qqMode === 'framework' || (box && !box.hidden)) { checkSetup(); } }, 5000);
+window.setInterval(function () { if (window.nhInstallInProgress) return; if (document.hidden || !qqSetupLoaded) return; var box = document.getElementById('qrbox'); if (document.body.dataset.qqMode === 'framework' || (box && !box.hidden)) { checkSetup(); } }, 5000);
 // NapCat 目录输入：用户从资源管理器「复制为路径」拿到的值常带引号，也会混用正反斜杠。
 // 统一在这里洗干净再交给后端，别让用户为了一个斜杠去改 .env。
 function normalizeNapcatDir(raw) {
@@ -4238,7 +4245,8 @@ document.querySelectorAll('.tabs button[role="tab"]').forEach(function (button) 
     // bento 只在待办页签出现（b-integrated 版面顺序：概览 → bento → 分组）
     document.body.dataset.tab = tab;
     if (tab === 'inbox') loadInboxTab();
-    if (tab === 'settings' && oldTab !== 'settings') loadSettings();
+    if (tab === 'settings' && oldTab !== 'settings') { loadSettings(); ensureQqSetup(); }
+    if (tab === 'tasks' && oldTab !== 'tasks' && window.superdotWorkbench) window.superdotWorkbench.refresh().catch(function () {});
     // 切页后内容高度变了：当前位置若已超出新页面高度，明确回到顶部。
     // 不这么做浏览器会把 scrollTop 夹到新的最大值，看起来就像「切页时界面抖一下」。
     if (window.scrollY !== scrollYBefore && document.documentElement.scrollHeight <= scrollYBefore + window.innerHeight) {
@@ -4256,6 +4264,7 @@ document.querySelectorAll('.tabs button[role="tab"]').forEach(function (button) 
 
 var taskSurface=document.getElementById('tab-tasks');
 taskSurface.appendChild(calendarPanel);
+if (window.superdotWorkbench) window.superdotWorkbench.refresh().catch(function () {});
 
 // 置顶日程面板：手动拖高（用户希望把不要紧的 QQ 接入面板挤下去）。
 function initPinnedResize(){

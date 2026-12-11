@@ -6,11 +6,11 @@ from noticehub.execution.client import ExecutionHost
 
 
 class ManagedExecutionHost(ExecutionHost):
-    def __init__(self, url, token, prepare, is_ready):
+    def __init__(self, url, token, prepare, is_ready, *, initial_ready=False):
         super().__init__(url, token)
         self._prepare = prepare
         self._is_ready = is_ready
-        self._state = "idle"
+        self._state = "ready" if initial_ready else "idle"
         self._lock = threading.Lock()
         self.worker = None
 
