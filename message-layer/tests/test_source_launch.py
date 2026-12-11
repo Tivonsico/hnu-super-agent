@@ -210,3 +210,8 @@ class SourceLaunchTest(unittest.TestCase):
             "html[data-studio=magnets] #tab-settings:not(.mag-searching) .settings-group:has(.mag-folder-button):not(.mag-expanded)>:is(.settings-group-body,.settings-group-note){display:none}",
             studio_css,
         )
+        self.assertNotIn("overscroll-behavior:contain", studio_css)
+        self.assertIn(
+            "html[data-studio=magnets] #tab-settings .mag-subscription .cx-courses{max-height:none;overflow:visible}",
+            studio_css,
+        )
