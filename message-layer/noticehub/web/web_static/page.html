@@ -4176,7 +4176,7 @@ function buildFirewallCmd(port){
     +'pause\r\n';
 }
 function downloadFirewallScript(port){
-  var hint=document.getElementById('pair-firewall-script-hint');
+  var hint=document.getElementById('pair-firewall-script-hint')||document.getElementById('pair-firewall-result');
   function fail(message){if(hint){hint.dataset.state='error';hint.textContent=message;}}
   var p=String(port==null?'':port).trim();
   if(!/^\d+$/.test(p)){fail('没拿到本机端口（接口未返回），请改用上面的复制命令手动执行。');return;}

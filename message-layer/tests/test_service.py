@@ -395,11 +395,18 @@ class ServiceTest(unittest.TestCase):
         self.assertLess(first, focus_ids)
         self.assertEqual({row["msg_id"] for row in store.unprocessed_messages()}, focus_ids - first)
 
-        second = pushed(svc.tick(now=NOW))
-        self.assertEqual(second, focus_ids - first)
+        sent = set(first)
+        while store.unprocessed_messages():
+            batch = svc.tick(now=NOW)
+            self.assertTrue(batch)
+            self.assertTrue(all(len(digest.items) <= 2 for digest in batch))
+            round_ids = pushed(batch)
+            self.assertTrue(round_ids)
+            self.assertTrue(round_ids.isdisjoint(sent))
+            sent |= round_ids
         self.assertEqual(store.unprocessed_messages(), [])
         self.assertEqual(svc.tick(now=NOW), [])
-        self.assertEqual(first | second, focus_ids)
+        self.assertEqual(sent, focus_ids)
         # 正文里说清楚了后面还有，不让人以为已经推完。
         self.assertIn("见下一条推送", "\n".join(pusher.calls))
 
