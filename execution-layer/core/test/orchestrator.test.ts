@@ -49,6 +49,28 @@ test("notify 新建工单：接管、建单、启动 Worker（session 节点 + p
   assert.equal(workerDelivery.mode, "queue")
 })
 
+test("并发到达的两份同主题消息包归到同一张工单", async t => {
+  const first = "same-work", next = "same-work-update"
+  const ticketId = newTicketId(first)
+  const route: Turn = async turn => {
+    const { binding, tool } = turn
+    const candidates = await tool("readCandidateTickets", {}) as { ticket_id: string }[]
+    if (candidates.length) {
+      await tool("attachToTicket", { ticket_id: candidates[0].ticket_id })
+    } else {
+      await createTurn(binding.new_ticket_id)(turn)
+    }
+  }
+  const { o, dot } = await setup({ [routerSessionId(first)]: [route], [routerSessionId(next)]: [route] })
+  t.after(async () => { await o.stopPackages(); await rm(dot, { recursive: true, force: true }) })
+  await Promise.all([o.notify({ id: first }), o.notify({ id: next })])
+  await o.waitForPackageWork()
+  const [ticket, ...others] = await o.listTickets()
+  assert.equal(ticket.ticket_id, ticketId)
+  assert.equal(others.length, 0)
+  assert.deepEqual(ticket.package_refs.map(ref => ref.id), [first, next])
+})
+
 test("同一宿主新建和恢复 Router、Worker 时都注入刚保存的完整记忆", async () => {
   const original = "memory-original", related = "memory-related", tid = newTicketId(original)
   const prompts: Record<string, string> = {}
@@ -388,6 +410,7 @@ test("用户 merge：暂停源单、交目标 Worker 调 mergeTickets，源单�
   loop.sessions.add(workerSessionId(a))
   const r = await o.action({ operation: "merge", operation_id: "u-024", source_ticket_id: a, target_ticket_id: b })
   assert.deepEqual(r, { code: "ACCEPTED", operation_id: "u-024", ticket_id: b })
+  await o.waitForPackageWork()
   assert.ok(loop.cancelled.includes(workerSessionId(a)), "合并前应取消源单 Worker")
   assert.equal((await o.getTicket(a))!.description.visible, 0)
   assert.deepEqual((await o.listTickets()).filter(t => t.description.visible === 1).map(t => t.ticket_id), [b])
@@ -407,10 +430,18 @@ test("下载授权流程：blocked→通知→allow→下载→download 输入�
       await tool("appendTicketNote", { ticket_id: tid, node: { node_id: `${tid}/5`, kind: "unblocked", text: "名单可用。", refs: [{ kind: "node", id: `${tid}/3` }] } })
     },
   ]
-  const { o, loop } = await setup({ [routerSessionId(pkg)]: [createTurn(tid)], [workerSessionId(tid)]: workerTurns })
+  const { o, loop } = await setup({ [routerSessionId(pkg)]: [createTurn(tid)], [workerSessionId(tid)]: workerTurns }, {
+    ...store,
+    readPackage: async () => ({ code: "OK", records: [{
+      ref: { id: "raw-020" }, type: "file", download_state: "NOT_DOWNLOADED", source: "qq",
+      account_id: "a", conversation_id: "g", message_id: "file", sender_id: "s",
+      sent_at: "2026-11-17T20:30:00+08:00", reply_to_message_id: null, content: "名单.csv",
+    }], missing_refs: [] }),
+  })
   await o.notify({ id: pkg })
   await o.waitForPackageWork()
   await o.handleNotification("notice-dl", "allow")
+  await o.waitForPackageWork()
   const t = (await o.getTicket(tid))!
   const dl = loop.deliveries.find(d => { try { return JSON.parse(d.text).input?.kind === "download" } catch { return false } })!
   assert.equal(JSON.parse(dl.text).input.file_path, "/dl/raw-020/f")

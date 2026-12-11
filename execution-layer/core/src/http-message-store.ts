@@ -50,7 +50,10 @@ export class HttpMessageStore implements MessageStore {
   async readPackage(id: string) {
     const reply = await this.request("/api/packages/" + encodeURIComponent(id))
     if (reply.status === 404 && reply.body.code === "REF_NOT_FOUND") return { code: "REF_NOT_FOUND" } as const
-    return batch(reply)
+    const result = batch(reply)
+    const refs = reply.body.context_package_refs
+    return result.code === "OK" && Array.isArray(refs) && refs.every(ref => typeof ref === "string")
+      ? { ...result, context_package_refs: refs } : result
   }
 
   async readRawInBatch(ids: string[]) {

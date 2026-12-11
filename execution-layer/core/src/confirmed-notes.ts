@@ -15,6 +15,8 @@ export type Confirmation = {
   confirm_node_id: string
 }
 
+type ScheduledConfirmation = Confirmation & { ready_at?: number }
+
 export type NoteSteer = Omit<Confirmation, "ticket_id"> & {
   note_id: string; title: string; user_words: { text: string; sent_at: string | null }[]; confirmed_result?: string
 }
@@ -34,12 +36,14 @@ type NoteDraft = { text: string; sources?: SourceRef[] }
 const noteId = (job: Confirmation) => "n-confirm-" + key(job.ticket_id, job.confirm_node_id)
 
 export class ConfirmedNotes {
-  private queue: DurableQueue<Confirmation>
+  private queue: DurableQueue<ScheduledConfirmation>
   private files: Files
   private steer: (ticketId: string, input: NoteSteer, tool: Tool, prompt: string, attempt: number) => Promise<void>
   private workspace: (ticketId: string) => string
   private messages: MessageTools
   private onPublished: () => Promise<void>
+  private clock: () => string
+  private delayMinutes: () => Promise<number>
 
   constructor(
     files: Files,
@@ -48,18 +52,34 @@ export class ConfirmedNotes {
     messages: MessageTools,
     onPublished: () => Promise<void>,
     onPaused: (id: string, job: Confirmation, error: unknown) => Promise<void>,
+    clock: () => string,
+    delayMinutes: () => Promise<number>,
   ) {
     this.files = files
     this.steer = steer
     this.workspace = workspace
     this.messages = messages
     this.onPublished = onPublished
-    this.queue = new DurableQueue(files, "confirmed-note", "confirmed-note-done",
-      (id, job) => this.summarize(id, job), { paused: onPaused })
+    this.clock = clock
+    this.delayMinutes = delayMinutes
+    this.queue = new DurableQueue<ScheduledConfirmation>(files, "confirmed-note", "confirmed-note-done",
+      (id, job) => this.summarize(id, job), {
+        paused: onPaused, retryDelays: [5_000, 15_000, 45_000],
+        readyAfter: job => job.ready_at === undefined ? 0 : job.ready_at - Date.parse(clock()),
+      })
   }
 
-  prepare = (job: Confirmation) => this.queue.prepare(noteId(job), job)
-  enqueue = (job: Confirmation) => this.queue.accept(noteId(job), job)
+  async prepare(job: Confirmation, confirmedAt: string): Promise<ScheduledConfirmation> {
+    const id = noteId(job)
+    const previous = await this.files.getRecord<ScheduledConfirmation>("confirmed-note", id)
+    if (previous) return previous
+    const delay = await this.delayMinutes()
+    const scheduled = delay ? { ...job, ready_at: Date.parse(confirmedAt) + delay * 60_000 } : job
+    await this.queue.prepare(id, scheduled)
+    return scheduled
+  }
+
+  enqueue = (job: ScheduledConfirmation) => this.queue.accept(noteId(job), job)
   resume = () => this.queue.resume(async job => Boolean(await this.context(job)))
   stop = () => this.queue.stop()
   retry = (id: string) => this.queue.retry(id)
@@ -104,7 +124,7 @@ export class ConfirmedNotes {
       return this.files.appendTicketNode({
         ticket_id: ticket.ticket_id, workspace,
         node: { node_id: ticket.ticket_id + "/" + id, kind: "note", text: content,
-          created_at: confirm.created_at, refs: [{ kind: "note", id }] },
+          created_at: this.clock(), refs: [{ kind: "note", id }] },
       })
     }
     const previous = await this.files.getRecord<NoteDraft>("confirmed-note-content", id)
@@ -145,9 +165,9 @@ export class ConfirmedNotes {
       }
       const attempt = (await this.files.getRecord<{ n: number }>("confirmed-note-attempt", id))?.n ?? 0
       await this.files.putRecord("confirmed-note-attempt", id, { n: attempt + 1 })
-      const { ticket_id, ...confirmation } = job
-      await this.steer(ticket_id, {
-        ...confirmation, note_id: id, title: ticket.title,
+      await this.steer(ticket.ticket_id, {
+        operation_id: job.operation_id, result_node_id: job.result_node_id, confirm_node_id: job.confirm_node_id,
+        note_id: id, title: ticket.title,
         user_words: userWords.map(({ text, sent_at }) => ({ text, sent_at })),
         confirmed_result: nodes.find(node => node.node_id === job.result_node_id)?.text,
       }, tool, await loadRoleTemplate("note"), attempt)

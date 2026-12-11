@@ -24,7 +24,7 @@ export function evidenceRef(v: unknown): EvidenceRef | undefined {
 
 const dateTimeWithZone = /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i
 
-function validNoteTime(value: unknown): boolean {
+export function validTimestamp(value: unknown): boolean {
   if (typeof value !== "string" || !dateTimeWithZone.test(value) || !Number.isFinite(Date.parse(value))) return false
   const date = value.slice(0, 10)
   return new Date(date + "T00:00:00Z").toISOString().startsWith(date)
@@ -34,7 +34,7 @@ export function isNote(value: unknown): value is Note {
   if (!value || typeof value !== "object") return false
   const note = value as Record<string, unknown>
   return [note.note_id, note.ticket_id, note.session_id].every(id => typeof id === "string" && ID.test(id))
-    && validNoteTime(note.created_at)
+    && validTimestamp(note.created_at)
     && typeof note.content === "string" && /\S/.test(note.content)
     && Array.isArray(note.evidence_refs) && note.evidence_refs.length > 0
     && note.evidence_refs.every(ref => evidenceRef(ref) !== undefined)

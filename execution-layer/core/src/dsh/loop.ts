@@ -4,11 +4,12 @@ import { join } from "node:path"
 import { setTimeout } from "node:timers/promises"
 import type { Context } from "@deepseek-ai/cordis"
 import type { Agent as DshAgent, AgentHandle } from "@deepseek-ai/dsh-agent"
-import { createUserMessage, freezeMessage, MessageId, type UserMessage } from "@deepseek-ai/dsh-llm"
+import { createAssistantMessage, createUserMessage, freezeMessage, MessageId, type ToolCallId, type UserMessage } from "@deepseek-ai/dsh-llm"
 import { SessionId } from "@deepseek-ai/dsh-session"
+import type { SessionEvent } from "@deepseek-ai/dsh-session"
 import type {} from "@deepseek-ai/dsh-session-persistence"
 import {
-  contextUpdate, finishGuidance, toolCompletion, turnInstruction, turnParts, type SlotDigests,
+  contextUpdate, escapeProtocolTags, finishGuidance, toolCompletion, turnInstruction, turnParts, type SlotDigests,
 } from "../context.ts"
 import type { RouterBinding, WorkerBinding } from "../io.ts"
 import type { Agent, AgentLoop, AgentSpec, RunEnd, Tool } from "../ports.ts"
@@ -23,6 +24,12 @@ import { agentPresets, ROLE_PRESETS } from "./presets.ts"
 declare module "@deepseek-ai/dsh-llm" {
   interface MessageSourceMap {
     "hnu-exec": { kind: "hnu-exec"; form: "relay" | "instructions" | "context"; digests?: SlotDigests }
+  }
+}
+
+declare module "@deepseek-ai/dsh-session/types" {
+  interface SessionEventMap {
+    "deliverables/presented": { turn: number; callId: ToolCallId; files: { path: string }[] }
   }
 }
 
@@ -207,7 +214,10 @@ export class DshAgentLoop implements AgentLoop {
         const context = buildContextMessage(current.spec, agent.session)
         if (context) messages.push(context)
       }
-      messages.push(...incoming)
+      messages.push(...incoming.map(message => message.source.kind === "user" ? freezeMessage({
+        ...message, content: message.content.map(part =>
+          part.type === "text" ? { ...part, text: escapeProtocolTags(part.text) } : part),
+      }) : message))
       if (!note && nativeGuidance && incoming.some(message => message.source.kind === "user")) {
         messages.push(createUserMessage({ source: { kind: "hnu-exec", form: "instructions" }, content: [turnInstruction("native", nativeGuidance)] }))
       }
@@ -230,7 +240,10 @@ export class DshAgentLoop implements AgentLoop {
       await setTimeout(Math.min(initialDelayMs * 2 ** count, maxDelayMs), undefined, { signal })
       return { kind: "retry" }
     })
-    agentCtx.on("agent/turn-stopping", () => { note = undefined })
+    agentCtx.on("agent/turn-stopping", ({ turn }) => {
+      note = undefined
+      if (spec.role === "worker" && agent.inbox.nextStep.length === 0) presentDelivery(agent, turn)
+    })
     agentCtx.on("agent/status", ({ status }) => {
       if (status === "idle") { retries.clear(); staleNotes.clear(); note = undefined }
     })
@@ -273,6 +286,14 @@ export class DshAgentLoop implements AgentLoop {
       const cwd = agentCtx.get("workingDirectory")?.get(agent.session) ?? current.spec.cwd
       return checkNativePath(current.spec, name, args, cwd, spec.role === "router" ? candidates : downloaded)
     })
+    agentCtx.on("tools/post-execute", async (execution, result, next) => {
+      const decision = await next()
+      if (!["read", "grep", "glob", "bash", "job_output"].includes(execution.name) || decision.kind !== "accept" ||
+          decision.value !== undefined) return decision
+      const content = (decision.content ?? result.content).map(part =>
+        part.type === "text" ? { ...part, text: escapeProtocolTags(part.text) } : part)
+      return { ...decision, content }
+    })
   }
 
   private registerTool(agentCtx: Context, tool: Tool, finish?: string): void {
@@ -281,10 +302,12 @@ export class DshAgentLoop implements AgentLoop {
       // 空 schema 接受任意 JSON：readCandidateTickets 按接口文档返回数组。
       output: { schema: {}, render: (_a, value) => {
         const { guidance } = toolCompletion(tool.name, value, finish)
-        return [{ type: "text", text: [JSON.stringify(value), guidance].filter(Boolean).join("\n\n") }]
-      }, presentationMeta: (_a, value) =>
-        tool.name === "publishResult" && value && typeof value === "object" && "delivery" in value
-          ? { delivery: value.delivery } : {} },
+        return [{ type: "text", text: [escapeProtocolTags(JSON.stringify(value)), guidance].filter(Boolean).join("\n\n") }]
+      }, presentationMeta: (_a, value) => {
+        if (tool.name !== "publishResult" || !toolCompletion(tool.name, value).terminal) return {}
+        const { delivery, content, files } = value as { delivery?: string; content?: string; files?: { path: string }[] }
+        return { delivery: content ?? delivery ?? "", ...(files?.length ? { files } : {}) }
+      } },
       execute: async (args, execution) => {
         const result = await tool.execute(args)
         if (toolCompletion(tool.name, result).terminal) execution.concludeTurn()
@@ -299,6 +322,7 @@ export class DshAgentLoop implements AgentLoop {
     const note = spec.worker ? spec : undefined
     const phase = this.installed.get(agent.ctx)?.phase
     let noteMessageId: string | undefined
+    let deliveredId: string | undefined
     const { provider, model } = this.model
     if (provider && model && !agent.session.requestHeader() &&
         !agent.session.snapshotEvents().some(event => event.type === "model/selection")) {
@@ -306,6 +330,7 @@ export class DshAgentLoop implements AgentLoop {
     }
     return {
       async send(requestId, text, mode) {
+        deliveredId = msgId(requestId)
         if (note) {
           if (!phase) throw new Error("Worker confirmation delivery is unavailable")
           await agent.whenIdle()
@@ -324,11 +349,13 @@ export class DshAgentLoop implements AgentLoop {
       async idle(): Promise<RunEnd> {
         await agent.whenIdle()
         await ctx.sessionPersistence.flush()
-        const reason = agent.session.snapshotEvents().findLast(event => event.type === "turn/end")?.data.reason
-        const text = lastAssistantText(agent)
+        const events = deliveryTurn(agent.session.snapshotEvents(), deliveredId)
+        deliveredId = undefined
+        const reason = events.findLast(event => event.type === "turn/end")?.data.reason
+        const text = lastAssistantText(events)
         if (reason?.kind === "error") return { ok: false, text, error: reason.error }
-        if (reason?.kind === "aborted") return { ok: false, text, aborted: true }
-        return { ok: agent.status !== "error", text }
+        if (reason?.kind === "aborted" && reason.reason.kind === "user") return { ok: false, text, aborted: true }
+        return { ok: reason?.kind === "completed", text }
       },
       dispose: async () => { if (noteMessageId) phase?.clear(noteMessageId); await handle.dispose() },
     }
@@ -354,8 +381,7 @@ function relayRefs(text: string, sessionId: string, noteId: string): EvidenceRef
 }
 
 // 末条 assistant 文本：Router 归入时输出的 JSON，或 Worker 的最终回复。
-function lastAssistantText(agent: DshAgent): string {
-  const events = agent.session.snapshotEvents()
+function lastAssistantText(events: readonly SessionEvent[]): string {
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i]
     if (e.type === "turn/start") break
@@ -365,6 +391,35 @@ function lastAssistantText(agent: DshAgent): string {
     return e.data.message.content.filter(b => b.type === "text").map(b => (b as { text: string }).text).join("\n").trim()
   }
   return ""
+}
+
+function deliveryTurn(events: readonly SessionEvent[], id?: string): readonly SessionEvent[] {
+  const input = id === undefined ? events.length - 1 :
+    events.findLastIndex(event => event.type === "user/message" && event.data.id === id)
+  if (input < 0) return []
+  const first = events.slice(0, input + 1).findLastIndex(event => event.type === "turn/start")
+  if (first < 0) return []
+  const turn = events.slice(first)
+  const end = turn.findIndex(event => event.type === "turn/end")
+  return end < 0 ? turn : turn.slice(0, end + 1)
+}
+
+function presentDelivery(agent: DshAgent, turn: number): void {
+  const events = deliveryTurn(agent.session.snapshotEvents())
+  const lastStep = events.findLast(event => event.type === "step/end")
+  const delivery = events.findLast(event => event.type === "tool/result" && !event.data.message.isError &&
+    event.data.meta && typeof event.data.meta === "object" && "delivery" in event.data.meta)
+  if (!lastStep || !delivery || lastStep.data.step !== delivery.data.step) return
+  const { delivery: text, files } = delivery.data.meta as { delivery: string; files?: { path: string }[] }
+  if (!text) return
+  const session = agent.session
+  const step = lastStep.data.step + 1
+  session.append("step/start", { turn, step })
+  session.append("assistant/message", { turn, step, stream: [],
+    message: createAssistantMessage({ source: { provider: "superdot", model: "publishResult" }, content: [{ type: "text", text }] }),
+  }, { surfaceOp: "append" })
+  if (files?.length) session.append("deliverables/presented", { turn, callId: delivery.data.message.toolCallId, files })
+  session.append("step/end", { turn, step })
 }
 
 // 幂等：同 requestId 已在历史或收件箱则不再投递。

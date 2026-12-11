@@ -13,7 +13,7 @@ test("消息层 HTTP 读取消息包、批读原文和授权下载", async t => 
   const original = { ref: { id: "raw-2" }, sent_at: "2026-11-27T08:01:00+08:00",
     type: "text", source: "qq", account_id: "1", conversation_id: "2", message_id: "3",
     sender_id: "4", reply_to_message_id: null, content: "交实验报告" }
-  const packageBatch = { ...batch, records: [{ ...original, package_role: "trigger" }] }
+  const packageBatch = { ...batch, records: [{ ...original, package_role: "trigger" }], context_package_refs: ["previous-package"] }
   const server = createServer(async (req, res) => {
     let body = ""
     for await (const chunk of req) body += chunk.toString()

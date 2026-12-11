@@ -159,6 +159,8 @@ export const router: Record<string, ScenarioFn> = {
         await tracedHttp(env.http, t, "watchdog", "POST", "/router/notify", { package_ref: { id: pkg } })
         await env.o.waitForPackageWork()
         t.check("Router 正常完成判断且清除待办", t.events.some(e => e.actor === "router" && e.kind === "turn_end" && e.ok === true) && Boolean(await env.files.getRecord("package-done", pkg)))
+        const status = await tracedHttp(env.http, t, "watchdog", "POST", "/router/package-status", { ids: [pkg] })
+        t.check("状态查询返回已忽略", status.status === 200 && status.body.states?.[pkg] === "ignored")
         t.check("未建工单", (await env.o.listTickets()).length === 0)
         t.check("未发前端打扰通知", (await env.o.listNotifications()).length === 0)
         return await snapOf(env.o)
@@ -271,7 +273,7 @@ export const router: Record<string, ScenarioFn> = {
         t.check("用户明确忽略后回执成功，关闭通知且不再唤醒 Router", receipt.status === 200 && count === 0 && dels.length === 1
           && (await o.listNotifications("handled")).some(n => n.id === `notice-${pkg}` && n.answer === "ignore"))
       else
-        t.check(`独立 notification 键复判后工单数为 ${expectTickets}`, receipt.status === 200 && count === expectTickets
+        t.check(`独立 notification 键复判后工单数为 ${expectTickets}`, receipt.status === 202 && count === expectTickets
           && dels.length === 2 && dels[1].requestId === deliveryRequestId(routerSessionId(pkg), "notification", `notice-${pkg}`))
       return await snapOf(o)
     } finally { await rm(root, { recursive: true, force: true }) }
@@ -390,6 +392,7 @@ export const router: Record<string, ScenarioFn> = {
       await tracedHttp(env1.http, t, "watchdog", "POST", "/router/notify", { package_ref: { id: pB } })
       await env1.o.waitForPackageWork()
       await tracedHttp(env1.http, t, "user", "POST", "/tickets/actions", { operation: "merge", operation_id: "u-m", source_ticket_id: tA, target_ticket_id: tB })
+      await env1.o.waitForPackageWork()
       await tracedHttp(env1.http, t, "watchdog", "POST", "/router/notify", { package_ref: { id: pC } })
       await env1.o.waitForPackageWork()
       await env1.o.stopPackages()

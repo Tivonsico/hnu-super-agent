@@ -118,9 +118,9 @@ export const boundaries: Record<string, ScenarioFn> = {
         append.execute(node({ kind: "note", refs: [{ kind: "note", id: "other-note" }] })),
       ])
       t.check("越界写入均返回 INVALID_INPUT", bads.every(r => (r as any).code === "INVALID_INPUT"))
-      t.check("不存在 unblocked 节点报 CONFLICT，匹配归入包放行",
+      t.check("不存在的解卡目标和未登记的包均被拒绝",
         (await append.execute(node({ kind: "unblocked", refs: [{ kind: "node", id: "B/999" }] })) as any).code === "CONFLICT"
-        && (await append.execute(node({ node_id: "B/package-pkg-021", kind: "input", refs: [{ kind: "package", id: "pkg-021" }] })) as any).code === "OK")
+        && (await append.execute(node({ node_id: "B/package-pkg-021", kind: "input", refs: [{ kind: "package", id: "pkg-021" }] })) as any).code === "INVALID_INPUT")
       const merge = byName(wTools, "mergeTickets")
       t.check("mergeTickets 仅允许目标单且 recordNotification 自动补 origin",
         (await merge.execute({ source_ticket_id: "B", target_ticket_id: "A", operation_id: "u-m" }) as any).code === "INVALID_INPUT"

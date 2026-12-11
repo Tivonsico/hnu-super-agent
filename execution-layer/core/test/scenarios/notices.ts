@@ -271,6 +271,13 @@ export const notices: Record<string, ScenarioFn> = {
       const tickets = new Tickets(files, () => "2026-11-26T10:30:00+08:00")
       const notices = new Notifications(files, { worker: async () => ({ code: "OK" }) })
       const msg = new MessageTools(traceStore(await buildDatasetStore(c, root), t))
+      for (const id of ["A", "B"]) {
+        const at = "2026-11-26T10:30:00+08:00"
+        await files.create({ ticket_id: id, title: "附件", description: { text: "附件" }, created_at: at }, {
+          node_id: id + "/1", kind: "requirement", text: "附件", created_at: at,
+          refs: ["raw-ok", "raw-exp", "raw-sec", "no-such-raw"].map(id => ({ kind: "attachment", id })),
+        })
+      }
       await files.putRecord("dl-auth", "A::raw-sec", { ticket_id: "A", raw_id: "raw-sec" })
       const mk = (tid: string, allowAll = false) => byName(traceTools("worker", workerTools({
         msg, tickets, notices, ticketId: tid, workspace: join(root, tid), superdot: dot,
@@ -301,7 +308,8 @@ export const notices: Record<string, ScenarioFn> = {
         t.check("首轮申请下载许可", Boolean(dlN))
         if (dlN) {
           const reply = await tracedHttp(env.http, t, "user", "POST", `/notifications/${dlN.id}/handle`, { answer: "allow" })
-          t.check("永久下载失败完成回执并保留卡点", reply.status === 200 && !(await env.o.listTickets())[0].nodes.some(n => n.kind === "unblocked"))
+          await env.o.waitForPackageWork()
+          t.check("永久下载失败完成回执并保留卡点", reply.status === 202 && !(await env.o.listTickets())[0].nodes.some(n => n.kind === "unblocked"))
         }
         return await snapOf(env.o)
       } finally { await env.dispose() }
@@ -320,10 +328,11 @@ export const notices: Record<string, ScenarioFn> = {
       await tracedHttp(http, t, "watchdog", "POST", "/router/notify", { package_ref: { id: pkg } })
       await o.waitForPackageWork()
       const reply = await tracedHttp(http, t, "user", "POST", "/notifications/n-perm/handle", { answer: "allow" })
+      await o.waitForPackageWork()
       const savedAns = await files.getRecord<{ answer?: string }>("notice-answer", "n-perm")
       const notice = (await o.listNotifications("handled")).find(item => item.id === "n-perm")
       t.check("永久失败已投递给 Worker，附件授权未落盘、卡点仍未解除",
-        reply.status === 200 && savedAns?.answer === "allow" && notice?.answer === "allow"
+        reply.status === 202 && savedAns?.answer === "allow" && notice?.answer === "allow"
         && Boolean(await files.getRecord("notice-delivered", "n-perm")) && !(await o.getTicket(tid))!.nodes.some(n => n.kind === "unblocked"))
       return await snapOf(o)
     } finally { await rm(root, { recursive: true, force: true }) }
@@ -347,11 +356,12 @@ export const notices: Record<string, ScenarioFn> = {
     try {
       await tracedHttp(http, t, "watchdog", "POST", "/router/notify", { package_ref: { id: pkg } })
       await o.waitForPackageWork()
-      let firstFailed = false
-      try { await tracedHttp(http, t, "user", "POST", "/notifications/n-temp/handle", { answer: "allow" }) } catch { firstFailed = true }
-      t.check("首次 STORE_UNAVAILABLE 抛出失败并保留未投递态", firstFailed && !(await files.getRecord("notice-delivered", "n-temp")) && !(await o.getTicket(tid))!.nodes.some(n => n.kind === "unblocked"))
+      const accepted = await tracedHttp(http, t, "user", "POST", "/notifications/n-temp/handle", { answer: "allow" })
+      t.check("下载前持久接收用户答复并返回 202", accepted.status === 202 && Boolean(await files.getRecord("worker-reply", "n-temp")))
+      await o.waitForPackageWork()
       const retry = await tracedHttp(http, t, "user", "POST", "/notifications/n-temp/handle", { answer: "allow" })
-      t.check("存储恢复后重调 handle 补投下载成功并写 unblocked", retry.status === 200 && (await o.getTicket(tid))!.nodes.some(n => n.kind === "unblocked"))
+      t.check("后台重试后解除卡点，原答复重投返回 REPLAYED", retry.status === 200 && (retry.body as any).code === "REPLAYED"
+        && (await o.getTicket(tid))!.nodes.filter(n => n.kind === "unblocked").length === 1)
       return await snapOf(o)
     } finally { await rm(root, { recursive: true, force: true }) }
   },
@@ -407,7 +417,7 @@ export const notices: Record<string, ScenarioFn> = {
       const list = await n.list("pending")
       await n.handle("n-later")
       await n.handle("n-early")
-      t.check("列表包含全部来源并按 occurred_at 稳定排序", list.length === 2 && list.map(x => x.id).join(",") === "n-later,n-early")
+      t.check("列表包含全部来源并按实际发生时间排序", list.map(x => x.id).join(",") === "n-early,n-later")
       t.check("Dreamer 与 DataBase 回执严格隔离投递", gotD.join(",") === "n-later" && gotDb.join(",") === "n-early")
       return { tickets: [], notifications: await n.list() }
     } finally { await rm(root, { recursive: true, force: true }) }

@@ -156,7 +156,7 @@ test("归入后 Worker 未收到投递，重启沿用 Router 决定且不重复�
   assert.ok(await new Files(dot).getRecord("package-done", extra))
 })
 
-test("并单写完目标后中断，工作台原操作重投补齐源单，Worker 重投返回 REPLAYED", async t => {
+test("并单先返回 202，写完目标后中断可恢复源单", { timeout: 3000 }, async t => {
   const dot = await fixture()
   const source = newTicketId("source"), target = newTicketId("target")
   const operation = { operation: "merge" as const, operation_id: "merge-2", source_ticket_id: source, target_ticket_id: target }
@@ -166,7 +166,10 @@ test("并单写完目标后中断，工作台原操作重投补齐源单，Worke
       title: binding.package_id, description: "工单", requirement: "保留原话" }), { code: "OK", ticket_id: binding.new_ticket_id })
   }
   let workerReply: unknown
+  const release = Promise.withResolvers<void>()
+  t.after(() => release.resolve())
   const first = start(dot, { router: [create], [workerSessionId(target)]: [async () => {}, async ({ tool }) => {
+    await release.promise
     workerReply = await tool("mergeTickets", operation)
   }] }, () => "2026-11-20T09:00:00Z")
   for (const id of ["source", "target"]) {
@@ -174,20 +177,29 @@ test("并单写完目标后中断，工作台原操作重投补齐源单，Worke
     await first.o.waitForPackageWork()
   }
   const rename = fs.rename
+  const sourceWrite = Promise.withResolvers<void>()
   const fault = t.mock.method(fs, "rename", async (from: string, to: string) => {
-    if (to === join(dot, "tickets", source + ".jsonl")) throw new Error("源单磁盘暂不可写")
+    if (to === join(dot, "tickets", source + ".jsonl")) {
+      sourceWrite.resolve()
+      throw new Error("源单磁盘暂不可写")
+    }
     return rename(from, to)
   })
   const interrupted = await first.http.actions(operation)
+  assert.equal(interrupted.status, 202)
+  assert.equal((await first.http.actions(operation)).body.code, "REPLAYED")
+  release.resolve()
+  await sourceWrite.promise
+  await first.o.stopPackages()
   fault.mock.restore()
   assert.deepEqual(workerReply, { code: "STORE_UNAVAILABLE" })
-  assert.equal(interrupted.status, 503)
   const into = (await first.o.getTicket(target))?.nodes.filter(n => n.kind === "merge_in")
   assert.equal(into?.length, 1)
   assert.equal((await first.o.getTicket(source))?.description.visible, 1)
 
   const restarted = start(dot, {}, () => "2026-11-21T18:00:00Z")
-  assert.equal((await restarted.http.actions(operation)).status, 202)
+  await restarted.o.resumePackages()
+  await restarted.o.waitForPackageWork()
   assert.deepEqual(await restarted.http.actions(operation), {
     status: 200, body: { code: "REPLAYED", operation_id: "merge-2", ticket_id: target },
   })
@@ -268,6 +280,7 @@ test("重启发现合并只登记了源单占用时，释放占用并允许合�
   assert.equal((await next.o.getTicket("Source"))?.description.visible, 1)
   assert.equal((await next.o.listNotifications("pending")).find(item => item.code === "MERGE_INCOMPLETE")?.ticket_id, "First")
   assert.equal((await next.http.actions({ ...abandoned, operation_id: "new-merge", target_ticket_id: "Second" })).status, 202)
+  await next.o.waitForPackageWork()
   assert.equal((await next.o.getTicket("Source"))?.description.visible, 0)
 })
 
