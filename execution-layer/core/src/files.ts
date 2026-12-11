@@ -14,6 +14,7 @@ import { artifactName, isNote } from "./validate.ts"
 export { ID } from "./ids.ts"
 
 export class Conflict extends Error {}
+class CorruptTicket extends Error {}
 
 export type CommittedNote = { note_id: string; ticket_id: string; node_id: string; committed_at: string }
 const noteCommits = "memory/notes"
@@ -70,6 +71,16 @@ const same = (a: Omit<Node, "created_at">, b: Omit<Node, "created_at">): boolean
 export class Files {
   readonly superdot: string
   constructor(superdot: string) { this.superdot = superdot }
+  forMemoryReview(select: (notes: CommittedNote[]) => Promise<CommittedNote[]>): Files {
+    const view = Object.create(this) as Files
+    view.listCommittedNotes = async () => {
+      const result = await this.listCommittedNotes()
+      if (result.code !== "OK") return result
+      try { return { code: "OK", items: await select(result.items) } }
+      catch { return { code: "STORE_UNAVAILABLE" } }
+    }
+    return view
+  }
 
   ticketPath = (id: string): string => join(this.superdot, "tickets", `${id}.jsonl`)
   workspacePath = (id: string): string => join(this.superdot, "..", "work", id)
@@ -185,7 +196,18 @@ export class Files {
   async lines(id: string): Promise<[TicketHeader, ...Node[]] | undefined> {
     const data = await read(this.ticketPath(id))
     if (!data) return undefined
-    return data.toString("utf8").split("\n").filter(Boolean).map(l => JSON.parse(l)) as [TicketHeader, ...Node[]]
+    try {
+      const lines = data.toString("utf8").split("\n").filter(Boolean).map(line => JSON.parse(line))
+      const [header, ...nodes] = lines
+      if (header?.ticket_id !== id || typeof header.title !== "string" || typeof header.description?.text !== "string" ||
+          nodes.some(node => !node || typeof node.node_id !== "string" || !Array.isArray(node.refs) ||
+            node.refs.some(ref => !ref || typeof ref.kind !== "string" || typeof ref.id !== "string")))
+        throw new CorruptTicket(id)
+      return lines as [TicketHeader, ...Node[]]
+    } catch (error) {
+      if (error instanceof SyntaxError) throw new CorruptTicket(id, { cause: error })
+      throw error
+    }
   }
 
   // 建单：写固定头与首节点。已存在时内容一致则返回 false（重放），否则冲突。
@@ -257,6 +279,12 @@ export class Files {
           saved.refs.some(item => item.kind === "operation" && item.id === ref.id))))
       return { code: "REPLAYED" }
     if (hit && !same(hit, node)) return { code: "CONFLICT" }
+    if (!hit && node.kind === "blocked") {
+      const { blocked_node_ids } = reviewNodes(old)
+      if (old.some(previous => blocked_node_ids.includes(previous.node_id) &&
+        previous.text.trim() === node.text.trim() && isDeepStrictEqual(previous.refs, node.refs)))
+        return { code: "REPLAYED" }
+    }
     if (!hit && requireUnblocked) {
       const { blocked_node_ids } = reviewNodes(old)
       if (blocked_node_ids.length) return { code: "CONFLICT", blocked_node_ids }
@@ -296,7 +324,8 @@ export class Files {
       }
     }
     if (hit) return { code: "REPLAYED" }
-    const writeNode = () => publish(path, Buffer.concat([data, Buffer.from(`${JSON.stringify(node)}\n`)]))
+    const separator = data.at(-1) === 10 ? "" : "\n"
+    const writeNode = () => publish(path, Buffer.concat([data, Buffer.from(`${separator}${JSON.stringify(node)}\n`)]))
     if (node.kind === "note") await this.writes.run(noteCommits, writeNode)
     else await writeNode()
     return { code: "OK" }
@@ -382,6 +411,18 @@ export class Files {
   async ticketIds(): Promise<string[]> {
     const names = await fs.readdir(join(this.superdot, "tickets")).catch(e => { if (e.code === "ENOENT") return []; throw e })
     return names.filter(n => n.endsWith(".jsonl")).map(n => n.slice(0, -6)).sort()
+  }
+
+  async *readableTickets(): AsyncGenerator<Ticket> {
+    for (const id of await this.ticketIds()) {
+      try {
+        const ticket = await this.ticket(id)
+        if (ticket) yield ticket
+      } catch (error) {
+        if (!(error instanceof CorruptTicket)) throw error
+        console.warn("工单记录无法读取", id)
+      }
+    }
   }
 
   async listCommittedNotes(_args: Record<string, never> = {}): Promise<
@@ -474,11 +515,16 @@ export class Files {
     return this.writes.run(path, () => publish(path, `${JSON.stringify(value)}\n`))
   }
 
-  async listRecords<T>(kind: string): Promise<T[]> {
+  async listRecords<T>(kind: string, skipInvalidJson = false): Promise<T[]> {
     const out: T[] = []
     for (const id of await this.recordIds(kind)) {
-      const record = await this.getRecord<T>(kind, id)
-      if (record !== undefined) out.push(record)
+      try {
+        const record = await this.getRecord<T>(kind, id)
+        if (record !== undefined) out.push(record)
+      } catch (error) {
+        if (!skipInvalidJson || !(error instanceof SyntaxError)) throw error
+        console.warn("记录无法读取", kind, id)
+      }
     }
     return out
   }

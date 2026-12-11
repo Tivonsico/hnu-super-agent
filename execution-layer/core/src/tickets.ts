@@ -113,9 +113,8 @@ export class Tickets {
 
   async candidates(): Promise<Candidate[]> {
     const out: Candidate[] = []
-    for (const id of await this.files.ticketIds()) {
-      const t = await this.files.ticket(id)
-      if (t && t.description.visible === 1) out.push({
+    for await (const t of this.files.readableTickets()) {
+      if (t.description.visible === 1) out.push({
         ticket_id: t.ticket_id, title: t.title, description: t.description,
         latest_package_ref: t.package_refs.at(-1) ?? null,
         awaiting_result_confirmation: Boolean(t.review.result_node_id),
@@ -128,7 +127,7 @@ export class Tickets {
   operation = (id: string): Promise<Record<string, unknown> | undefined> => this.files.operation(id)
   async all(): Promise<Ticket[]> {
     const out: Ticket[] = []
-    for (const id of await this.files.ticketIds()) { const t = await this.files.ticket(id); if (t) out.push(t) }
+    for await (const ticket of this.files.readableTickets()) out.push(ticket)
     return out
   }
 }

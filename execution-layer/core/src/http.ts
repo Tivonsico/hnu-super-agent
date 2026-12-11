@@ -20,6 +20,12 @@ export class Http {
     return isErr(r) ? err(r) : { status: 200, body: r }
   }
 
+  async packageStatus(body: unknown): Promise<Reply> {
+    if (!inputObject(body, ["ids"]) || !Array.isArray(body.ids) || body.ids.length > 100 ||
+        !body.ids.every(id => nonBlank(id) && id.length <= 256)) return invalid()
+    return { status: 200, body: { code: "OK", states: await this.orchestrator.packageStatus(body.ids) } }
+  }
+
   // POST /api/tickets/actions —— SteerRequest 或 ConfirmRequest 共用入口
   async actions(body: unknown): Promise<Reply> {
     if (inputObject(body) && body.operation === "confirm") {
@@ -76,6 +82,15 @@ export class Http {
     return { status: 200, body: { code: "OK", items, inactive_exceptions } }
   }
 
+  async memorySettings(): Promise<Reply> {
+    return { status: 200, body: { code: "OK", policy: await this.orchestrator.memorySettings.read() } }
+  }
+
+  async saveMemorySettings(body: unknown): Promise<Reply> {
+    const result = await this.orchestrator.memorySettings.save(body)
+    return isErr(result) ? err(result) : { status: 200, body: result }
+  }
+
   // GET /api/memory/abilities[/{ability_id}]
   async abilities(abilityId?: string): Promise<Reply> {
     if (abilityId === undefined) {
@@ -122,7 +137,7 @@ export class Http {
     const items = await Promise.all(notices.map(async notice => {
       if (notice.origin !== "Dreamer" || notice.code !== "MEMORY_REVIEW") return notice
       const review = await this.orchestrator.memory.readMemoryReview({ notification_id: notice.id })
-      if (review.code === "STORE_UNAVAILABLE") throw new Error(review.code)
+      if (review.code === "STORE_UNAVAILABLE") console.warn("记忆整理记录无法读取", notice.id)
       if (review.code !== "OK") return notice
       const failure = review.last_failure ? { last_failure: review.last_failure } : {}
       return { ...notice, memory_review: { state: review.state, result: review.result, ...failure } }
@@ -136,7 +151,9 @@ export class Http {
     const { answer } = body
     if (Object.hasOwn(body, "answer") && !nonBlank(answer)) return invalid()
     const r = await this.orchestrator.handleNotification(id, typeof answer === "string" ? answer : undefined)
-    return isErr(r) ? err(r) : { status: 200, body: r }
+    if (isErr(r)) return err(r)
+    const { accepted, ...receipt } = r
+    return { status: accepted ? 202 : 200, body: receipt }
   }
 }
 
@@ -146,11 +163,16 @@ const err = (r: { code: string }): Reply => ({ status: errStatus[r.code] ?? 500,
 export function route(http: Http, method: string, segments: string[], query: Record<string, string>, body: () => unknown): Promise<Reply> | undefined {
   const at = (i: number): string => segments[i] ?? ""
   if (method === "POST" && segments.length === 2 && at(0) === "router" && at(1) === "notify") return http.notify(body())
+  if (method === "POST" && segments.length === 2 && at(0) === "router" && at(1) === "package-status") return http.packageStatus(body())
   if (method === "POST" && segments.length === 2 && at(0) === "tickets" && at(1) === "actions") return http.actions(body())
   if (method === "GET" && segments.length === 1 && at(0) === "tickets") return http.tickets()
   if (method === "GET" && segments.length === 2 && at(0) === "tickets") return http.ticket(at(1))
   if (method === "GET" && segments.length === 1 && at(0) === "memory") return http.memory()
   if (method === "POST" && segments.length === 1 && at(0) === "memory") return http.saveMemory(body())
+  if (segments.length === 2 && at(0) === "memory" && at(1) === "settings") {
+    if (method === "GET") return http.memorySettings()
+    if (method === "POST") return http.saveMemorySettings(body())
+  }
   if (method === "GET" && segments.length === 2 && at(0) === "memory" && at(1) === "entries") return http.memoryEntries()
   if (method === "GET" && (segments.length === 2 || segments.length === 3) && at(0) === "memory" && at(1) === "abilities") return http.abilities(segments[2])
   if (method === "POST" && segments.length === 5 && at(0) === "memory" && at(1) === "abilities" && at(3) === "entries")

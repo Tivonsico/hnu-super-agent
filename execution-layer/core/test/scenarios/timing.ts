@@ -186,10 +186,12 @@ export const timing: Record<string, ScenarioFn> = {
       await tracedHttp(http, t, "watchdog", "POST", "/router/notify", { package_ref: { id: p2 } })
       await o.waitForPackageWork()
       const early = await tracedHttp(http, t, "user", "POST", "/tickets/actions", { operation: "merge", operation_id: "u-m1", source_ticket_id: a, target_ticket_id: b })
+      await o.waitForPackageWork()
       const notice = (await o.listNotifications("pending")).find(item => item.code === "MERGE_INCOMPLETE")
-      t.check("合并未提交返回 503、源单仍可用并有通知", early.status === 503
+      t.check("合并先返回 202，未提交时源单仍可用并有通知", early.status === 202
         && (await o.getTicket(a))!.description.visible === 1 && notice?.ticket_id === b && !notice.options)
       const retry = await tracedHttp(http, t, "user", "POST", "/tickets/actions", { operation: "merge", operation_id: "u-m1", source_ticket_id: a, target_ticket_id: b })
+      await o.waitForPackageWork()
       t.check("同操作号重投补齐合并成功", retry.status === 202 && (await o.getTicket(a))!.description.visible === 0 && (await o.getTicket(b))!.nodes.some(n => n.kind === "merge_in"))
       return await snapOf(o)
     } finally { await rm(root, { recursive: true, force: true }) }
@@ -289,9 +291,10 @@ export const timing: Record<string, ScenarioFn> = {
     try {
       await tracedHttp(env1.http, t, "watchdog", "POST", "/router/notify", { package_ref: { id: pkg } })
       await env1.o.waitForPackageWork()
-      let failed = false
-      try { await tracedHttp(env1.http, t, "user", "POST", "/notifications/n-rw/handle", { answer: "allow" }) } catch { failed = true }
-      t.check("崩溃前因临时下载故障保留 notice-answer 且未标记 delivered", failed && Boolean(await env1.files.getRecord("notice-answer", "n-rw")) && !(await env1.files.getRecord("notice-delivered", "n-rw")))
+      const accepted = await tracedHttp(env1.http, t, "user", "POST", "/notifications/n-rw/handle", { answer: "allow" })
+      await env1.o.stopPackages()
+      t.check("重启前已持久接收答复，下载待办尚未完成", accepted.status === 202
+        && Boolean(await env1.files.getRecord("notice-answer", "n-rw")) && !await env1.files.getRecord("worker-reply-done", "n-rw"))
 
       const env2 = await makeCoreEnv(c, t, {
         [workerSessionId(tid)]: [async ({ binding, tool }) => {
@@ -299,11 +302,12 @@ export const timing: Record<string, ScenarioFn> = {
             await tool("appendTicketNote", { ticket_id: tid, node: { node_id: `${tid}/3`, kind: "unblocked", text: "重启补投下载成功。", refs: [{ kind: "node", id: `${tid}/2` }] } })
         }],
       }, { root: env1.root, dot: env1.dot, store: { readPackage: async () => ({ code: "OK", records: [], missing_refs: [] }), readRawInBatch: async () => ({ code: "OK", records: [], missing_refs: [] }), download: async () => join(env1.root, "downloads", "raw-rw-f-补投附件.txt") } })
-      const h1 = await tracedHttp(env2.http, t, "user", "POST", "/notifications/n-rw/handle", { answer: "allow" })
+      await env2.o.resumePackages()
+      await env2.o.waitForPackageWork()
       const count1 = (await env2.o.getTicket(tid))!.nodes.length
       const h2 = await tracedHttp(env2.http, t, "user", "POST", "/notifications/n-rw/handle", { answer: "allow" })
       t.check("重启后补投完成 unblocked 且二次 handle 幂等 REPLAYED 无重复节点",
-        h1.status === 200 && (h2.body as any).code === "REPLAYED"
+        h2.status === 200 && (h2.body as any).code === "REPLAYED"
         && (await env2.o.getTicket(tid))!.nodes.some(n => n.kind === "unblocked")
         && Boolean(await env2.files.getRecord("notice-delivered", "n-rw"))
         && (await env2.o.getTicket(tid))!.nodes.length === count1)

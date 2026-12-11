@@ -1,4 +1,4 @@
-import { setTimeout } from "node:timers/promises"
+import { setTimeout as sleep } from "node:timers/promises"
 import type { Files } from "./files.ts"
 import { KeyedSerial } from "./serial.ts"
 
@@ -6,11 +6,14 @@ export class DeferredJob extends Error {}
 
 type QueueOptions<T> = {
   paused?: (id: string, job: T, error: unknown) => Promise<void>
+  retryDelays?: readonly number[]
+  readyAfter?: (job: T) => number
 }
 
 export class DurableQueue<T extends object> {
   private accepting = new KeyedSerial()
   private work = new Map<string, Promise<void>>()
+  private scheduled = new Map<string, ReturnType<typeof setTimeout>>()
   private closing = new AbortController()
   private paused: string
 
@@ -49,11 +52,11 @@ export class DurableQueue<T extends object> {
     return saved
   }
 
-  async resume(ready?: (job: T) => Promise<boolean>): Promise<void> {
+  async resume(ready?: (job: T, id: string) => Promise<boolean>): Promise<void> {
     for (const id of await this.files.recordIds(this.pending, true)) {
       if (await this.files.getRecord(this.done, id)) continue
       const job = await this.files.getRecord<T>(this.pending, id)
-      if (job && (!ready || await ready(job))) await this.schedule(id, job)
+      if (job && (!ready || await ready(job, id))) await this.schedule(id, job)
     }
   }
 
@@ -66,15 +69,26 @@ export class DurableQueue<T extends object> {
   }
 
   private async schedule(id: string, job: T): Promise<void> {
-    if (this.closing.signal.aborted || this.work.has(id) || await this.files.getRecord(this.done, id) ||
-        (await this.files.getRecord<{ paused: boolean }>(this.paused, id))?.paused || this.work.has(id)) return
+    const scheduled = () => this.closing.signal.aborted || this.work.has(id) || this.scheduled.has(id)
+    if (scheduled() || await this.files.getRecord(this.done, id) ||
+        (await this.files.getRecord<{ paused: boolean }>(this.paused, id))?.paused || scheduled()) return
+    const delay = this.options.readyAfter?.(job) ?? 0
+    if (delay > 0) {
+      const timer = setTimeout(() => {
+        this.scheduled.delete(id)
+        void this.schedule(id, job).catch(error => console.warn(this.pending, id, error))
+      }, delay)
+      timer.unref()
+      this.scheduled.set(id, timer)
+      return
+    }
     const task = this.run(id, job).finally(() => this.work.delete(id))
     this.work.set(id, task)
     void task.catch(error => console.warn(this.pending, id, error instanceof Error ? error.message : error))
   }
 
   private async run(id: string, job: T): Promise<void> {
-    const delays = [250, 1000, 4000]
+    const delays = this.options.retryDelays ?? [250, 1000, 4000]
     for (let attempt = 0; !this.closing.signal.aborted; attempt++) {
       try {
         await this.dispatch(id, job)
@@ -90,7 +104,7 @@ export class DurableQueue<T extends object> {
           }
           return
         }
-        await setTimeout(delay, undefined, { signal: this.closing.signal }).catch(error => {
+        await sleep(delay, undefined, { signal: this.closing.signal }).catch(error => {
           if (!this.closing.signal.aborted) throw error
         })
       }
@@ -106,6 +120,8 @@ export class DurableQueue<T extends object> {
 
   stop(): Promise<void> {
     this.closing.abort()
+    for (const timer of this.scheduled.values()) clearTimeout(timer)
+    this.scheduled.clear()
     return this.idle()
   }
 }

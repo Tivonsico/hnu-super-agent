@@ -1104,7 +1104,7 @@
           { "id": "raw-p", "type": "file", "source": "qq", "content": "已撤回名单.csv", "sent_at": "2026-11-26T09:59:00+08:00", "download_state": "NOT_DOWNLOADED", "download_error": "CONFLICT" }
         ]
       },
-      "expectedSummary": ["原答复 allow 保持已保存", "回执未标为送达，原卡点未解除"]
+      "expectedSummary": ["授权答复持久接收后返回 202", "Worker 收到附件失效回执，原卡点保留"]
     },
     {
       "id": "ND-09",
@@ -1115,7 +1115,7 @@
       "engine": "core",
       "liveReady": false,
       "tags": ["retry-loop", "notice-receipt", "transient"],
-      "description": "首次下载遇到 STORE_UNAVAILABLE。消息层恢复后，用同一答复重新处理通知。",
+      "description": "首轮下载遇到 STORE_UNAVAILABLE。后台重试下载，同一通知答复保持幂等。",
       "scenario": "nd_download_transient_retry",
       "input": {
         "packages": { "pkg-temp": ["raw-t"] },
@@ -1123,7 +1123,7 @@
           { "id": "raw-t", "type": "file", "source": "qq", "content": "波动文件.csv", "sent_at": "2026-11-26T10:01:00+08:00", "download_state": "NOT_DOWNLOADED", "download_fail_once": "STORE_UNAVAILABLE" }
         ]
       },
-      "expectedSummary": ["首次失败后保留答复且未解除卡点", "重试完成下载并写 unblocked"]
+      "expectedSummary": ["答复先落盘并返回 202", "后台重试解除卡点，同答复重投不重复执行"]
     },
     {
       "id": "ND-10",
@@ -1263,7 +1263,7 @@
           { "id": "raw-m2", "type": "text", "source": "qq", "content": "班会流程策划案。", "sent_at": "2026-11-26T10:05:00+08:00" }
         ]
       },
-      "expectedSummary": ["第一次返回 503 且源单仍可见", "同操作号重投后合并成功"]
+      "expectedSummary": ["先返回 202，失败后源单仍可见并收到通知", "同操作号重投后合并成功"]
     },
     {
       "id": "TM-06",
@@ -1327,7 +1327,7 @@
       "engine": "core",
       "liveReady": false,
       "tags": ["crash-recovery", "notice-receipt", "pending-worker"],
-      "description": "临时下载故障后重启执行宿主，重投原通知答复。",
+      "description": "临时下载故障后重启执行宿主，自动继续已保存的答复待办。",
       "scenario": "tm_crash_recover_worker_and_receipt",
       "input": {
         "packages": { "pkg-rw": ["raw-rw", "raw-rw-f"] },
@@ -1336,7 +1336,7 @@
           { "id": "raw-rw-f", "type": "file", "source": "qq", "content": "补投附件.txt", "sent_at": "2026-11-26T21:10:01+08:00", "download_state": "NOT_DOWNLOADED", "file_content": "ok\n", "download_fail_once": "STORE_UNAVAILABLE" }
         ]
       },
-      "expectedSummary": ["重启前已保存答复且未标记送达", "补投后解除卡点，再重投不重复追加"]
+      "expectedSummary": ["重启前答复已接收，下载待办未完成", "重启后自动解除卡点，再重投不重复追加"]
     },
     {
       "id": "BD-01",

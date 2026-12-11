@@ -71,7 +71,7 @@ test("appendTicketNote：别单号、自造 ref、缺包引用的 input 回 INVA
   assert.equal((await append.execute({ ...node({}), ticket_id: "C" }) as { code: string }).code, "INVALID_INPUT")
   assert.equal((await append.execute(node({ refs: [{ kind: "file", path: "a.svg" }] })) as { code: string }).code, "INVALID_INPUT")
   assert.equal((await append.execute(node({ kind: "input", refs: [{ kind: "message", id: "m-1" }] })) as { code: string }).code, "INVALID_INPUT")
-  assert.deepEqual(await append.execute(node({ kind: "input", refs: [{ kind: "package", id: "pkg-021" }] })), { code: "OK" })
+  assert.equal((await append.execute(node({ kind: "input", refs: [{ kind: "package", id: "pkg-021" }] })) as { code: string }).code, "INVALID_INPUT")
 })
 
 test("appendTicketNote：成果须在 workspace/artifacts", async t => {
@@ -92,25 +92,34 @@ test("appendTicketNote：成果须在 workspace/artifacts", async t => {
   const tools = worker(s)
   const deliver = byName(tools, "publishResult")
   const resultArgs = { node_id: "B/4", content: "可查看 v1.svg", receipt: "在工单中查看新版图片。", artifacts: ["v1.svg"] }
-  assert.deepEqual(await deliver.execute(resultArgs), { code: "OK", node_id: "B/4", delivery: "在工单中查看新版图片。" })
-  assert.deepEqual(await deliver.execute(resultArgs), { code: "REPLAYED", node_id: "B/4", delivery: "在工单中查看新版图片。" })
+  const receipt = { node_id: "B/4", delivery: resultArgs.receipt, content: resultArgs.content,
+    files: [{ path: s.files.artifactPath("B/v1.svg") }] }
+  assert.deepEqual(await deliver.execute(resultArgs), { code: "OK", ...receipt })
+  assert.deepEqual(await deliver.execute(resultArgs), { code: "REPLAYED", ...receipt })
   assert.deepEqual(await byName(tools, "recordNotification").execute({
     notification_id: "duplicate", code: "RESULT_READY", content: "额外通知", node_id: "B/4",
   }), { code: "REPLAYED" })
   assert.equal((await s.tickets.ticket("B"))?.nodes.at(-1)?.text, "可查看 v1.svg")
   assert.deepEqual((await s.notices.list("pending")).map(n => n.content), ["在工单中查看新版图片。"])
-  assert.deepEqual(await deliver.execute({ node_id: "B/5", content: "报名人数为 3 人。", receipt: "3 人" }), { code: "OK", node_id: "B/5", delivery: "3 人" })
+  const content = "按有效名单统计。".repeat(10) + "报名人数为 3 人。"
+  assert.deepEqual(await deliver.execute({ node_id: "B/5", content, receipt: "3 人" }), { code: "OK", node_id: "B/5", delivery: "3 人", content })
+  const published = (await s.tickets.ticket("B"))?.nodes.at(-1)
+  assert.equal(published?.summary, "3 人")
+  assert.equal(published?.text, content)
   assert.deepEqual((await s.notices.list("pending")).map(n => n.content), ["3 人"])
   assert.deepEqual(await deliver.execute({ node_id: "B/6", value: 0, receipt: "旧回执" }),
     { code: "OK", node_id: "B/6", delivery: "0" })
   assert.deepEqual((await s.notices.list("pending")).map(n => n.content), ["0"])
   await append.execute({ ticket_id: "B", node: { node_id: "B/need", kind: "blocked", text: "缺少原始数据", refs: [] } })
+  assert.deepEqual(await append.execute({ ticket_id: "B", node: { node_id: "B/repeated", kind: "blocked", text: "缺少原始数据", refs: [] } }),
+    { code: "REPLAYED" })
+  assert.deepEqual((await s.tickets.ticket("B"))?.review.blocked_node_ids, ["B/need"])
   assert.equal((await deliver.execute({ node_id: "B/7", content: "待填" }) as { code: string }).code, "CONFLICT")
   await append.execute({ ticket_id: "B", node: { node_id: "B/unblocked", kind: "unblocked",
     text: "已取得数据", refs: [{ kind: "node", id: "B/need" }] } })
   assert.equal((await deliver.execute({ node_id: "B/7", value: 2 }) as { code: string }).code, "OK")
   assert.deepEqual(await deliver.execute({ node_id: "B/8", content: "这一段是工单里可直接取用的稿件。" }),
-    { code: "OK", node_id: "B/8", delivery: "在工单中查看《标题》。" })
+    { code: "OK", node_id: "B/8", delivery: "在工单中查看《标题》。", content: "这一段是工单里可直接取用的稿件。" })
   assert.deepEqual((await s.notices.list("pending")).map(n => n.content), ["在工单中查看《标题》。"])
 })
 
@@ -213,6 +222,9 @@ test("recordNotification 自动补 origin=worker 并落盘", async () => {
 
 test("askDownloadFile 区分授权下载和仅取缓存", async t => {
   const s = await setup(t)
+  await make(s)
+  await s.files.append("B", { kind: "input", node_id: "B/attachment", text: "附件",
+    refs: [{ kind: "attachment", id: "raw-020" }], created_at: note.created_at })
   assert.deepEqual(await byName(worker(s, "/w", false), "askDownloadFile").execute({ raw_id: "raw-020" }), { code: "AUTHORIZATION_REQUIRED" })
   assert.equal(await byName(worker(s), "askDownloadFile").execute({ raw_id: "raw-020" }), "/dl/raw-020")
   const cached = new MessageTools({
@@ -230,6 +242,10 @@ test("askDownloadFile 区分授权下载和仅取缓存", async t => {
   })
   assert.equal(await byName(worker({ ...s, msg: cached }, "/w", false), "askDownloadFile")
     .execute({ raw_id: "raw-020" }), "/cache/raw-020")
+  const tools = worker({ ...s, msg: cached })
+  assert.deepEqual(await byName(tools, "readPackage").execute({ package_id: "other-ticket" }), { code: "AUTHORIZATION_REQUIRED" })
+  assert.deepEqual(await byName(tools, "readRawInBatch").execute({ raw_ids: ["raw-020", "other-file"] }), { code: "AUTHORIZATION_REQUIRED" })
+  assert.deepEqual(await byName(tools, "askDownloadFile").execute({ raw_id: "other-file" }), { code: "AUTHORIZATION_REQUIRED" })
 })
 
 test("各角色原生工具白名单按最小权限划分", () => {

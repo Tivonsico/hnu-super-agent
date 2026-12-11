@@ -48,7 +48,10 @@ export function formatWorkerEnv(input: {
 }
 
 export const formatContextBlock = (slot: ContextSlot, text: string): string =>
-  `<hnu-context slot="${slot}">\n${text}\n</hnu-context>`
+  `<hnu-context slot="${slot}">\n${escapeProtocolTags(text)}\n</hnu-context>`
+
+export const escapeProtocolTags = (text: string): string =>
+  text.replace(/<(\/?hnu-(?:context|turn)\b)/gi, "&lt;$1")
 
 export const formatClearedContextBlock = (slot: ContextSlot): string =>
   `<hnu-context slot="${slot}" state="cleared">先前注入的${SLOT_LABEL[slot]}已清空，不再适用。</hnu-context>`
@@ -114,7 +117,7 @@ export function turnInstruction(kind: string, guidance: string, meta?: string[])
 }
 
 export function turnParts(spec: AgentSpec, text: string) {
-  const content = [{ type: "text" as const, text }]
+  const content = [{ type: "text" as const, text: escapeProtocolTags(text) }]
   const guidance = spec.worker ? spec.prompt : spec.guidance
   if (guidance) content.push(turnInstruction(
     spec.worker ? "confirm-note" : spec.guidanceKind ?? "turn", guidance, spec.worker ? undefined : spec.guidanceMeta,

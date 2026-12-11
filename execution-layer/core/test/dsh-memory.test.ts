@@ -1,12 +1,12 @@
 import { test, type TestContext } from "node:test"
 import assert from "node:assert/strict"
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Context } from "@deepseek-ai/cordis"
 import { mountAgentLoopTestHarness } from "@deepseek-ai/dsh-agent-loop-testkit"
 import { mountWorkerTools } from "./dsh-stack.ts"
-import { createUserMessage, LlmAdapter, ToolCallId, type GenerateOptions, type LlmResolvedModelInfo, type StreamChunk } from "@deepseek-ai/dsh-llm"
+import { createSystemMessage, createUserMessage, freezeMessage, MessageId, LlmAdapter, ToolCallId, type GenerateOptions, type LlmResolvedModelInfo, type StreamChunk } from "@deepseek-ai/dsh-llm"
 import * as Jsonl from "@deepseek-ai/dsh-session-persistence-jsonl"
 import { DshAgentLoop } from "../src/dsh/loop.ts"
 import { installPresets, ROLE_PRESETS } from "../src/dsh/presets.ts"
@@ -14,6 +14,8 @@ import { Files } from "../src/files.ts"
 import { loadRolePrompt, loadRoleTemplate } from "../src/prompts.ts"
 import { MessageTools } from "../src/message-tools.ts"
 import { Orchestrator } from "../src/orchestrator.ts"
+import { deliveryRequestId, workerSessionId } from "../src/ids.ts"
+import type { WorkerInput } from "../src/io.ts"
 import { skillTool } from "../src/skills.ts"
 import { Tickets } from "../src/tickets.ts"
 import { routerTools, workerTools } from "../src/tools.ts"
@@ -106,6 +108,75 @@ test("活跃 Worker 为直接输入追加本轮说明", async t => {
   await handle.dispose()
 })
 
+test("DSH 的首包、归入补包、通知答复和附件交付中断后都可从原工单接续", async t => {
+  const adapter = new InHistoryAdapter()
+  const { ctx, dot, loop, files } = await openLoop(t, adapter)
+  const tickets = new Tickets(files, () => new Date().toISOString())
+  const cases: { ticketId: string; original: string; input: WorkerInput }[] = [
+    { ticketId: "first", original: "pkg-first", input: { kind: "package", package_ref: { id: "pkg-first" }, input_node_id: "first/1" } },
+    { ticketId: "attach", original: "pkg-extra", input: { kind: "package", package_ref: { id: "pkg-extra" }, input_node_id: "attach/extra" } },
+    { ticketId: "reply", original: "notice-reply", input: { kind: "notification", notification: {
+      notification_id: "notice-reply", code: "INPUT_NEEDED", content: "请确认交件日期。", answer: "周三",
+    } } },
+    { ticketId: "download", original: "notice-download", input: { kind: "download", notification_id: "notice-download",
+      operation_id: "download-file", input_node_id: "download/operation-download-file", blocked_node_id: "download/blocked",
+      raw_id: "attachment", file_path: join(dot, "downloaded.txt"),
+    } },
+  ]
+  for (const { ticketId, original, input } of cases) {
+    const sessionId = workerSessionId(ticketId)
+    const requestId = deliveryRequestId(sessionId, input.kind, original)
+    await tickets.create({ ticket_id: ticketId, package_id: "pkg-" + ticketId,
+      title: "任务", description: "任务", requirement: "完成任务" }, "router")
+    if (input.kind === "download") {
+      const created_at = new Date().toISOString()
+      await writeFile(input.file_path, "附件正文")
+      await files.saveRecord("download-input", original, input)
+      await files.append(ticketId, { node_id: input.blocked_node_id, kind: "blocked", text: "等待附件",
+        refs: [{ kind: "attachment", id: input.raw_id }], created_at })
+      await files.append(ticketId, { node_id: input.input_node_id, kind: "input", text: "已下载所需文件。",
+        refs: [{ kind: "operation", id: input.operation_id }, { kind: "attachment", id: input.raw_id }], created_at })
+      await files.append(ticketId, { node_id: "download/unblocked", kind: "unblocked", text: "附件已读",
+        refs: [{ kind: "node", id: input.blocked_node_id }], created_at })
+      await files.saveRecord("worker-reply", original, { ticket_id: ticketId, download: true, notification: {
+        notification_id: original, code: "INPUT_NEEDED", node_id: input.blocked_node_id, answer: "allow",
+      } })
+    } else if (input.kind === "notification")
+      await files.saveRecord("worker-reply", original, { ticket_id: ticketId, notification: input.notification, download: false })
+    else
+      await files.saveRecord("worker-package", original, { ticket_id: ticketId, input, mode: ticketId === "first" ? "queue" : "steer" })
+    const handle = await ctx.agents.create({ sessionId, meta: { cwd: dot }, agentOptions: { provider: "offline", model: "fixture" } })
+    handle.agent.session.append("turn/start", { turn: 1 })
+    handle.agent.session.append("step/start", { turn: 1, step: 1 })
+    handle.agent.session.append("system/message", { turn: 1, step: 1, message: createSystemMessage("处理工单") }, { surfaceOp: "append" })
+    handle.agent.session.append("user/message", freezeMessage({
+      id: MessageId("hnu-exec:" + requestId), role: "user", source: { kind: "hnu-exec", form: "relay" },
+      content: [{ type: "text", text: JSON.stringify({ input }) }],
+    }), { surfaceOp: "append" })
+    await handle.dispose()
+  }
+  const o = new Orchestrator({ superdot: dot, files, loop, store: new MessageTools({
+    readPackage: async () => ({ code: "OK", records: [], missing_refs: [] }),
+    readRawInBatch: async () => ({ code: "OK", records: [], missing_refs: [] }),
+    download: async () => ({ code: "REF_NOT_FOUND" }),
+  }) })
+  await o.resumePackages()
+  await o.waitForPackageWork()
+  assert.equal(adapter.requests.length, 0)
+  for (const { ticketId } of cases) {
+    const node = (await o.getTicket(ticketId))?.nodes.find(node => node.kind === "interrupted")
+    assert.ok(node, ticketId)
+    assert.equal((await o.action({ operation: "recover", operation_id: "retry-" + ticketId,
+      ticket_id: ticketId, node_id: node.node_id })).code, "ACCEPTED")
+    await o.waitForPackageWork()
+    assert.equal((await o.getTicket(ticketId))?.nodes.filter(node => node.kind === "interrupted").length, 1, ticketId)
+    await using history = await ctx.sessionPersistence.open(workerSessionId(ticketId), "read")
+    const { events } = await history.read(0, 256)
+    assert.equal(events.findLast(event => event.type === "turn/end")?.data.reason.kind, "completed", ticketId)
+  }
+  assert.equal(adapter.requests.length, cases.length)
+})
+
 test("DSH 直接采用已交付回执并结束当前回合", async t => {
   class DeliveryAdapter extends InHistoryAdapter {
     async *stream(request: GenerateOptions): AsyncIterable<StreamChunk> {
@@ -120,14 +191,26 @@ test("DSH 直接采用已交付回执并结束当前回合", async t => {
     }
   }
   const adapter = new DeliveryAdapter()
-  const { dot, loop } = await openLoop(t, adapter)
+  const { ctx, dot, files, loop } = await openLoop(t, adapter)
+  const published = files.artifactPath("B/plan.txt")
+  await mkdir(join(dot, "artifacts", "B"), { recursive: true })
+  await writeFile(published, "本次交付的版本")
   const agent = await loop.create({ sessionId: "worker-finish", role: "worker", cwd: dot, prompt: "处理工单",
-    tools: [{ name: "publishResult", description: "发布成果", parameters: {}, execute: async () => ({ code: "OK", delivery: "已在工单交付新版活动通知。" }) }],
+    tools: [{ name: "publishResult", description: "发布成果", parameters: {}, execute: async () => ({
+      code: "OK", delivery: "新版活动通知", content: "这里是本次成果的完整说明。", files: [{ path: published }],
+    }) }],
   })
   try {
     await agent.send("result", "提交成果", "queue")
-    assert.deepEqual(await agent.idle(), { ok: true, text: "已在工单交付新版活动通知。" })
+    assert.deepEqual(await agent.idle(), { ok: true, text: "这里是本次成果的完整说明。" })
     assert.equal(adapter.requests.length, 1)
+    await using history = await ctx.sessionPersistence.open("worker-finish", "read")
+    const { events } = await history.read(0, 256)
+    const reply = events.findLast(event => event.type === "assistant/message")
+    const card = events.findLast(event => event.type === "deliverables/presented")
+    assert.deepEqual(reply?.data.message.content, [{ type: "text", text: "这里是本次成果的完整说明。" }])
+    assert.ok(card && reply && reply.seq < card.seq)
+    assert.equal(await readFile(card.data.files[0].path, "utf8"), "本次交付的版本")
     await agent.send("new-input", "新的材料", "queue")
     assert.deepEqual(await agent.idle(), { ok: true, text: "完成" })
     assert.equal(adapter.requests.length, 2)
@@ -194,10 +277,13 @@ test("DSH 已收件但未提交的合并可按原操作重投", async t => {
   for (const id of ["A", "B"]) await tickets.create({ ticket_id: id, package_id: "pkg-" + id,
     title: id, description: "活动材料", requirement: "准备活动材料。" }, "router-" + id)
   const host = () => new Orchestrator({ superdot: dot, files, loop, store })
-  assert.deepEqual(await host().action(request), { code: "STORE_UNAVAILABLE" })
+  const original = host()
+  assert.equal((await original.action(request)).code, "ACCEPTED")
+  await original.waitForPackageWork()
   assert.equal((await tickets.ticket("A"))?.description.visible, 1)
   const reopened = host()
   assert.equal((await reopened.action(request)).code, "ACCEPTED")
+  await reopened.waitForPackageWork()
   assert.equal((await tickets.ticket("A"))?.description.visible, 0)
   assert.equal((await tickets.ticket("B"))?.nodes.filter(node => node.kind === "merge_in").length, 1)
   assert.equal((await reopened.action(request)).code, "REPLAYED")

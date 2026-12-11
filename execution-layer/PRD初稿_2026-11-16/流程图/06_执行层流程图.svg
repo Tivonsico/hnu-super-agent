@@ -960,7 +960,7 @@
       "x": 2040,
       "y": 2730,
       "direction": "out",
-      "label": "用户确认成果后，宿主从 steer 投递给原工单 Worker。该轮筛选可复用信息，有内容时发布 Note。"
+      "label": "按确认时保存的延迟，从 steer 投递给原工单 Worker。有内容时发布正式 Note。"
     },
     {
       "id": "out-notes-in",
@@ -968,7 +968,7 @@
       "x": 2252,
       "y": 3577,
       "direction": "in",
-      "label": "用户确认成果后，宿主从 steer 投递给原工单 Worker。该轮筛选可复用信息，有内容时发布 Note。"
+      "label": "按确认时保存的延迟，从 steer 投递给原工单 Worker。有内容时发布正式 Note。"
     },
     {
       "id": "out-tickets-out",
@@ -1351,7 +1351,7 @@
       "sourcePort": "out-notes-out",
       "targetPort": "out-notes-in",
       "directed": true,
-      "relation": "用户确认成果后，宿主从 steer 投递给原工单 Worker。该轮筛选可复用信息，有内容时发布 Note。",
+      "relation": "按确认时保存的延迟，从 steer 投递给原工单 Worker。有内容时发布正式 Note。",
       "marker": "arrow-role-worker",
       "colorRole": "worker",
       "boundary": "external",
@@ -1956,6 +1956,11 @@
               "type": "string",
               "minLength": 1,
               "pattern": "\\S"
+            },
+            "summary": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 60
             },
             "refs": {
               "type": "array",
@@ -3614,6 +3619,12 @@
                 "$ref": "#/$defs/Ref"
               },
               "uniqueItems": true
+            },
+            "context_package_refs": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             }
           },
           "required": [
@@ -7913,7 +7924,7 @@ text {font-family:'PingFang SC','Noto Sans CJK SC','Microsoft YaHei',Arial,sans-
     </g>
     <g id="out-notes-drawing">
       <path id="out-notes-clearance" d="M 2040 2730 L 2070.0 2730.0 Q 2080.0 2710.0 2090.0 2730.0 L 2106.0 2730.0 Q 2118 2730 2118.0 2742.0 L 2118.0 3565.0 Q 2118 3577 2130.0 3577.0 L 2252 3577" fill="none" stroke="#fff" stroke-width="11" stroke-linejoin="round" stroke-linecap="round" data-kind="decoration" data-edge-id="out-notes" />
-      <path id="out-notes" d="M 2040 2730 L 2070.0 2730.0 Q 2080.0 2710.0 2090.0 2730.0 L 2106.0 2730.0 Q 2118 2730 2118.0 2742.0 L 2118.0 3565.0 Q 2118 3577 2130.0 3577.0 L 2252 3577" fill="none" stroke="#66558d" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-worker)" data-kind="edge" data-source="worker" data-target="notes" data-source-port="out-notes-out" data-target-port="out-notes-in" data-directed="true" data-relation="用户确认成果后，宿主从 steer 投递给原工单 Worker。该轮筛选可复用信息，有内容时发布 Note。" data-color-role="worker" data-boundary="external" data-api="publishConfirmedNote" />
+      <path id="out-notes" d="M 2040 2730 L 2070.0 2730.0 Q 2080.0 2710.0 2090.0 2730.0 L 2106.0 2730.0 Q 2118 2730 2118.0 2742.0 L 2118.0 3565.0 Q 2118 3577 2130.0 3577.0 L 2252 3577" fill="none" stroke="#66558d" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-worker)" data-kind="edge" data-source="worker" data-target="notes" data-source-port="out-notes-out" data-target-port="out-notes-in" data-directed="true" data-relation="按确认时保存的延迟，从 steer 投递给原工单 Worker。有内容时发布正式 Note。" data-color-role="worker" data-boundary="external" data-api="publishConfirmedNote" />
     </g>
     <g id="out-tickets-drawing">
       <path id="out-tickets-clearance" d="M 2040 4141 L 2252 4141" fill="none" stroke="#fff" stroke-width="11" stroke-linejoin="round" stroke-linecap="round" data-kind="decoration" data-edge-id="out-tickets" />
@@ -8239,8 +8250,8 @@ text {font-family:'PingFang SC','Noto Sans CJK SC','Microsoft YaHei',Arial,sans-
     <circle id="out-router-notify-in" data-kind="port" data-node-id="notices" data-direction="in" data-label="Router 以自己的来源发布问题或故障。前端查询 pending 通知并持续展示。" cx="2252" cy="2185" r="1.5" fill="none" stroke="none" />
     <circle id="out-worker-notify-out" data-kind="port" data-node-id="worker" data-direction="out" data-label="成果发布后自动提供提醒。Worker 登记卡点后可发补材料或下载授权通知。" cx="2040" cy="2362" r="1.5" fill="none" stroke="none" />
     <circle id="out-worker-notify-in" data-kind="port" data-node-id="notices" data-direction="in" data-label="成果发布后自动提供提醒。Worker 登记卡点后可发补材料或下载授权通知。" cx="2252" cy="2797" r="1.5" fill="none" stroke="none" />
-    <circle id="out-notes-out" data-kind="port" data-node-id="worker" data-direction="out" data-label="用户确认成果后，宿主从 steer 投递给原工单 Worker。该轮筛选可复用信息，有内容时发布 Note。" cx="2040" cy="2730" r="1.5" fill="none" stroke="none" />
-    <circle id="out-notes-in" data-kind="port" data-node-id="notes" data-direction="in" data-label="用户确认成果后，宿主从 steer 投递给原工单 Worker。该轮筛选可复用信息，有内容时发布 Note。" cx="2252" cy="3577" r="1.5" fill="none" stroke="none" />
+    <circle id="out-notes-out" data-kind="port" data-node-id="worker" data-direction="out" data-label="按确认时保存的延迟，从 steer 投递给原工单 Worker。有内容时发布正式 Note。" cx="2040" cy="2730" r="1.5" fill="none" stroke="none" />
+    <circle id="out-notes-in" data-kind="port" data-node-id="notes" data-direction="in" data-label="按确认时保存的延迟，从 steer 投递给原工单 Worker。有内容时发布正式 Note。" cx="2252" cy="3577" r="1.5" fill="none" stroke="none" />
     <circle id="out-tickets-out" data-kind="port" data-node-id="ticket" data-direction="out" data-label="固定头与节点按 JSONL 保存。刷新直接读取已提交工单并组装 nodes。" cx="2040" cy="4141" r="1.5" fill="none" stroke="none" />
     <circle id="out-tickets-in" data-kind="port" data-node-id="tickets" data-direction="in" data-label="固定头与节点按 JSONL 保存。刷新直接读取已提交工单并组装 nodes。" cx="2252" cy="4141" r="1.5" fill="none" stroke="none" />
   <circle id="in-candidates-router-out" data-kind="port" data-node-id="candidates" data-direction="out" data-label="每个包先查全部可见简述，再读命中工单详情，然后判断新建、归入或忽略。" cx="1148" cy="3670" r="1.5" fill="none" stroke="none" />

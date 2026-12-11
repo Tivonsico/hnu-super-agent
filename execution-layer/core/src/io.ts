@@ -69,6 +69,7 @@ export type WorkerTicketNode = {
   node_id: string
   kind: "input" | "result" | "blocked" | "unblocked" | "note"
   text: string
+  summary?: string
   refs: import("./types.ts").EvidenceRef[]
 }
 export type AppendTicketNoteArgs = { ticket_id: string; node: WorkerTicketNode }
@@ -107,6 +108,6 @@ export type NoticeItem = {
 }
 export type NotificationReceipt = { code: "OK" | "REPLAYED" }
 export type NotificationOutcome = { notification_id: string; state: "handled"; answer?: string }
-export type OriginReceiptAck = { code: "OK" | "REPLAYED" }
+export type OriginReceiptAck = { code: "OK" | "REPLAYED"; accepted?: true }
 export type HandleNotificationRequest = { answer?: string }
-export type HandledNotification = { code: "OK" | "REPLAYED"; id: string; state: "handled" | "pending"; read?: boolean }
+export type HandledNotification = { code: "OK" | "REPLAYED"; id: string; state: "handled" | "pending"; read?: boolean; accepted?: true }

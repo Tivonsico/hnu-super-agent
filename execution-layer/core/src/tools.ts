@@ -1,5 +1,6 @@
 // 构造 Router / Worker 的 HNU 工具定义。原生工具由 HNU 的 DSH 预设提供，
 // 适配层只做工具名限制。此处注册的是执行层自有工具，绑定到当轮上下文。
+import { resolve } from "node:path"
 import { ID, NODE_ID, key } from "./ids.ts"
 import type { MessageTools } from "./message-tools.ts"
 import type { Notifications } from "./notifications.ts"
@@ -7,9 +8,12 @@ import type { readNoteWithEvidence } from "./confirmed-note-evidence.ts"
 import type { Tickets } from "./tickets.ts"
 import type { Tool } from "./ports.ts"
 import type { AppendTicketNoteArgs, Notification } from "./io.ts"
-import { checkAppend, checkCreate, checkMerge, explain, isFileName } from "./validate.ts"
+import type { Ticket } from "./types.ts"
+import { checkAppend, checkCreate, checkMerge, explain, isFileName, validTimestamp } from "./validate.ts"
 
 const str = { type: "string", minLength: 1, pattern: "\\S" }
+const shortText = { ...str, maxLength: 60 }
+const summarize = (text: string) => [...text].slice(0, 60).join("")
 const id = { type: "string", pattern: ID.source }
 const obj = (properties: object, required: string[]) =>
   ({ type: "object", properties, required, additionalProperties: false })
@@ -20,14 +24,13 @@ type RouterDecisionAck = { code: "OK" | "REPLAYED" | "CONFLICT" | "STORE_UNAVAIL
 export type WorkerCtx = {
   msg: MessageTools; tickets: Tickets; notices: Notifications
   ticketId: string; workspace: string; superdot: string; noteId: string; sessionId: string
-  pendingInput?: { packageId: string; nodeId: string }
   authorizeDownload(rawId: string): boolean | Promise<boolean>
   readNoteWithEvidence(noteId: string): ReturnType<typeof readNoteWithEvidence>
 }
 
 const readPackage = (ctx: { msg: MessageTools }): Tool => ({
   name: "readPackage",
-  description: "按包 ID 读取原文和附件。package_role 区分触发消息、后续消息和历史上下文。",
+  description: "按包 ID 读取原文和附件。package_role 区分触发消息、后续消息和历史上下文。context_package_refs 可用于核对历史包与候选工单的关系。",
   parameters: obj({ package_id: str }, ["package_id"]),
   execute: a => ctx.msg.readPackage(a as { package_id: string }),
 })
@@ -43,7 +46,7 @@ const recordNotification = (ctx: RouterCtx | WorkerCtx, origin: string, delivere
   name: "recordNotification",
   description: origin === "router"
     ? "归属不明确时发 ROUTE_REVIEW，带本轮 package_ref。可选跟进的活动给 create（建单跟进）和 ignore（忽略）；确认归属给 attach:<ticket_id>。正文给出用户作决定需要的任务和分歧，省去候选筛选过程。"
-    : "需要用户提供材料或决定时，引用已保存的 blocked 节点发 INPUT_NEEDED，只问当前缺什么。下载许可在 blocked 节点引用附件，并提供 allow 和 decline。文字问题留作直接答复。成果用 publishResult 一次交付；已有会话的 RESULT_READY 可沿用。",
+    : "需要用户提供材料或决定时，引用已保存的 blocked 节点发 INPUT_NEEDED。把当前问题放在开头，60 字以内。下载许可在 blocked 节点引用附件，并提供 allow 和 decline。成果用 publishResult 一次交付。",
   parameters: obj({
     notification_id: id, code: { enum: origin === "router" ? ["ROUTE_REVIEW", "ERROR"] : workerNoticeCodes }, content: str, occurred_at: { type: "string", format: "date-time" },
     options: { type: "array", items: obj({ value: str, label: str }, ["value", "label"]), minItems: 1 },
@@ -61,10 +64,14 @@ const recordNotification = (ctx: RouterCtx | WorkerCtx, origin: string, delivere
         if (n.code === "RESULT_READY" && n.node_id && delivered?.has(n.node_id)) return { code: "REPLAYED" }
         if (!n.node_id || !valid) return { code: "INVALID_INPUT", detail: n.code === "RESULT_READY"
           ? "RESULT_READY 只能关联当前待确认成果。新成果通过 publishResult 自动通知。"
-          : "请引用当前未解除的 blocked 节点。" }
+          : "请核对工单中实际存在的未解除卡点，已有待答通知时沿用原通知。" }
+        if (n.code === "INPUT_NEEDED" && [...n.content].length > 60)
+          return { code: "INVALID_INPUT", detail: "先写需要用户回答的问题，60 字以内。" }
       }
+      if (!validTimestamp(n.occurred_at)) return { code: "INVALID_INPUT" }
       return ctx.notices.record({ ...n, ticket_id: ctx.ticketId, origin })
     }
+    if (!validTimestamp(n.occurred_at)) return { code: "INVALID_INPUT" }
     if (n.code === "ERROR") return ctx.notices.record({ ...n, origin })
     if (n.code !== "ROUTE_REVIEW" || n.package_ref?.id !== ctx.packageId ||
         n.options?.some(({ value }) => value !== "create" && value !== "ignore" &&
@@ -142,17 +149,20 @@ async function appendWorkerNode(args: AppendTicketNoteArgs, ctx: WorkerCtx, requ
   if (!args || args.node?.kind === "note") return { code: "INVALID_INPUT" }
   const checked = await checkAppend(args, ctx)
   if ("code" in checked) return { ...checked, detail: explain(checked) }
-  if (ctx.pendingInput) {
-    const { packageId, nodeId } = ctx.pendingInput
-    if (checked.node.kind === "input") {
-      if (checked.node.node_id !== nodeId || !checked.node.refs.some(ref => ref.kind === "package" && ref.id === packageId))
-        return { code: "INVALID_INPUT", detail: "先用本轮 input_node_id 追加 input，refs 引用本轮包。" }
-      const input = (await ctx.tickets.ticket(ctx.ticketId))?.nodes.find(node => node.node_id === nodeId)
-      if (input?.kind === "input" && input.refs.some(ref => ref.kind === "package" && ref.id === packageId))
-        return { code: "REPLAYED" }
-    }
+  if (checked.node.kind === "input") {
+    const ticket = await ctx.tickets.ticket(ctx.ticketId)
+    const inputRefs = checked.node.refs.filter(ref => ref.kind === "operation" || ref.kind === "package")
+    if (inputRefs.length && ticket?.nodes.some(node => ["input", "requirement", "feedback"].includes(node.kind) &&
+        inputRefs.every(ref => node.refs.some(saved => saved.kind === ref.kind && saved.id === ref.id))))
+      return { code: "REPLAYED" }
+    return { code: "INVALID_INPUT", detail: "输入由宿主登记，请沿用已有输入节点。" }
   }
-  const r = await ctx.tickets.append({ ticket_id: ctx.ticketId, node: checked.node }, ctx.workspace, requireUnblocked, true)
+  const { node } = checked
+  if ((node.kind === "blocked" || node.kind === "unblocked") && [...node.text].length > 60)
+    return { code: "INVALID_INPUT", detail: "60 字以内先写要用户回答的问题或已解除的卡点，完整说明留在会话里。" }
+  const r = await ctx.tickets.append({ ticket_id: ctx.ticketId, node: {
+    ...node, ...(args.node.summary ? { summary: args.node.summary } : {}),
+  } }, ctx.workspace, requireUnblocked, true)
   if ("blocked_node_ids" in r && r.blocked_node_ids?.length)
     return { ...r, detail: "先向用户说明缺什么，解除卡点后再发布正式成果。" }
   return r.code === "OK" || r.code === "REPLAYED" ? r : { ...r, detail: explain(r) }
@@ -162,7 +172,7 @@ function workerNode(kind: string, text: string, references: string) {
   return obj({
     kind: { const: kind },
     node_id: { type: "string", pattern: NODE_ID.source },
-    text: { ...str, description: text },
+    text: { ...(kind === "blocked" || kind === "unblocked" ? shortText : str), description: text },
     refs: {
       type: "array", description: references,
       items: { anyOf: [
@@ -173,10 +183,63 @@ function workerNode(kind: string, text: string, references: string) {
   }, ["kind", "node_id", "text", "refs"])
 }
 
+async function workerEvidence(ctx: WorkerCtx) {
+  const tickets: Ticket[] = []
+  const visited = new Set<string>()
+  const visit = async (id: string) => {
+    if (visited.has(id)) return
+    visited.add(id)
+    const ticket = await ctx.tickets.ticket(id)
+    if (!ticket) return
+    tickets.push(ticket)
+    for (const node of ticket.nodes)
+      if (node.kind === "merge_in")
+        for (const ref of node.refs) if (ref.kind === "ticket") await visit(ref.id)
+  }
+  await visit(ctx.ticketId)
+  const packages = new Set<string>()
+  const originals = new Set<string>()
+  for (const ticket of tickets) for (const node of ticket.nodes) {
+    if (!["requirement", "input", "feedback"].includes(node.kind)) continue
+    for (const ref of node.refs) {
+      if (ref.kind === "package") packages.add(ref.id)
+      if (ref.kind === "attachment" || ref.kind === "message") originals.add(ref.id)
+    }
+  }
+  return { packages, originals }
+}
+
 export function workerTools(ctx: WorkerCtx): Tool[] {
   const delivered = new Set<string>()
+  const unauthorized = { code: "AUTHORIZATION_REQUIRED" } as const
+  const readBoundPackage = async (args: { package_id: string }) => {
+    if (typeof args?.package_id !== "string" || !args.package_id.trim()) return { code: "INVALID_INPUT" } as const
+    const { packages } = await workerEvidence(ctx)
+    return packages.has(args.package_id) ? ctx.msg.readPackage(args) : unauthorized
+  }
+  const checkRaw = async (ids: string[]) => {
+    if (!Array.isArray(ids) || !ids.every(id => typeof id === "string" && id.trim())) return { code: "INVALID_INPUT" } as const
+    if (!ids.length) return
+    const { packages, originals } = await workerEvidence(ctx)
+    const missing = new Set(ids.filter(id => !originals.has(id)))
+    if (!missing.size) return
+    let unavailable = false
+    for (const package_id of packages) {
+      const batch = await ctx.msg.readPackage({ package_id })
+      if (batch.code === "STORE_UNAVAILABLE") unavailable = true
+      if (batch.code !== "OK") continue
+      for (const { ref } of batch.records) missing.delete(ref.id)
+      for (const { id } of batch.missing_refs) missing.delete(id)
+      if (!missing.size) return
+    }
+    return unavailable ? { code: "STORE_UNAVAILABLE" } as const : unauthorized
+  }
   return [
-    readPackage(ctx), readRawInBatch(ctx),
+    { ...readPackage(ctx), execute: args => readBoundPackage(args as { package_id: string }) },
+    { ...readRawInBatch(ctx), execute: async args => {
+      const raw_ids = (args as { raw_ids?: string[] } | null)?.raw_ids!
+      return await checkRaw(raw_ids) ?? await ctx.msg.readRawInBatch({ raw_ids })
+    } },
     {
       name: "readNoteWithEvidence",
       description: "仅在核查记忆条目的原始出处时使用，传入记忆中引用的正式 Note ID；交付绑定中的 note_id 不是已发布笔记，切勿调用读取。",
@@ -188,8 +251,9 @@ export function workerTools(ctx: WorkerCtx): Tool[] {
       description: "用 file 记录的 ref.id 取得可读取的本地路径。DOWNLOADED 直接取路径；NOT_DOWNLOADED 先请求授权；UNAVAILABLE 请用户补发。",
       parameters: obj({ raw_id: str }, ["raw_id"]),
       execute: async a => {
-        const { raw_id } = a as { raw_id: string }
-        if (typeof raw_id !== "string" || !raw_id.trim()) return { code: "INVALID_INPUT" }
+        const raw_id = (a as { raw_id?: string } | null)?.raw_id!
+        const denied = await checkRaw([raw_id])
+        if (denied) return denied
         const authorized = await ctx.authorizeDownload(raw_id)
         if (!authorized) {
           const batch = await ctx.msg.readRawInBatch({ raw_ids: [raw_id] })
@@ -205,19 +269,26 @@ export function workerTools(ctx: WorkerCtx): Tool[] {
     },
     {
       name: "appendTicketNote",
-      description: "记录卡点和解卡。归入包由执行本单的 Worker 登记，补充和反馈沿用已登记的输入。新成果交给 publishResult。",
+      description: "记录卡点和解卡。输入由宿主登记，新成果交给 publishResult。",
       parameters: obj({
         ticket_id: { ...id, const: ctx.ticketId },
         node: {
           anyOf: [
             workerNode("input", "兼容已有会话的输入节点。", "归入 input 引用本轮包，用交付的节点号。"),
             workerNode("result", "历史会话成果入口，新成果用 publishResult。", "文件用 artifact 引用。"),
-            workerNode("blocked", "写出妨碍当前交付的具体缺口，以及用户现在可以提供什么。", "下载许可用 attachment 引用原文件的 ref.id。"),
-            workerNode("unblocked", "指出哪份信息已补齐，哪个步骤可以继续。", "用 node 引用原卡点。"),
+            workerNode("blocked", "60 字以内，开头直接写要用户回答的问题或补充的材料。", "下载许可用 attachment 引用原文件的 ref.id。"),
+            workerNode("unblocked", "60 字以内，先说已补齐的信息或已解除的卡点。", "用 node 引用原卡点。"),
           ],
         },
       }, ["ticket_id", "node"]),
-      execute: a => appendWorkerNode(a as AppendTicketNoteArgs, ctx),
+      execute: async a => {
+        const args = a as AppendTicketNoteArgs
+        if (args?.node?.kind === "blocked" && Array.isArray(args.node.refs)) {
+          const denied = await checkRaw(args.node.refs.filter(ref => ref?.kind === "attachment").map(ref => ref.id))
+          if (denied) return denied
+        }
+        return appendWorkerNode(args, ctx)
+      },
     },
     {
       name: "publishResult",
@@ -226,7 +297,7 @@ export function workerTools(ctx: WorkerCtx): Tool[] {
         node_id: { ...str, description: "本工单尚未使用的节点 ID。" },
         value: { type: "number", description: "用户只问单个确定数值时填写，宿主直接交付。" },
         content: { ...str, description: "可直接使用的成品正文或结论；附带 artifacts 文件时，写明真实文件名、文件包含的内容与关键变化，无需照抄长文件全文。不写完成声明、过程解释或备选版本。" },
-        receipt: { ...str, description: "通知栏定位摘要：只要填写，就必须先点出成果名称或新版文件名，再一句话说清本版关键变化；可直接给答案时省略。" },
+        receipt: { ...shortText, description: "60 字以内，先写核心结论或新版文件名。长正文请另写一句摘要，完整成稿留在 content。" },
         artifacts: { type: "array", items: str, description: "本次写入工作区 artifacts/ 的新文件名（改版必须换新名字）；纯文字无需填写。" },
       }, ["node_id"]),
       execute: async a => {
@@ -238,24 +309,27 @@ export function workerTools(ctx: WorkerCtx): Tool[] {
         if (typeof text !== "string" || !text.trim()) return { code: "INVALID_INPUT", detail: "提供数值 value 或成品正文 content。" }
         if (!Array.isArray(artifacts) || !artifacts.every(isFileName))
           return { code: "INVALID_INPUT" }
+        if (!numeric && receipt !== undefined && (typeof receipt !== "string" || !receipt.trim() || [...receipt.trim()].length > 60))
+          return { code: "INVALID_INPUT", detail: "请把 receipt 概括到 60 字以内，完整正文保留在 content。" }
+        const summary = numeric ? undefined : receipt?.trim()
+        const delivery = numeric ? text : summary || summarize(`在工单中查看《${artifacts.join("、") || (await ctx.tickets.ticket(ctx.ticketId))?.title || "本次成果"}》。`)
+        const refs = artifacts.map(name => ({ kind: "artifact" as const, id: ctx.ticketId + "/" + name }))
         const saved = await appendWorkerNode({ ticket_id: ctx.ticketId, node: {
-          node_id, kind: "result", text, refs: artifacts.map(name => ({ kind: "artifact", id: ctx.ticketId + "/" + name })),
+          node_id, kind: "result", text, summary: numeric ? text : summary || ([...text].length <= 60 && !artifacts.length ? text : delivery), refs,
         } }, ctx, true)
         if (saved.code !== "OK" && saved.code !== "REPLAYED") return saved
         delivered.add(node_id)
-        if (numeric) return { ...saved, node_id, delivery: text }
-
-        const ticket = await ctx.tickets.ticket(ctx.ticketId)
-        const node = ticket?.nodes.find(item => item.node_id === node_id)
-        const location = artifacts.length ? artifacts.join("、") : ticket?.title
-        const summary = receipt?.trim()
-        const delivery = summary && summary !== text.trim() ? summary : `在工单中查看《${location}》。`
-        if (!node) return { ...saved, node_id, delivery }
+        const files = refs.map(ref => ({ path: resolve(ctx.superdot, "artifacts", ref.id) }))
+        const result = { ...saved, node_id, delivery, content: text, ...(files.length ? { files } : {}) }
+        if (numeric) return { ...saved, node_id, delivery, ...(files.length ? { files } : {}) }
+        const committed = await ctx.tickets.ticket(ctx.ticketId)
+        const node = committed?.nodes.find(item => item.node_id === node_id)
+        if (!node) return result
         const notification_id = "review-" + key(ctx.ticketId, node_id)
         const notice = await ctx.notices.record({ notification_id, code: "RESULT_READY", origin: "worker",
           content: delivery, occurred_at: node.created_at, ticket_id: ctx.ticketId, session_id: ctx.sessionId, node_id })
         const previous = notice.code === "CONFLICT" ? await ctx.notices.get(notification_id) : undefined
-        return { ...saved, node_id, delivery: previous?.content ?? delivery }
+        return { ...result, delivery: previous?.content ?? delivery }
       },
     },
     {

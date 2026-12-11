@@ -8,6 +8,7 @@ import type { StoreError, Ticket } from "./types.ts"
 import { ID, key } from "./ids.ts"
 import { KeyedSerial } from "./serial.ts"
 import { reviewNodes } from "./tickets.ts"
+import { compareTimestamps } from "./message-tools.ts"
 
 const blockCodes = new Set(["INPUT_NEEDED", "APPROVAL_REQUIRED", "APPROVAL_NEEDED", "BLOCKED"])
 
@@ -35,7 +36,7 @@ function bindNotices(ticket: Ticket, items: NoticeItem[]): NoticeItem[] {
     if (recorded.has(node.node_id)) continue
     const resolution = resolutions.get(node.node_id)
     output.push({ id: "review-" + key(ticket.ticket_id, node.node_id), origin: "worker", code: "RESULT_READY",
-      occurred_at: node.created_at, content: node.text, ticket_id: ticket.ticket_id, node_id: node.node_id,
+      occurred_at: node.created_at, content: node.summary ?? node.text, ticket_id: ticket.ticket_id, node_id: node.node_id,
       state: resolution ? "handled" : "pending", read: false, ...(resolution ? { resolution } : {}) })
   }
   return output
@@ -93,19 +94,24 @@ export class Notifications {
   }
 
   private async projectNotices(state?: "pending" | "handled", readAnswers = true): Promise<NoticeItem[]> {
-    const all = await this.files.listRecords<NoticeItem>("notice")
+    const all = await this.files.listRecords<NoticeItem>("notice", true)
     const grouped = new Map<string, NoticeItem[]>()
     for (const saved of all) {
-      const item = readAnswers ? await this.withSavedAnswer(saved) : saved
+      let item: NoticeItem
+      try { item = readAnswers ? await this.withSavedAnswer(saved) : saved }
+      catch (error) {
+        if (!(error instanceof SyntaxError)) throw error
+        console.warn("通知答复无法读取", saved.id)
+        item = saved
+      }
       const id = item.ticket_id ?? ""
       const group = grouped.get(id) ?? []
       group.push(item)
       grouped.set(id, group)
     }
     const items: NoticeItem[] = []
-    for (const id of await this.files.ticketIds()) {
-      const ticket = await this.files.ticket(id)
-      if (!ticket) continue
+    for await (const ticket of this.files.readableTickets()) {
+      const id = ticket.ticket_id
       const bound = bindNotices(ticket, grouped.get(id) ?? [])
       for (const item of bound) {
         if (!state || item.state === state) {
@@ -117,7 +123,7 @@ export class Notifications {
       grouped.delete(id)
     }
     for (const group of grouped.values()) items.push(...group.filter(item => !state || item.state === state))
-    return items.sort((a, b) => a.occurred_at.localeCompare(b.occurred_at))
+    return items.sort((a, b) => compareTimestamps(a.occurred_at, b.occurred_at))
   }
 
   async get(id: string): Promise<NoticeItem | undefined> {
@@ -164,6 +170,7 @@ export class Notifications {
     const outcome: NotificationOutcome = { notification_id: id, state: "handled", ...(answer !== undefined ? { answer } : {}) }
     const receiver = this.receivers.get(item.origin)
     let code: "OK" | "REPLAYED" = "OK"
+    let accepted: true | undefined
     if (receiver && typeof receiver !== "function") {
       try { code = (await receiver.saveAnswer(outcome, receivedAt)).code }
       catch (error) {
@@ -175,12 +182,12 @@ export class Notifications {
       if (saved.state === "conflict") return { code: "CONFLICT" }
       if (!(await this.files.getRecord("notice-delivered", id))) {
         if (!receiver) throw new Error("notification receiver unavailable")
-        await receiver(outcome, receivedAt)
+        accepted = (await receiver(outcome, receivedAt)).accepted
         await this.files.putRecord("notice-delivered", id, { delivered: true })
       }
     }
     await this.files.putRecord("notice", id, { ...item, state: "handled", ...(answer !== undefined ? { answer } : {}) })
-    return { code, id, state: "handled" }
+    return { code, id, state: "handled", ...(accepted ? { accepted } : {}) }
   }
 
 }

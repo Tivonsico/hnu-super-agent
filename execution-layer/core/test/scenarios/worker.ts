@@ -55,6 +55,9 @@ export const worker: Record<string, ScenarioFn> = {
             const results = tk.nodes.filter(n => n.kind === "result")
             const replies = t.events.filter(e => e.actor === "worker" && e.kind === "turn_end" && e.ok)
               .map(e => (e.detail as { text: string }).text)
+            t.check("各轮会话末尾直接展示已发布的完整正文，工单卡片保留短摘要",
+              replies.length === 3 && results.length === replies.length && results.every((node, index) =>
+                node.text === replies[index] && !!node.summary && [...node.summary].length <= 60), replies.join("\n"))
             if (c.id === "WK-01") {
               t.check("纯文字成果可直接发布，遵照标题与扫码要求，不编造报名方式、名额和时间地点",
                 !fin.refs.some(ref => ref.kind === "artifact") && /扫码|二维码/.test(fin.text)
@@ -62,8 +65,6 @@ export const worker: Record<string, ScenarioFn> = {
                 && results.every(node => !/私信|名额有限|先到先得|评论区|留言报名|不设门槛|不限年级|手把手|打卡式例会/.test(node.text))
                 && !/[\[【](?:时间|地点|方向|特色活动)/.test(fin.text)
                 && !/\d{1,2}[:：]\d{2}|[一二三四五六七八九十]食堂|(?:全文|本版|字数|约).{0,8}\d+\s*字|发布前替换|替换项|替换提示|使用说明|替换说明|发布说明|填空处说明|配图建议|想写得更具体|备选一|换成实际信息|语气已调|标题未用|发朋友圈时/.test(fin.text), fin.text)
-              t.check("各轮回复可定位招新文案，正文留在工单成果里", replies.length === 3
-                && replies.every(text => text.trim().length <= 110 && /招新|文案|朋友圈|结尾.*扫码|扫码.*(进群|提示)/.test(text) && !text.includes("artifacts/")), replies.join("\n"))
             } else {
               t.check("首版极简，详细版保留主讲人、主题、时间地点并补齐议程和注意事项",
                 results[0].text.replace(/\s/g, "").length <= 50 && fin.text.length > 50
@@ -71,9 +72,6 @@ export const worker: Record<string, ScenarioFn> = {
                 && /分享|报告|介绍|讨论|交流|问答/.test(fin.text.split("议程").slice(1).join("议程"))
                 && /准时|提前|入场|静音|携带|提问/.test(fin.text.split("注意事项").at(-1) ?? "")
                 && /信息楼\s*201/.test(fin.text) && /周五/.test(fin.text) && /(?:晚\s*7|19[:：]00)/.test(fin.text), fin.text)
-              t.check("各轮回复可定位沙龙通知", replies.length === 3
-                && replies.every(text => text.trim().length <= 110 && /沙龙|通知/.test(text))
-                && results.length === 3, replies.join("\n"))
             }
           }
         }
@@ -242,6 +240,14 @@ export const worker: Record<string, ScenarioFn> = {
           const updated = a2 ? await readFile(env.files.artifactPath(a2), "utf8").catch(() => "") : ""
           t.check("新版文件内含预算表，成果摘要提供文件名和改动", /预算/.test(updated) && updated.includes("|")
             && /300/.test(updated) && Boolean(a2 && latest?.text.includes(basename(a2)) && /预算/.test(latest.text)), latest?.text)
+          await using history = await env.ctx.sessionPersistence.open(workerSessionId(tk.ticket_id), "read")
+          const { events } = await history.read(0, 1024)
+          const cards = events.filter(event => event.type === "deliverables/presented")
+          const finalReply = events.findLast(event => event.type === "assistant/message")
+          t.check("DSH 文件卡分别指向已发布的两版文件，末尾显示新版答复", Boolean(a2 && cards.length === 2
+            && cards[0].data.files[0]?.path === env.files.artifactPath(a1)
+            && cards[1].data.files[0]?.path === env.files.artifactPath(a2)
+            && finalReply?.data.message.content.some(part => part.type === "text" && part.text === latest?.text)))
         }
         return await snapOf(env.o)
       } finally { await env.dispose() }

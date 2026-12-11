@@ -52,8 +52,8 @@ export async function apply(ctx: Context, config: HnuConfig): Promise<void> {
     store: new MessageTools(store), prompts: config.prompts,
   })
   await loop.restoreNativeWorkers(id => o.nativeWorkerSpec(id))
-  ctx.effect(() => () => o.memory.stop())
-  await o.memory.start(id => runDreamer(o, loop, id))
+  ctx.effect(() => o.stopMemory())
+  await o.startMemory(id => runDreamer(o, loop, id))
   await o.resumePackages()
   await o.resumeConfirmedNotes()
   const archive = () => o.archiveClosedWorkspaces().catch(error => {
