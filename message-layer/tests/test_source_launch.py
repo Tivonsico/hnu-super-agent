@@ -180,3 +180,33 @@ class SourceLaunchTest(unittest.TestCase):
         self.assertEqual(host.startup_status(), "ready")
         self.assertTrue(host.configured)
         self.assertEqual(action.call_count, 2)
+
+    def test_initial_ready_skips_starting_window_on_connect(self):
+        prepare = Mock()
+        identity = Mock(return_value=True)
+        host = ManagedExecutionHost("http://127.0.0.1:1234", "secret", prepare, identity, initial_ready=True)
+        self.assertTrue(host.configured)
+        self.assertEqual(host.startup_status(), "ready")
+        host.connect()
+        self.assertIsNone(host.worker)
+        prepare.assert_not_called()
+
+    def test_startup_workbench_refresh_and_collapsed_group_note_rules(self):
+        static_root = Path(__file__).resolve().parents[1] / "noticehub/web/web_static"
+        page = (static_root / "page.html").read_text(encoding="utf-8")
+        workbench = (static_root / "js/workbench.js").read_text(encoding="utf-8")
+        studio_css = (static_root / "studio/studio.css").read_text(encoding="utf-8")
+        self.assertIn(
+            "if (window.superdotWorkbench) window.superdotWorkbench.refresh().catch(function () {});",
+            page,
+        )
+        self.assertIn(
+            "if (tab === 'tasks' && oldTab !== 'tasks' && window.superdotWorkbench) window.superdotWorkbench.refresh().catch(function () {});",
+            page,
+        )
+        self.assertIn("if (tab === 'settings' && oldTab !== 'settings') { loadSettings(); ensureQqSetup(); }", page)
+        self.assertIn("scheduleStartupRetry();", workbench)
+        self.assertIn(
+            "html[data-studio=magnets] #tab-settings:not(.mag-searching) .settings-group:has(.mag-folder-button):not(.mag-expanded)>:is(.settings-group-body,.settings-group-note){display:none}",
+            studio_css,
+        )

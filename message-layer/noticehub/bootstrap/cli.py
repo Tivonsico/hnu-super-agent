@@ -112,7 +112,7 @@ def command_run(args: argparse.Namespace) -> int:
             token = TaskWebServer.resolve_token(settings, service.store)
 
             from noticehub.execution.managed import ManagedExecutionHost
-            from noticehub.execution.runtime import runtime_ready
+            from noticehub.execution.runtime import _save_callback_token, runtime_ready
 
             runtime = runtime_directory()
 
@@ -128,7 +128,14 @@ def command_run(args: argparse.Namespace) -> int:
                                          execution_token=settings.execution_token, web_token=token)
 
             Path(settings.execution_data_root).mkdir(parents=True, exist_ok=True)
-            managed = ManagedExecutionHost(settings.execution_url, settings.execution_token, prepare, ready)
+            already_ready = ready()
+            if already_ready:
+                runtime.mkdir(parents=True, exist_ok=True, mode=0o700)
+                _save_callback_token(runtime, token or os.environ.get("NOTICEHUB_WEB_TOKEN", ""))
+            managed = ManagedExecutionHost(
+                settings.execution_url, settings.execution_token, prepare, ready,
+                initial_ready=already_ready,
+            )
             service.execution = service.package_watchdog.execution = managed
             managed.connect()
         if standard_profile and not path.exists():

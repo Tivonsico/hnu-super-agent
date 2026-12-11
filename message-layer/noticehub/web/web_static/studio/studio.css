@@ -273,7 +273,8 @@ html[data-studio=magnets] .mag-folder-button[aria-expanded=true]::after{content:
 [data-group=system] .mag-file-symbol{border:0;background:repeating-linear-gradient(to bottom,transparent 0 3px,currentColor 3px 5px,transparent 5px 9px)}
 [data-group=system] .mag-file-symbol::before{width:4px;height:6px;background:currentColor;top:2px;left:5px;box-shadow:12px 9px 0 currentColor,0 18px 0 currentColor}
 html[data-studio=magnets] #tab-settings .settings-group:has(.mag-folder-button)>.settings-category-title{display:none}
-html[data-studio=magnets] #tab-settings:not(.mag-searching) .settings-group:has(.mag-folder-button):not(.mag-expanded)>.settings-group-body{display:none}
+html[data-studio=magnets] #tab-settings:not(.mag-searching) .settings-group:has(.mag-folder-button):not(.mag-expanded)>:is(.settings-group-body,.settings-group-note){display:none}
+html[data-studio=magnets] #tab-settings .settings-group>.settings-group-note{color:#4c5241}
 html[data-studio=magnets] #tab-settings :is(.mag-expanded,.settings-group:focus-within):has(.settings-group-body :focus-visible){outline:0}
 html[data-studio=magnets] #tab-settings>.settings-group.mag-expanded,
 html[data-studio=magnets] #tab-settings.mag-searching>.settings-group{grid-column:1/-1}
