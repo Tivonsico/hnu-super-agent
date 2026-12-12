@@ -113,9 +113,11 @@ test("appendTicketNote：成果须在 workspace/artifacts", async t => {
   assert.deepEqual((await s.notices.list("pending")).map(n => n.content), ["0"])
   await append.execute({ ticket_id: "B", node: { node_id: "B/need", kind: "blocked", text: "缺少原始数据",
     refs: [{ kind: "package", id: "pkg-017" }] } })
-  assert.deepEqual(await append.execute({ ticket_id: "B", node: { node_id: "B/repeated", kind: "blocked", text: "缺少原始数据", refs: [] } }),
+  assert.deepEqual(await append.execute({ ticket_id: "B", node: { node_id: "B/repeated", kind: "blocked", text: "缺少原始数据。", refs: [] } }),
     { code: "REPLAYED", node_id: "B/need" })
   assert.deepEqual((await s.tickets.ticket("B"))?.review.blocked_node_ids, ["B/need"])
+  assert.equal((await append.execute({ ticket_id: "B", node: { node_id: "B/ask", kind: "blocked",
+    text: "已读背景。".repeat(15) + "你负责哪道题？", refs: [] } }) as { code: string }).code, "INVALID_INPUT")
   assert.equal((await deliver.execute({ node_id: "B/7", content: "待填" }) as { code: string }).code, "CONFLICT")
   await append.execute({ ticket_id: "B", node: { node_id: "B/unblocked", kind: "unblocked",
     text: "已取得数据", refs: [{ kind: "node", id: "B/need" }] } })

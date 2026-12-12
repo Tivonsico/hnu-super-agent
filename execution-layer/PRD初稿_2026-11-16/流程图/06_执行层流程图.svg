@@ -2543,6 +2543,7 @@
             "code": {
               "const": "OK"
             },
+            "next_offset": { "type": ["integer", "null"], "minimum": 0 },
             "items": {
               "type": "array",
               "items": {
@@ -2916,6 +2917,7 @@
             "code": {
               "const": "OK"
             },
+            "next_offset": { "type": ["integer", "null"], "minimum": 0 },
             "items": {
               "type": "array",
               "items": {
@@ -3682,14 +3684,25 @@
           ],
           "additionalProperties": false
         },
+        "TicketListQuery": {
+          "type": "object",
+          "properties": {
+            "limit": { "type": "integer", "minimum": 1 },
+            "offset": { "type": "integer", "minimum": 0, "default": 0 }
+          },
+          "dependentRequired": { "offset": ["limit"] },
+          "additionalProperties": false
+        },
         "NotificationQuery": {
           "type": "object",
           "properties": {
+            "limit": { "$ref": "#/$defs/TicketListQuery/properties/limit" },
+            "offset": { "$ref": "#/$defs/TicketListQuery/properties/offset" },
             "state": {
               "$ref": "#/$defs/NotificationState"
             }
           },
-          "required": [],
+          "dependentRequired": { "offset": ["limit"] },
           "additionalProperties": false,
           "description": "不传 state 返回全部。前台固定查询 pending。"
         },
@@ -4810,7 +4823,7 @@
           "notice_list",
           "handled_list"
         ],
-        "rules": "可查 pending、handled 或全部。所有 pending 从创建起持续挂在前台，离开页面、刷新或重启后仍可找回。查询和展示均无副作用。",
+        "rules": "可查 pending、handled 或全部。先筛选和去重，再按可选的 limit、offset 分页，分页时返回 next_offset，末页为 null。所有 pending 从创建起持续挂在前台，离开页面、刷新或重启后仍可找回。查询和展示均无副作用。",
         "scope": "service"
       },
       "handleNotification": {
@@ -4887,7 +4900,7 @@
         "location": "GET /api/tickets/{id}；GET /api/tickets",
         "caller": "前端",
         "receiver": "前端宿主 / 工单视图",
-        "request": "路径中的工单 ID",
+        "request": "路径中的工单 ID 或列表参数 TicketListQuery",
         "response": "TicketRead | TicketList",
         "examples": [
           "ticket_get",
@@ -4895,7 +4908,7 @@
           "list",
           "empty_tickets"
         ],
-        "rules": "前端宿主直接读取并解析已提交 JSONL。单张返回 TicketRead，全量返回 TicketList，含隐藏工单。刷新只读。"
+        "rules": "前端宿主直接读取并解析已提交 JSONL。单张返回 TicketRead。列表返回 TicketList，含隐藏工单，跳过损坏的工单并告警。可用 limit、offset 分页，分页时返回 next_offset，末页为 null。刷新只读。"
       },
       "read": {
         "scope": "dsh",
@@ -7647,6 +7660,11 @@
       "ignore": {
         "tool": "ignorePackage",
         "action": "保存忽略决定后结束本轮"
+      },
+      "review": {
+        "tool": "recordNotification",
+        "edges": ["out-router-notify", "notice-receipt-router"],
+        "action": "先保存待确认决定，再发布 ROUTE_REVIEW。重启沿用原通知编号。"
       },
       "userMerge": {
         "tool": "mergeTickets",

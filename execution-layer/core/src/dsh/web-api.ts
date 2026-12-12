@@ -38,7 +38,8 @@ async function respond(http: Http, req: IncomingMessage, executionToken?: string
     const [, prefix, ...path] = url.pathname.split("/")
     if (prefix !== "api") return missing
     segments = path.map(decodeURIComponent)
-    if (segments[0] === "notifications" && segments.length === 1 && url.searchParams.getAll("state").length > 1)
+    if (segments.length === 1 && ["tickets", "notifications"].includes(segments[0]) &&
+        ["state", "offset", "limit"].some(key => url.searchParams.getAll(key).length > 1))
       return invalid
     query = Object.fromEntries(url.searchParams)
     if (method === "POST") {

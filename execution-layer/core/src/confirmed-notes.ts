@@ -140,7 +140,11 @@ export class ConfirmedNotes {
       ])
       if ([...packages, batch].some(result => result.code === "STORE_UNAVAILABLE"))
         throw new Error("confirmed Note evidence unavailable")
-      const originals = [...new Map([...packages, batch].flatMap(result => result.code === "OK" ? result.records : [])
+      // 原件批读不带包内角色，同一消息以包内记录为准，避免把 history 当作本次输入。
+      const packaged = packages.flatMap(result => result.code === "OK" ? result.records : [])
+      const packagedIds = new Set(packaged.map(record => record.ref.id))
+      const direct = batch.code === "OK" ? batch.records.filter(record => !packagedIds.has(record.ref.id)) : []
+      const originals = [...new Map([...packaged, ...direct]
         .filter(record => record.type === "text" && record.package_role !== "history" && record.sender_is_confirmed_user === true
           && compareTimestamps(record.sent_at, confirm.created_at) <= 0)
         .map(record => [record.ref.id, { kind: "message" as const, id: record.ref.id, text: record.content, sent_at: record.sent_at }])).values()]

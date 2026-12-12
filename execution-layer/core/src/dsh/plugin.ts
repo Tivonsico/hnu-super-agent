@@ -1,6 +1,6 @@
 // HNU 执行层 Cordis 插件：把执行宿主挂到 DSH。消息层与数据库由外部注入或配置。
 import type { Context } from "@deepseek-ai/cordis"
-import type { IncomingMessage, ServerResponse } from "node:http"
+import type { IncomingMessage, RequestListener, ServerResponse } from "node:http"
 import { apply as installSessionLink } from "./session-link.mjs"
 import { installSessionDirectory } from "./session-directory.mjs"
 import { installNativeInput } from "./native-input.ts"
@@ -12,6 +12,7 @@ import { Orchestrator } from "../orchestrator.ts"
 import { Http } from "../http.ts"
 import { serveExecutionApi } from "./web-api.ts"
 import { DshAgentLoop } from "./loop.ts"
+import { workbenchModel } from "./workbench-model.ts"
 import { installPresets } from "./presets.ts"
 import type { MessageStore } from "../ports.ts"
 import type { Prompts } from "../orchestrator.ts"
@@ -21,13 +22,19 @@ import { ID } from "../ids.ts"
 export type HnuConfig = { superdot: string; store?: MessageStore; messageServiceUrl?: string; executionToken?: string; webToken?: string; prompts?: Prompts }
 
 export const name = "hnu-execution"
-export const inject = ["agents", "sessionPersistence", "tools", "systemPrompt", "webServer", "connection", "workspaceRegistry", "sessionTitle", "sessionProjectionCache"]
+export const inject = ["agents", "llm", "sessionPersistence", "tools", "systemPrompt", "webServer", "connection", "workspaceRegistry", "sessionTitle", "sessionProjectionCache"]
 
-export async function apply(ctx: Context, config: HnuConfig): Promise<void> {
+type ExecutionHost = Context & {
+  webServer: { register(route: { kind: "exact" | "prefix"; path: string; handler: RequestListener }): () => void }
+}
+
+export async function apply(ctx: ExecutionHost, config: HnuConfig): Promise<void> {
   await installPresets(ctx)
   await installSessionDirectory(ctx, config.superdot)
   installSessionLink(ctx, config)
-  const messageOrigin = new URL(config.messageServiceUrl ?? process.env.SUPERDOT_MESSAGE_SERVICE_URL ?? "http://127.0.0.1:8766").origin
+  const configuredUrl = config.messageServiceUrl ?? process.env.SUPERDOT_MESSAGE_SERVICE_URL
+  const messageUrl = configuredUrl ?? "http://127.0.0.1:8766"
+  const messageOrigin = new URL(messageUrl).origin
   ctx.effect(() => ctx.webServer.register({
     kind: "exact", path: "/superdot-workbench",
     handler(req: IncomingMessage, res: ServerResponse) {
@@ -39,17 +46,16 @@ export async function apply(ctx: Context, config: HnuConfig): Promise<void> {
   }))
   const files = new Files(config.superdot)
   installNativeInput(ctx, files)
-  const store = config.store ?? new HttpMessageStore(
-    config.messageServiceUrl ?? process.env.SUPERDOT_MESSAGE_SERVICE_URL ?? "http://127.0.0.1:8766",
-    config.executionToken ?? process.env.NOTICEHUB_EXECUTION_TOKEN,
-    config.webToken ?? process.env.NOTICEHUB_WEB_TOKEN,
-    process.env.SUPERDOT_CALLBACK_TOKEN_FILE,
-  )
+  const workbench = new HttpMessageStore(messageUrl, config.executionToken ?? process.env.NOTICEHUB_EXECUTION_TOKEN,
+    config.webToken ?? process.env.NOTICEHUB_WEB_TOKEN, process.env.SUPERDOT_CALLBACK_TOKEN_FILE)
+  // 受管宿主由消息层管理；仅注入本地 store 时不访问默认工作台。
   const model = process.env.HNU_EXECUTION_MODEL
-  const loop = new DshAgentLoop(ctx, model ? { provider: "deepseek-official", model } : {})
+  const loop = new DshAgentLoop(ctx, process.env.SUPERDOT_RUNTIME_ID || (config.store && !configuredUrl)
+    ? (model ? { provider: "deepseek-official", model } : {})
+    : () => workbenchModel(ctx, workbench))
   const o = new Orchestrator({
     superdot: config.superdot, files, loop,
-    store: new MessageTools(store), prompts: config.prompts,
+    store: new MessageTools(config.store ?? workbench), prompts: config.prompts,
   })
   ctx.effect(() => async () => {
     const stopped = Promise.all([o.stopPackages(), o.stopConfirmedNotes(), o.stopMemory()])

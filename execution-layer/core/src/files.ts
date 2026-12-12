@@ -7,9 +7,9 @@ import { isDeepStrictEqual } from "node:util"
 import { ID, workerSessionId } from "./ids.ts"
 import type { CommitAck, MergeTicketsArgs } from "./io.ts"
 import { KeyedSerial } from "./serial.ts"
-import { reviewNodes, ticketVisibility } from "./tickets.ts"
+import { questionText, reviewNodes, ticketVisibility } from "./tickets.ts"
 import type { Node, Note, StoreError, Ticket, TicketHeader } from "./types.ts"
-import { artifactName, isNote, validTimestamp } from "./validate.ts"
+import { artifactName, evidenceRef, isNote, validTimestamp } from "./validate.ts"
 
 export { ID } from "./ids.ts"
 
@@ -204,7 +204,7 @@ export class Files {
           !validTimestamp(header.created_at) ||
           nodes.some(node => !node || typeof node.node_id !== "string" || typeof node.kind !== "string" ||
             typeof node.text !== "string" || !validTimestamp(node.created_at) || !Array.isArray(node.refs) ||
-            node.refs.some(ref => !ref || typeof ref.kind !== "string" || typeof ref.id !== "string")))
+            (node.summary !== undefined && typeof node.summary !== "string") || node.refs.some((ref: unknown) => !evidenceRef(ref))))
         throw new CorruptTicket(id)
       return lines as [TicketHeader, ...Node[]]
     } catch (error) {
@@ -256,7 +256,9 @@ export class Files {
   async appendTicketNode(args: AppendTicketNodeArgs): Promise<CommitAck | WriteError> {
     const { ticket_id, node } = args
     if (typeof ticket_id !== "string" || !ID.test(ticket_id) || typeof node?.node_id !== "string" ||
-        !node.node_id.startsWith(ticket_id + "/") || typeof node.text !== "string" || !node.text.trim() || !Array.isArray(node.refs))
+        !node.node_id.startsWith(ticket_id + "/") || typeof node.text !== "string" || !node.text.trim() || !Array.isArray(node.refs) ||
+        node.refs.some(ref => !evidenceRef(ref)) ||
+        (node.summary !== undefined && (typeof node.summary !== "string" || !node.summary.trim() || [...node.summary].length > 60)))
       return { code: "INVALID_INPUT" }
     try { return await this.writes.run(ticket_id, () => this.appendNode(args)) }
     catch (err) {
@@ -286,7 +288,7 @@ export class Files {
       const { blocked_node_ids } = reviewNodes(old)
       const attachments = attachmentIds(node)
       const previous = old.find(previous => blocked_node_ids.includes(previous.node_id) &&
-        previous.text.trim() === node.text.trim() && isDeepStrictEqual(attachmentIds(previous), attachments))
+        questionText(previous.text) === questionText(node.text) && isDeepStrictEqual(attachmentIds(previous), attachments))
       if (previous) return { code: "REPLAYED", node_id: previous.node_id }
     }
     if (!hit && requireUnblocked) {

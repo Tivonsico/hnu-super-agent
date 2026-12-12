@@ -137,10 +137,15 @@ export const notices: Record<string, ScenarioFn> = {
       try {
         await tracedHttp(env.http, t, "watchdog", "POST", "/router/notify", { package_ref: { id: pkg } })
         await env.o.waitForPackageWork()
-        for (let i = 0; i < 2; i++) {
-          const dlN = (await env.o.listNotifications("pending")).find(n => n.code === "INPUT_NEEDED" && n.options?.some(o => o.value === "allow"))
-          if (!dlN) break
-          await tracedHttp(env.http, t, "user", "POST", `/notifications/${dlN.id}/handle`, { answer: "allow" })
+        const approvals = (await env.o.listNotifications("pending")).filter(n => n.options?.some(o => o.value === "allow"))
+        const [notice] = approvals
+        const blocked = (await env.o.listTickets())[0]?.nodes.find(n => n.node_id === notice?.node_id)
+        t.check("只为未下载的报名表申请一次许可", approvals.length === 1 && notice.code === "INPUT_NEEDED" &&
+          blocked?.refs.filter(r => r.kind === "attachment").map(r => r.id).join() === "raw-m-f2")
+        if (notice) {
+          const accepted = await tracedHttp(env.http, t, "user", "POST", `/notifications/${notice.id}/handle`, { answer: "allow" })
+          t.check("授权后异步处理", accepted.status === 202)
+          await env.o.waitForPackageWork()
         }
         const out = resultText((await env.o.listTickets())[0])
         t.check("汇总两文件输出主题与人数", matchPattern(out, mA) && matchPattern(out, mB), out.slice(0, 140))

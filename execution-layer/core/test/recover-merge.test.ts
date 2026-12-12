@@ -56,6 +56,30 @@ test("Router 收到建单回执后退出，重启直接交付已保存的原输�
   assert.deepEqual(ticket.package_refs, [{ id: pkg }])
 })
 
+for (const stage of ["前", "后"]) test(`Router 发布待确认通知${stage}中断，重启仍等待原答复`, async t => {
+  const dot = await fixture()
+  t.after(() => fs.rm(dot, { recursive: true, force: true }))
+  const sent = Promise.withResolvers<void>()
+  const first = start(dot, { router: [async ({ tool }) => {
+    await tool("recordNotification", { notification_id: "check", code: "ROUTE_REVIEW", content: "要接下这项任务吗？",
+      occurred_at: "2026-12-08T10:00:00Z", package_ref: { id: "qq" } })
+    sent.resolve()
+    throw new Error("中断")
+  }] })
+  await first.o.notify({ id: "qq" })
+  await sent.promise
+  await first.o.stopPackages()
+  if (stage === "前") await fs.rm(join(dot, "host", "notice", "check.json"))
+  const { o, loop } = start(dot, {})
+  await o.resumePackages()
+  await o.waitForPackageWork()
+  assert.equal(loop.deliveries.length, 0)
+  assert.deepEqual(await o.packageStatus(["qq"]), { qq: "pending" })
+  assert.deepEqual((await o.listNotifications("pending")).map(n => n.id), ["check"])
+  await o.handleNotification("check", "ignore")
+  assert.deepEqual(await o.packageStatus(["qq"]), { qq: "ignored" })
+})
+
 test("待派工输入未落盘时 Router 收到失败，原建单可重试", async t => {
   const dot = await fixture()
   const pkg = "sealed-2", tid = newTicketId(pkg)

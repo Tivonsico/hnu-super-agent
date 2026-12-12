@@ -1,6 +1,6 @@
 // AgentLoop 的 DSH 实现：把执行层的 AgentSpec 映射到真实的 DSH Agent 生命周期。
 // 工具注册、提示词段、工具名限制都在 setup 内完成，投递复用 DSSA 的幂等做法。
-import { join } from "node:path"
+import { basename, join } from "node:path"
 import { setTimeout } from "node:timers/promises"
 import type { Context } from "@deepseek-ai/cordis"
 import type { Agent as DshAgent, AgentHandle } from "@deepseek-ai/dsh-agent"
@@ -8,6 +8,8 @@ import { createAssistantMessage, createUserMessage, freezeMessage, MessageId, ty
 import { SessionId } from "@deepseek-ai/dsh-session"
 import type { SessionEvent } from "@deepseek-ai/dsh-session"
 import type {} from "@deepseek-ai/dsh-session-persistence"
+import type {} from "@deepseek-ai/dsh-tools"
+import type { JsonValue } from "@deepseek-ai/dsh-util-values"
 import {
   contextUpdate, escapeProtocolTags, finishGuidance, toolCompletion, turnInstruction, turnParts, type SlotDigests,
 } from "../context.ts"
@@ -33,7 +35,7 @@ declare module "@deepseek-ai/dsh-session/types" {
   }
 }
 
-const msgId = (requestId: string): string => MessageId(`hnu-exec:${requestId}`)
+const msgId = (requestId: string) => MessageId(`hnu-exec:${requestId}`)
 function retainedSlotDigests(session: DshAgent["session"]): SlotDigests {
   const digests: SlotDigests = {}
   for (const seq of session.surface.nodes) {
@@ -89,8 +91,8 @@ export class DshAgentLoop implements AgentLoop {
   private installed = new WeakMap<object, Installation>()
   private stopping = false
   private ctx: Context
-  private model: ModelChoice
-  constructor(ctx: Context, model: ModelChoice = {}) { this.ctx = ctx; this.model = model }
+  private model: ModelChoice | (() => Promise<ModelChoice>)
+  constructor(ctx: Context, model: ModelChoice | (() => Promise<ModelChoice>) = {}) { this.ctx = ctx; this.model = model }
 
   stop(): void {
     this.stopping = true
@@ -132,14 +134,16 @@ export class DshAgentLoop implements AgentLoop {
 
   async create(spec: AgentSpec): Promise<Agent> {
     if (this.stopping) throw new Error("执行宿主正在关闭")
+    const selection = typeof this.model === "function" ? await this.model() : this.model
+    if (this.stopping) throw new Error("执行宿主正在关闭")
     const base = spec.worker ?? spec
     const handle = await this.ctx.agents.create({
       sessionId: SessionId(spec.sessionId),
       meta: { cwd: spec.cwd, agentPreset: ROLE_PRESETS[base.role] },
-      agentOptions: this.model,
+      agentOptions: selection,
       setup: (_ctx, agent) => this.setup(agent, base),
     })
-    return this.wrap(handle, spec)
+    return this.wrap(handle, spec, selection)
   }
 
   async resume(spec: AgentSpec): Promise<Agent> {
@@ -157,7 +161,7 @@ export class DshAgentLoop implements AgentLoop {
   }
 
   async restoreNativeWorkers(resolveSpec: (id: string) => Promise<AgentSpec | undefined>): Promise<void> {
-    const restore = async (agent: DshAgent) => {
+    const restore = async (agent: DshAgent): Promise<undefined> => {
       if (this.installed.has(agent.ctx) || !agent.id.startsWith("worker-")) return
       const spec = await resolveSpec(agent.id)
       if (spec) await this.setup(agent, spec)
@@ -312,10 +316,13 @@ export class DshAgentLoop implements AgentLoop {
       output: { schema: {}, render: (_a, value) => {
         const { guidance } = toolCompletion(tool.name, value, finish)
         return [{ type: "text", text: [escapeProtocolTags(JSON.stringify(value)), guidance].filter(Boolean).join("\n\n") }]
-      }, presentationMeta: (_a, value) => {
+      }, presentationMeta: (_a, value): JsonValue => {
         if (tool.name !== "publishResult" || !toolCompletion(tool.name, value).terminal) return {}
         const { delivery, content, files } = value as { delivery?: string; content?: string; files?: { path: string }[] }
-        return { delivery: content ?? delivery ?? "", ...(files?.length ? { files } : {}) }
+        if (!files?.length) return { delivery: content ?? delivery ?? "" }
+        const caption = content && [...content].length <= 60 ? content : delivery || content || ""
+        const name = basename(files[0].path)
+        return { delivery: files.length === 1 && !caption.includes(name) ? `${name}：${caption}` : caption, files }
       } },
       execute: async (args, execution) => {
         const result = await tool.execute(args)
@@ -325,7 +332,7 @@ export class DshAgentLoop implements AgentLoop {
     })
   }
 
-  private wrap(handle: AgentHandle, spec: AgentSpec): Agent {
+  private wrap(handle: AgentHandle, spec: AgentSpec, selection: ModelChoice = typeof this.model === "function" ? {} : this.model): Agent {
     const loop = this
     const agent = handle.agent
     const ctx = this.ctx
@@ -333,7 +340,7 @@ export class DshAgentLoop implements AgentLoop {
     const phase = this.installed.get(agent.ctx)?.phase
     let noteMessageId: string | undefined
     let deliveredId: string | undefined
-    const { provider, model } = this.model
+    const { provider, model } = selection
     if (provider && model && !agent.session.requestHeader() &&
         !agent.session.snapshotEvents().some(event => event.type === "model/selection")) {
       agent.session.append("model/selection", { provider, model })
@@ -354,6 +361,8 @@ export class DshAgentLoop implements AgentLoop {
           id: msgId(requestId), role: "user", content: turnParts(spec, text),
           source: { kind: "hnu-exec", form: "relay" },
         })
+        // DSH 恢复收件箱不会自动开轮。移出未入历史的同键旧项，再按原键唤醒。
+        if (agent.status === "idle") agent.inbox.remove(message.id)
         if (mode === "steer") agent.steer(message); else agent.followup(message)
         await ctx.sessionPersistence.flush()
       },
@@ -421,7 +430,7 @@ function presentDelivery(agent: DshAgent, turn: number): void {
   const lastStep = events.findLast(event => event.type === "step/end")
   const delivery = events.findLast(event => event.type === "tool/result" && !event.data.message.isError &&
     event.data.meta && typeof event.data.meta === "object" && "delivery" in event.data.meta)
-  if (!lastStep || !delivery || lastStep.data.step !== delivery.data.step) return
+  if (!lastStep || delivery?.type !== "tool/result" || lastStep.data.step !== delivery.data.step) return
   const { delivery: text, files } = delivery.data.meta as { delivery: string; files?: { path: string }[] }
   if (!text) return
   const session = agent.session
@@ -434,11 +443,11 @@ function presentDelivery(agent: DshAgent, turn: number): void {
   session.append("step/end", { turn, step })
 }
 
-// 幂等：同 requestId 已在历史或收件箱则不再投递。
+// 幂等：同 requestId 已在历史或正由运行中的 Agent 排队则不再投递。
 async function holds(ctx: Context, agent: DshAgent, requestId: string): Promise<boolean> {
   const id = msgId(requestId)
   const inInbox = [...agent.inbox.nextTurn, ...agent.inbox.nextStep].some((m: UserMessage) => m.id === id)
-  if (inInbox) return true
+  if (inInbox && agent.status === "running") return true
   await ctx.sessionPersistence.flush()
   await using handle = await ctx.sessionPersistence.open(agent.id, "read")
   for (let offset = 0; ;) {

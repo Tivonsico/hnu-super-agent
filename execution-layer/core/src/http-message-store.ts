@@ -47,6 +47,12 @@ export class HttpMessageStore implements MessageStore {
     return { status: 503, body: unavailable }
   }
 
+  async readModelSettings() {
+    const { status, body } = await this.request("/api/meta")
+    if (status !== 200 || !body.llm || typeof body.llm !== "object") throw new Error("无法读取工作台模型设置，请检查消息服务和访问凭证")
+    return body.llm as Record<string, unknown>
+  }
+
   async readPackage(id: string) {
     const reply = await this.request("/api/packages/" + encodeURIComponent(id))
     if (reply.status === 404 && reply.body.code === "REF_NOT_FOUND") return { code: "REF_NOT_FOUND" } as const

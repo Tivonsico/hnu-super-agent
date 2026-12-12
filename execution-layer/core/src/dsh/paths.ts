@@ -16,7 +16,7 @@ function inside(root: string, path: string): boolean {
 function canonical(path: string): string {
   try { return realpathSync.native(path) }
   catch (error) {
-    if (error.code !== "ENOENT") throw error
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
     const parent = dirname(path)
     if (parent === path) throw error
     const info = lstatSync(path, { throwIfNoEntry: false })

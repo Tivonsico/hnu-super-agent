@@ -7,6 +7,8 @@ import { ID } from "./ids.ts"
 type WriteErr = StoreError<"INVALID_INPUT" | "REF_NOT_FOUND" | "CONFLICT" | "STORE_UNAVAILABLE"> & { blocked_node_ids?: string[] }
 const nonEmpty = (s: unknown): s is string => typeof s === "string" && /\S/.test(s)
 
+export const questionText = (text: string) => text.trim().replace(/[。？?！!]+$/, "").trimEnd()
+
 export function ticketVisibility(nodes: Node[]): 0 | 1 {
   const change = nodes.findLast(node => ["stop", "merge_out", "resume"].includes(node.kind))
   return !change || change.kind === "resume" ? 1 : 0
@@ -115,7 +117,7 @@ export class Tickets {
     const out: Candidate[] = []
     for await (const t of this.files.readableTickets()) {
       if (t.description.visible === 1) out.push({
-        ticket_id: t.ticket_id, title: t.title, description: t.description,
+        ticket_id: t.ticket_id, title: t.title, description: { text: t.description.text, visible: 1 },
         latest_package_ref: t.package_refs.at(-1) ?? null,
         awaiting_result_confirmation: Boolean(t.review.result_node_id),
       })
