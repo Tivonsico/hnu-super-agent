@@ -4,7 +4,7 @@ import { ID, type Files } from "../../execution-layer/core/src/files.ts"
 import { MemoryEntries, memoryEntryKey, type MemoryEntrySelection } from "./memory-entries.ts"
 import type { EvidenceSelection, MemoryEdit, MemoryEntryRef, MemorySource, MemoryStateOperation, VerifiedMemoryEdit } from "./memory-types.ts"
 import type { NoteWithEvidence } from "./note-evidence.ts"
-import type { NotificationOutcome, OriginReceiptAck } from "../../execution-layer/core/src/io.ts"
+import type { NotificationOption, NotificationOutcome, OriginReceiptAck } from "../../execution-layer/core/src/io.ts"
 import type { Notifications } from "../../execution-layer/core/src/notifications.ts"
 import type { StoreError } from "../../execution-layer/core/src/types.ts"
 
@@ -56,6 +56,7 @@ type SavedReview = Review & {
   failure_reason?: string
   error_notice_count?: number
   remind_after?: string | null
+  dismissed?: boolean
 }
 type RequestResult = { code: "OK" | "REPLAYED"; notification_id: string | null } |
   StoreError<"INVALID_INPUT" | "CONFLICT" | "STORE_UNAVAILABLE">
@@ -70,6 +71,9 @@ type ReadEvidence = (noteId: string) => Promise<NoteWithEvidence | StoreError<"I
 
 const DEFAULT_DETERMINISTIC_DELAYS: readonly number[] = [2_000, 5_000]
 const DEFAULT_TRANSIENT_DELAYS: readonly number[] = [5_000, 15_000, 45_000]
+const RETRY_OPTION = { value: "retry", label: "重试本批整理" } as const
+const DISMISS_OPTION = { value: "dismiss", label: "暂不重试，关闭提醒" } as const
+const DREAMER_ERROR_OPTIONS: readonly NotificationOption[] = [RETRY_OPTION, DISMISS_OPTION]
 
 const submittedEdits = (submission: VerifiedMemoryEdit[]): MemoryEdit[] =>
   submission.map(({ sources, history_sources, ...edit }) => edit)
@@ -209,11 +213,12 @@ export class MemoryReviews {
       const active = reviews.find(review => review.state === "confirmed" && review.submission)
       const saved = await this.entries.saveUserMemory(expected, markdown, active?.notification_id)
       if (saved.code === "OK" && Buffer.byteLength(markdown) < Buffer.byteLength(expected)) {
-        const oversized = reviews.find(review =>
-          review.state === "failed" && review.last_failure === "MEMORY_TOO_LARGE" && review.submission)
-        if (oversized) {
-          await this.serialize(() => this.reopenFailedReview(oversized.notification_id))
-        }
+        await this.serialize(async () => {
+          const current = await this.files.listRecords<SavedReview>("memory-review")
+          const oversized = current.find(review =>
+            review.state === "failed" && review.last_failure === "MEMORY_TOO_LARGE" && Boolean(review.submission) && !review.dismissed)
+          if (oversized) await this.reopenFailedReview(oversized.notification_id)
+        })
       }
       return saved
     } catch { return { code: "STORE_UNAVAILABLE" } as const }
@@ -427,14 +432,15 @@ export class MemoryReviews {
     const noticeId = `dreamer-error-${reviewId}-${ordinal}`
     await this.files.putRecord("dreamer-error-review", noticeId, { review_id: reviewId })
     const content = code === "MEMORY_TOO_LARGE"
-      ? "长期记忆整理已暂停：写入整理结果会超出记忆大小上限。请先在「用户记忆」中精简正文，再处理本通知重试。"
-      : `长期记忆整理多次失败已暂停（${code}：${reason}）。处理本通知可手动重试本批整理。`
+      ? `长期记忆整理已暂停：写入整理结果会超出记忆大小上限。请先在「记忆管理」中精简正文，再选择「${RETRY_OPTION.label}」，或选择「${DISMISS_OPTION.label}」。`
+      : `长期记忆整理多次失败已暂停（${code}：${reason}）。可选择「${RETRY_OPTION.label}」恢复，或选择「${DISMISS_OPTION.label}」。`
     const recorded = await this.notices.record({
       notification_id: noticeId,
       origin: "Dreamer",
       code: "ERROR",
       content,
       occurred_at: this.clock(),
+      options: [...DREAMER_ERROR_OPTIONS],
     })
     if (recorded.code !== "OK" && recorded.code !== "REPLAYED") {
       console.warn("无法登记 Dreamer 失败通知", noticeId, recorded.code)
@@ -445,9 +451,22 @@ export class MemoryReviews {
     return this.serialize(async () => {
       const link = await this.files.getRecord<{ review_id: string }>("dreamer-error-review", outcome.notification_id)
       if (!link) return { code: "OK" }
-      const reopened = await this.reopenFailedReview(link.review_id)
-      return reopened ? { code: "OK", accepted: true } : { code: "OK" }
+      if (outcome.answer === DISMISS_OPTION.value) {
+        await this.dismissFailedReview(link.review_id)
+        return { code: "OK" }
+      }
+      if (outcome.answer === RETRY_OPTION.value || outcome.answer === undefined) {
+        const reopened = await this.reopenFailedReview(link.review_id)
+        return reopened ? { code: "OK", accepted: true } : { code: "OK" }
+      }
+      throw new Error(`未知的 Dreamer 失败通知答复：${outcome.answer}`)
     })
+  }
+
+  private async dismissFailedReview(reviewId: string): Promise<void> {
+    const review = await this.files.getRecord<SavedReview>("memory-review", reviewId)
+    if (!review || review.state !== "failed" || review.dismissed) return
+    await this.files.putRecord("memory-review", reviewId, { ...review, dismissed: true })
   }
 
   retryMemoryReview({ notification_id }: { notification_id: string }): Promise<RetryResult> {
@@ -470,7 +489,7 @@ export class MemoryReviews {
   private async reopenFailedReview(reviewId: string): Promise<boolean> {
     const review = await this.files.getRecord<SavedReview>("memory-review", reviewId)
     if (!review || review.state !== "failed") return false
-    const { last_failure: _lf, failure_reason: _fr, ...base } = review
+    const { last_failure: _lf, failure_reason: _fr, dismissed: _dismissed, ...base } = review
     const reopened: SavedReview = { ...base, state: "confirmed", attempt: 0 }
     await this.files.putRecord("memory-review", reviewId, reopened)
     if (this.lifecycle === "running" && !this.reviewTask) this.launchReview(reopened)
