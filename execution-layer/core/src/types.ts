@@ -23,11 +23,13 @@ export type RawRecord = {
   | { type: "text" }
   | { type: "file"; download_state: "NOT_DOWNLOADED" | "DOWNLOADED" | "UNAVAILABLE" }
 )
-export type RawBatch = { code: "OK"; records: RawRecord[]; missing_refs: Ref[]; context_package_refs?: string[] }
+export type RawBatch = { code: "OK"; records: RawRecord[]; missing_refs: Ref[]; degraded_refs?: Ref[]; context_package_refs?: string[] }
 
 // —— 证据引用 ——
+export type MessageRef = { kind: "message"; id: string }
 export type EvidenceRef =
-  | { kind: "package" | "message" | "attachment" | "artifact" | "ticket" | "node" | "note" | "operation"; id: string }
+  | MessageRef
+  | { kind: "package" | "attachment" | "artifact" | "ticket" | "node" | "note" | "operation"; id: string }
   | { kind: "session"; id: string; role: "router" | "worker" }
 
 // —— 工单 ——

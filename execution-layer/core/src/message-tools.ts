@@ -42,7 +42,7 @@ export class MessageTools {
     if (!Array.isArray(args.raw_ids) || !args.raw_ids.every(nonEmpty)) return { code: "INVALID_INPUT" }
     if (args.raw_ids.length === 0) return { code: "OK", records: [], missing_refs: [] }
     const res = await this.store.readRawInBatch(args.raw_ids)
-    return res.code === "OK" ? orderBatch(confirmedFrontend(res).records, args.raw_ids) : res
+    return res.code === "OK" ? confirmedFrontend({ ...res, ...orderBatch(res.records, args.raw_ids) }) : res
   }
 
   async askDownloadFile(args: { raw_id: string }, authorized = true): Promise<string | StoreError<"INVALID_INPUT" | "AUTHORIZATION_REQUIRED" | "REF_NOT_FOUND" | "CONFLICT" | "STORE_UNAVAILABLE">> {

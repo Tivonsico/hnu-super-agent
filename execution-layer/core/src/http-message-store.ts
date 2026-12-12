@@ -1,17 +1,20 @@
 import { readFile } from "node:fs/promises"
 import { isAbsolute } from "node:path"
 import type { MessageStore } from "./ports.ts"
-import type { RawBatch } from "./types.ts"
+import type { RawBatch, Ref } from "./types.ts"
 
 const unavailable = { code: "STORE_UNAVAILABLE" } as const
 type Reply = { body: Record<string, unknown>; status: number }
+const isRefs = (value: unknown): value is Ref[] =>
+  Array.isArray(value) && value.every(r => typeof r?.id === "string" && r.id.trim())
 
 function batch({ body, status }: Reply): RawBatch | typeof unavailable | { code: "INVALID_INPUT" } {
   if (status === 400 && body.code === "INVALID_INPUT") return { code: "INVALID_INPUT" }
-  if (status !== 200 || body.code !== "OK" || !Array.isArray(body.records) || !Array.isArray(body.missing_refs)) return unavailable
-  if (!body.records.every(r => r && typeof r.ref?.id === "string" && typeof r.sent_at === "string") ||
-      !body.missing_refs.every(r => r && typeof r.id === "string")) return unavailable
-  return { code: "OK", records: body.records, missing_refs: body.missing_refs }
+  const { records, missing_refs, degraded_refs } = body
+  if (status !== 200 || body.code !== "OK" || !Array.isArray(records) ||
+      !records.every(r => typeof r?.ref?.id === "string" && typeof r.sent_at === "string") ||
+      !isRefs(missing_refs) || (degraded_refs !== undefined && !isRefs(degraded_refs))) return unavailable
+  return { code: "OK", records, missing_refs, ...(degraded_refs && { degraded_refs }) }
 }
 
 export class HttpMessageStore implements MessageStore {

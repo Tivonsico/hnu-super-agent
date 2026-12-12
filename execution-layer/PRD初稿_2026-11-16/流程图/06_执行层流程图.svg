@@ -3622,6 +3622,14 @@
               },
               "uniqueItems": true
             },
+            "degraded_refs": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Ref"
+              },
+              "uniqueItems": true,
+              "description": "原件已返回，但正文或附件尚未读全。使用同一原件 ID 重读。"
+            },
             "context_package_refs": {
               "type": "array",
               "items": {

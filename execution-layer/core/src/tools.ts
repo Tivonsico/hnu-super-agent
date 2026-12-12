@@ -7,8 +7,8 @@ import type { Notifications } from "./notifications.ts"
 import type { readNoteWithEvidence } from "./confirmed-note-evidence.ts"
 import type { Tickets } from "./tickets.ts"
 import type { Tool } from "./ports.ts"
-import type { AppendTicketNoteArgs, Notification } from "./io.ts"
-import type { Ticket } from "./types.ts"
+import type { AppendTicketNoteArgs, CreateTicketArgs, Notification } from "./io.ts"
+import type { MessageRef, RawBatch, RawRecord, Ticket } from "./types.ts"
 import { checkAppend, checkCreate, checkMerge, explain, isFileName, validTimestamp } from "./validate.ts"
 
 const str = { type: "string", minLength: 1, pattern: "\\S" }
@@ -28,15 +28,15 @@ export type WorkerCtx = {
   readNoteWithEvidence(noteId: string): ReturnType<typeof readNoteWithEvidence>
 }
 
-const readPackage = (ctx: { msg: MessageTools }): Tool => ({
+const readPackage = (read: (args: { package_id: string }) => Promise<unknown>): Tool => ({
   name: "readPackage",
-  description: "按包 ID 读取原文和附件。package_role 区分触发消息、后续消息和历史上下文。context_package_refs 可用于核对历史包与候选工单的关系。",
+  description: "按包 ID 读取原文和附件。package_role 区分触发消息、后续消息和历史上下文。context_package_refs 可用于核对历史包与候选工单的关系。degraded_refs 中的原件正文不全，按原 ID 用 readRawInBatch 重读。",
   parameters: obj({ package_id: str }, ["package_id"]),
-  execute: a => ctx.msg.readPackage(a as { package_id: string }),
+  execute: a => read(a as { package_id: string }),
 })
 const readRawInBatch = (ctx: { msg: MessageTools }): Tool => ({
   name: "readRawInBatch",
-  description: "按原件 ID 批量读取记录，按发送时刻升序返回，缺失项单列。",
+  description: "按原件 ID 批量读取记录，按发送时刻升序返回。missing_refs 表示未找到，degraded_refs 表示已找到但正文仍不完整。",
   parameters: obj({ raw_ids: { type: "array", items: str } }, ["raw_ids"]),
   execute: a => ctx.msg.readRawInBatch(a as { raw_ids: string[] }),
 })
@@ -81,9 +81,27 @@ const recordNotification = (ctx: RouterCtx | WorkerCtx, origin: string, delivere
   },
 })
 
+function packageInput(batch: RawBatch) {
+  const degraded = new Set(batch.degraded_refs?.map(ref => ref.id))
+  const originals: MessageRef[] = []
+  const complete: RawRecord[] = []
+  for (const record of batch.records) {
+    if (record.package_role === "history") continue
+    if (degraded.has(record.ref.id)) originals.push({ kind: "message", id: record.ref.id })
+    else complete.push(record)
+  }
+  return { originals, complete }
+}
+
 export function routerTools(ctx: RouterCtx): Tool[] {
+  let originals: MessageRef[] = []
   return [
-    readPackage(ctx), readRawInBatch(ctx),
+    readPackage(async args => {
+      const batch = await ctx.msg.readPackage(args)
+      if (args.package_id === ctx.packageId && batch.code === "OK") originals = packageInput(batch).originals
+      return batch
+    }),
+    readRawInBatch(ctx),
     {
       name: "readCandidateTickets",
       description: "列出全部可见工单的标题、简述与最近消息包引用，供判断新建或归入。",
@@ -100,13 +118,14 @@ export function routerTools(ctx: RouterCtx): Tool[] {
         requirement: { ...str, description: "来自原消息的任务要求、时间与约束。" },
       },
         ["package_id", "ticket_id", "title", "description", "requirement"]),
-      execute: a => {
-        const args = a as never
+      execute: async a => {
+        const args = a as CreateTicketArgs
         const bad = checkCreate(args, { packageId: ctx.packageId, ticketId: ctx.newTicketId, searched: ctx.searched.value })
-        if (!bad) return ctx.tickets.create(args, ctx.routerSessionId)
-        const detail = !ctx.searched.value ? "先调用 readCandidateTickets，再用本轮绑定新建工单。"
-          : "package_id 和 ticket_id 须原样使用本轮的 package_id 和 new_ticket_id。"
-        return Promise.resolve({ ...bad, detail })
+        if (bad) return { ...bad, detail: !ctx.searched.value ? "先调用 readCandidateTickets，再用本轮绑定新建工单。"
+          : "package_id 和 ticket_id 须原样使用本轮的 package_id 和 new_ticket_id。" }
+        if (originals.length && [args.title, args.description, args.requirement].some(text => /(?:学习通作业|附件)正文暂未读取/.test(text)))
+          return { code: "INVALID_INPUT", detail: "请按原件 ID 重读正文。只登记已核实的要求，不要将读取状态写入工单。" }
+        return ctx.tickets.create(args, ctx.routerSessionId, originals)
       },
     },
     {
@@ -135,11 +154,11 @@ export async function registerWorkerInput(msg: MessageTools, tickets: Tickets, t
   input: { packageId: string; nodeId: string }) {
   const message = await msg.readPackage({ package_id: input.packageId })
   if (message.code === "STORE_UNAVAILABLE") return message
-  const text = message.code === "OK" ? message.records.filter(record => record.package_role !== "history")
-    .map(record => record.content.trim()).filter(Boolean).join("\n") : ""
+  const { complete, originals } = message.code === "OK" ? packageInput(message) : { complete: [], originals: [] }
+  const text = complete.map(record => record.content.trim()).filter(Boolean).join("\n")
   return tickets.append({ ticket_id: ticketId, node: {
     node_id: input.nodeId, kind: "input", text: text || "收到补充消息，原文和附件见消息包。",
-    refs: [{ kind: "package", id: input.packageId }],
+    refs: [{ kind: "package", id: input.packageId }, ...originals],
   } }, workspace, false, true)
 }
 
@@ -233,7 +252,7 @@ export function workerTools(ctx: WorkerCtx): Tool[] {
     return unavailable ? { code: "STORE_UNAVAILABLE" } as const : unauthorized
   }
   return [
-    { ...readPackage(ctx), execute: args => readBoundPackage(args as { package_id: string }) },
+    readPackage(readBoundPackage),
     { ...readRawInBatch(ctx), execute: async args => {
       const raw_ids = (args as { raw_ids?: string[] } | null)?.raw_ids!
       return await checkRaw(raw_ids) ?? await ctx.msg.readRawInBatch({ raw_ids })
