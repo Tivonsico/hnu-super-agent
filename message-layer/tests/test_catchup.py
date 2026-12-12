@@ -317,3 +317,42 @@ class CatchupTest(unittest.TestCase):
         self.assertEqual(record["content"], "[图片]")
         self.assertEqual(record["group_name"], "学院通知群")
         self.assertEqual(record["sender_name"], "辅导员")
+
+    def test_history_since_stops_cleanly_when_server_repeats_earliest_page(self) -> None:
+        client = NapCatClient("http://127.0.0.1:3000")
+        page = [
+            history_message("oldest", minutes_ago=3, message_seq=10),
+            history_message("newest", minutes_ago=1, message_seq=11),
+        ]
+        with patch.object(client, "group_history", side_effect=[page, page]):
+            found = client.history_since("g1", 50, NOW - dt.timedelta(minutes=30))
+        self.assertEqual([row["message_id"] for row in found], ["oldest", "newest"])
+
+    def test_poll_group_messages_also_polls_and_packages_qq_private_chats(self) -> None:
+        self.settings = make_settings(group_whitelist=(), qq_private_ids=("555001",))
+        self.store.save_screening({"mode": "keywords", "keywords": ["作业"]})
+        private_msg = {
+            "post_type": "message",
+            "message_type": "private",
+            "user_id": "555001",
+            "self_id": "999",
+            "message_id": "pm-1",
+            "message_seq": 100,
+            "time": int((NOW - dt.timedelta(minutes=25)).timestamp()),
+            "raw_message": "今晚十点前交作业",
+            "message": [{"type": "text", "data": {"text": "今晚十点前交作业"}}],
+            "sender": {"user_id": "555001", "nickname": "班长"},
+        }
+
+        class PrivateClient:
+            def login_info(self) -> dict:
+                return {"user_id": "999"}
+
+            def friend_history_since(self, user_id: str, count: int, cutoff: dt.datetime) -> list[dict]:
+                return [private_msg] if user_id == "555001" else []
+
+        inserted = self.backfill_with(PrivateClient())
+        self.assertEqual(inserted, 1)
+        package, = self.store.list_message_packages()
+        self.assertEqual(package["group_id"], "private:555001")
+        self.assertEqual(self.store.next_package_delivery(), package["package_id"])

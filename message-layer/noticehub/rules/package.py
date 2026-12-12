@@ -169,10 +169,14 @@ def rule_for_channel(
 ) -> dict | None:
     common_mode = {"mode": screening.get("mode", "keywords")} if screening else {}
     if qq_private:
-        if screening is None or (not screening["channels"]["qq"]["inherit"] and
-                                 common_mode.get("mode") != "no_keywords"):
+        if screening is None:
             return None
-        return {**DEFAULT_RULE, **screening["windows"], **common_mode, "senders": [], "keywords": screening["keywords"]}
+        qq_channel = screening["channels"]["qq"]
+        if qq_channel["inherit"]:
+            return {**DEFAULT_RULE, **screening["windows"], **common_mode, "senders": [], "keywords": screening["keywords"]}
+        windows = {key: qq_rule[key] for key in WINDOW_LIMITS} if qq_rule else screening["windows"]
+        keywords = qq_rule["keywords"] if qq_rule else screening["keywords"]
+        return {**DEFAULT_RULE, **windows, **common_mode, "senders": [], "keywords": keywords}
     if source == "qq":
         if qq_rule is None or group_id not in qq_rule["group_ids"]:
             return None

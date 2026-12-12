@@ -1088,7 +1088,8 @@ class DigestService:
     def _needs_framework_poll(self) -> bool:
         return ((self.settings.napcat_mode == "framework" or self.settings.windows_napcat_managed)
                 and not self.settings.onebot_enabled
-                and bool(self.settings.napcat_api_url and self.settings.group_whitelist))
+                and bool(self.settings.napcat_api_url
+                         and (self.settings.group_whitelist or self.settings.qq_private_ids)))
 
     def _maybe_framework_poll(self, stamp: dt.datetime) -> None:
         if self.started_at is None or not self._needs_framework_poll():
