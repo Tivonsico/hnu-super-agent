@@ -338,8 +338,12 @@ function bindChaoxingSettings(card) {
     officialLoginSupported = connection.official_login_supported === true;
     connected = hasCookie && connection.validation === '有效' && !connection.expired;
     controls(hasCookie);
-    renderCourses([]);
-    if (!selected.length) courses.textContent = '连接后可勾选要订阅的课程。';
+    if (selected.length) {
+      renderCourses(selected.map((id) => ({course_id: id, course_name: courseNames[id] || id})));
+    } else {
+      renderCourses([]);
+      courses.textContent = '连接后可勾选要订阅的课程。';
+    }
     if (!hasCookie) {
       setState('idle', '未连接', '');
       hint.textContent = chaoxingDetectionHint(connection);
@@ -419,15 +423,19 @@ function bindChaoxingSettings(card) {
     count.textContent='已选 '+selected.length+' 门';
     result.textContent='已取消更改。';
   };
-  save.onclick = () => run(save, '保存中…', async () => {
+  async function saveChaoxingSubscription(options = {}) {
+    if (subscriptions.hidden) return {skipped: true};
     const data = await send('/api/settings', {
       chaoxing_enabled: enabled.checked,
       chaoxing_group_whitelist: selected,
     });
     if (!data.ok) throw Error(data.error || '课程订阅未保存，请重试。');
     savedCourses = selected.slice();
-    result.textContent = '课程订阅已保存。';
-  }, result);
+    if (!options.quiet) result.textContent = '课程订阅已保存。';
+    return data;
+  }
+  card._saveSubscription = saveChaoxingSubscription;
+  save.onclick = () => run(save, '保存中…', () => saveChaoxingSubscription(), result);
 }
 
 function loadSettings() {
@@ -905,7 +913,31 @@ function loadSettings() {
     setupGroupPull({path:'/api/dingtalk/groups',boxId:'dt-groups',buttonId:'dt-load-groups',cancelButtonId:'dt-cancel-groups',idleButtonText:'刷新群列表',busyButtonText:'正在拉取…',busyCopy:'正在读取钉钉群…',longWaitCopy:function(){return '首次读取可能较久，正在扫描数据库…';},render:renderDingtalkGroups});
      document.getElementById('dt-scan-now').onclick=function(){var button=this;button.disabled=true;api('/api/dingtalk/scan',{method:'POST',body:'{}'}).then(function(v){if(v.started===false){var box=document.getElementById('dt-scan');if(v.already_running){box.textContent=v.message||'扫描正在进行中，等这一轮跑完会自动刷新。';updateScanStatus('dingtalk');}else if(v.ok){box.textContent='未开始扫描：'+(v.error||'先勾选并保存群，或先启用钉钉');}else{box.textContent='扫描启动失败：'+(v.error||'未知原因');}return;}if(!v.ok)throw new Error(v.error||'扫描失败');updateScanStatus('dingtalk');}).catch(function(e){document.getElementById('dt-scan').textContent='扫描启动失败：'+e.message;}).then(function(){button.disabled=false;});};
 // 「重连监听」与「保存群订阅」走同一条链路：重新提交当前配置，后端就会重连监听。
-function saveDingtalkSettings(){var button=document.getElementById('dt-save');if(button)button.disabled=true;var dtGroupsBox=document.getElementById('dt-groups');var dtSavedState=dtGroupsBox?dtGroupsBox._gselCheckState:null;var boxes=document.querySelectorAll('#dt-groups input[type=checkbox]');var groups=[];var seenGroups={};if(dtSavedState){Object.keys(dtSavedState).forEach(function(id){if(dtSavedState[id]&&!seenGroups[id]){seenGroups[id]=true;groups.push(id);}});}else{Array.prototype.forEach.call(boxes,function(x){if(x.checked&&!seenGroups[x.value]){seenGroups[x.value]=true;groups.push(x.value);}});}api('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({dingtalk_enabled:document.getElementById('dt-enabled').checked,dingtalk_group_whitelist:boxes.length?groups:dtSelected.slice()})}).then(function(v){if(!v.ok)throw new Error(v.error||'保存失败');if(boxes.length)dtSelected=groups.slice();document.getElementById('dt-result').textContent='已保存，正在重新连接监听…';refreshDingtalkStatus();}).catch(function(e){dtLoaded=false;document.getElementById('dt-result').textContent='保存失败：'+e.message;}).then(function(){if(button)button.disabled=false;});}
+function saveDingtalkSettings(options){
+  options=options&&options.type?{}:(options||{});
+  var button=document.getElementById('dt-save');
+  if(button)button.disabled=true;
+  var dtGroupsBox=document.getElementById('dt-groups');
+  var dtSavedState=dtGroupsBox?dtGroupsBox._gselCheckState:null;
+  var boxes=document.querySelectorAll('#dt-groups input[type=checkbox]');
+  var groups=[];var seenGroups={};
+  if(dtSavedState){Object.keys(dtSavedState).forEach(function(id){if(dtSavedState[id]&&!seenGroups[id]){seenGroups[id]=true;groups.push(id);}});}
+  else{Array.prototype.forEach.call(boxes,function(x){if(x.checked&&!seenGroups[x.value]){seenGroups[x.value]=true;groups.push(x.value);}});}
+  var finalGroups=boxes.length?groups:dtSelected.slice();
+  var toggle=document.getElementById('dt-enabled');
+  if(finalGroups.length&&toggle&&!toggle.checked)toggle.checked=true;
+  return api('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({dingtalk_enabled:!!(toggle&&toggle.checked),dingtalk_group_whitelist:finalGroups})}).then(function(v){
+    if(!v.ok)throw new Error(v.error||'保存失败');
+    if(boxes.length)dtSelected=groups.slice();
+    if(!options.quiet)document.getElementById('dt-result').textContent='已保存，正在重新连接监听…';
+    refreshDingtalkStatus();
+    return v;
+  }).catch(function(e){
+    dtLoaded=false;
+    if(!options.quiet)document.getElementById('dt-result').textContent='保存失败：'+e.message;
+    if(options.quiet)throw e;
+  }).finally(function(){if(button)button.disabled=false;});
+}
 document.getElementById('dt-save').onclick=saveDingtalkSettings;
 document.getElementById('dt-reconnect').onclick=saveDingtalkSettings;
     var wxBox=el('section','surface hosting-settings wechat-settings');wxBox.id='wechat-settings-card';wxBox.dataset.settingAnchor='wechat';
@@ -1324,10 +1356,17 @@ function saveWechatKey() {
       if (channel === 'qq' && JSON.stringify(qq) !== savedQQ) payload.qq_rule = qq;
       screeningFields.disabled = true;
       try {
+        if (channel && channelSubSavers[channel]) {
+          const subResult = await channelSubSavers[channel]();
+          if (subResult && subResult.cancelled) {
+            status.textContent = '已取消保存。';
+            return;
+          }
+        }
         await api('/api/settings/screening', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)});
         savedScreening = structuredClone(payload);
         if (payload.qq_rule) savedQQ = JSON.stringify(qq);
-        status.textContent = '规则已保存';
+        status.textContent = channel ? '已保存' : '规则已保存';
       } catch (error) {
         status.textContent = '保存失败：'+error.message;
       } finally {
@@ -1525,7 +1564,39 @@ function saveWechatKey() {
     refreshWechatStatus();
     document.getElementById('wx-key-save').onclick=saveWechatKey;
     document.getElementById('wx-key').addEventListener('keydown',function(event){if(event.key==='Enter'){event.preventDefault();saveWechatKey();}});
-document.getElementById('wx-save').onclick=function(){var wxGroupsBox=document.getElementById('wx-groups');var savedState=wxGroupsBox?wxGroupsBox._gselCheckState:null;var boxes=document.querySelectorAll('#wx-groups input[type=checkbox]');var groups=[];var seenGroups={};if(savedState){Object.keys(savedState).forEach(function(id){if(savedState[id]&&!seenGroups[id]){seenGroups[id]=true;groups.push(id);}});}else{Array.prototype.forEach.call(boxes,function(x){if(x.checked&&!seenGroups[x.value]){seenGroups[x.value]=true;groups.push(x.value);}});}var aliases={};Object.keys(wxAliases).forEach(function(k){aliases[k]=wxAliases[k];});Array.prototype.forEach.call(document.querySelectorAll('#wx-groups .wx-alias'),function(x){var gid=x.getAttribute('data-group');var val=x.value.trim();if(val)aliases[gid]=val;else delete aliases[gid];});var body={wechat_enabled:document.getElementById('wx-enabled').checked,wechat_group_aliases:aliases};body.wechat_group_whitelist=boxes.length?groups:wxSelected.slice();api('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}).then(function(v){if(!v.ok)throw new Error(v.error||'保存失败');if(boxes.length)wxSelected=groups.slice();wxAliases=aliases;document.getElementById('wx-result').textContent='订阅已保存。';refreshWechatStatus();}).catch(function(e){document.getElementById('wx-result').textContent='保存失败：'+e.message;});};
+function saveWechatSettings(options){
+  options=options||{};
+  var wxGroupsBox=document.getElementById('wx-groups');
+  var savedState=wxGroupsBox?wxGroupsBox._gselCheckState:null;
+  var boxes=document.querySelectorAll('#wx-groups input[type=checkbox]');
+  var groups=[];var seenGroups={};
+  if(savedState){Object.keys(savedState).forEach(function(id){if(savedState[id]&&!seenGroups[id]){seenGroups[id]=true;groups.push(id);}});}
+  else{Array.prototype.forEach.call(boxes,function(x){if(x.checked&&!seenGroups[x.value]){seenGroups[x.value]=true;groups.push(x.value);}});}
+  var aliases={};Object.keys(wxAliases).forEach(function(k){aliases[k]=wxAliases[k];});
+  Array.prototype.forEach.call(document.querySelectorAll('#wx-groups .wx-alias'),function(x){var gid=x.getAttribute('data-group');var val=x.value.trim();if(val)aliases[gid]=val;else delete aliases[gid];});
+  var finalGroups=boxes.length?groups:wxSelected.slice();
+  var toggle=document.getElementById('wx-enabled');
+  if(finalGroups.length&&toggle&&!toggle.checked)toggle.checked=true;
+  var body={wechat_enabled:!!(toggle&&toggle.checked),wechat_group_aliases:aliases,wechat_group_whitelist:finalGroups};
+  return api('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}).then(function(v){
+    if(!v.ok)throw new Error(v.error||'保存失败');
+    if(boxes.length)wxSelected=groups.slice();
+    wxAliases=aliases;
+    if(!options.quiet)document.getElementById('wx-result').textContent='订阅已保存。';
+    refreshWechatStatus();
+    return v;
+  }).catch(function(e){
+    if(!options.quiet)document.getElementById('wx-result').textContent='保存失败：'+e.message;
+    throw e;
+  });
+}
+document.getElementById('wx-save').onclick=function(){saveWechatSettings().catch(function(){});};
+    const channelSubSavers = {
+      qq: () => typeof window.saveQqSubscriptions === 'function' ? window.saveQqSubscriptions({quiet: true, skipWhenEmpty: true}) : Promise.resolve({skipped: true}),
+      wechat: () => saveWechatSettings({quiet: true}),
+      dingtalk: () => saveDingtalkSettings({quiet: true}),
+      chaoxing: () => typeof cxBox._saveSubscription === 'function' ? cxBox._saveSubscription({quiet: true}) : Promise.resolve({skipped: true}),
+    };
     bindChaoxingSettings(cxBox);
     function placeSubscriptionCard(anchor, title, channel, controls) {
       var card = el('section', 'surface hosting-settings ' + channel.className.split(' ').filter(function (name) {
@@ -1551,6 +1622,8 @@ document.getElementById('wx-save').onclick=function(){var wxGroupsBox=document.g
         const matches = Array.from(box.querySelectorAll('input[type=checkbox]')).filter(row => row.value === id);
         if (matches.length) matches.forEach(row => { row.checked = true; });
         else appendSavedGroupRow(kind, box, id);
+        groupSyncTwins(box, id, true);
+        groupUpdateCount(box);
         if (!groupSelectionIds(kind).includes(id)) groupSelectionIds(kind).push(id);
         input.value = '';
         document.getElementById(kind === 'wechat' ? 'wx-result' : 'dt-result').textContent = '已添加，保存后生效。';
@@ -1584,7 +1657,7 @@ document.getElementById('wx-save').onclick=function(){var wxGroupsBox=document.g
       const panel = channelPanels[key];
       panel.hidden = false;
       panel.querySelector('[data-screening-goto]').remove();
-      const save = el('button', 'btn primary', '保存'+label+'规则');
+      const save = el('button', 'btn primary', '保存');
       save.type = 'submit';
       const status = el('p');
       status.setAttribute('role', 'status');

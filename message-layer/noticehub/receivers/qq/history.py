@@ -106,6 +106,64 @@ def history_to_record(
     return {**onebot_record(event), "at_me": mentions_self(message), "raw_metadata": raw_metadata(message, event)}
 
 
+def private_history_to_record(
+    message: dict[str, Any],
+    settings: Any,
+    peer_id: str,
+    *,
+    received_at: Any = None,
+) -> dict[str, Any] | None:
+    """把 NapCat 私聊历史消息转换成和实时私聊上报一致的消息记录。"""
+    post_type = str(message.get("post_type") or "message")
+    if post_type not in {"message", "message_sent"}:
+        return None
+    if str(message.get("message_type") or "private") != "private":
+        return None
+    user_id = str(message.get("user_id") or "")
+    self_id = str(message.get("self_id") or "")
+    if not user_id or (self_id and user_id == self_id) or user_id != str(peer_id):
+        return None
+    if post_type == "message_sent":
+        return None
+
+    content = flatten_message(message.get("message"))
+    if not content:
+        content = flatten_message(message.get("raw_message"))
+    if not content:
+        return None
+
+    message_id = str(message.get("message_id") or message.get("real_id") or "")
+    if not message_id:
+        return None
+
+    sender = message.get("sender") or {}
+    sender = sender if isinstance(sender, dict) else {}
+    sender_name = str(sender.get("remark") or sender.get("nickname") or user_id)
+    stamp = iso(message.get("time")) or iso(_now())
+    segments = message.get("message")
+    has_file = isinstance(segments, list) and any(
+        isinstance(part, dict) and part.get("type") == "file" for part in segments
+    )
+    message_kind = "file" if has_file or content.startswith("[文件]") else "image" if content == "[图片]" else "text"
+    group_id = f"private:{peer_id}"
+    event = MessageEvent(
+        msg_id=f"onebot:private:{peer_id}:{message_id}",
+        group_id=group_id,
+        source="onebot-catchup",
+        content=content,
+        ts=stamp,
+        received_at=iso(received_at or message.get("time") or _now()),
+        event="PRIVATE_MESSAGE_CREATE",
+        sender_id=user_id,
+        sender_name=sender_name,
+        group_name=sender_name,
+        account_id=self_id,
+        sender_role="",
+        message_kind=message_kind,
+    )
+    return {**onebot_record(event), "at_me": False, "raw_metadata": raw_metadata(message, event)}
+
+
 def poll_group_messages(
     settings: Any,
     store: Any,
@@ -117,11 +175,12 @@ def poll_group_messages(
     stats: dict[str, int] | None = None,
     attachment_sink: Callable[[Any], Any] | None = None,
 ) -> int:
-    """读取在线轮询窗口的消息，按正常 QQ 规则封包。"""
+    """读取在线轮询窗口的消息（含已订阅群聊与私聊），按正常 QQ 规则封包。"""
     logger = logger or LOGGER
     groups = [str(item) for item in settings.group_whitelist if str(item or "").strip()]
-    if not groups:
-        logger.warning("历史补采未执行：群白名单为空。")
+    private_ids = [str(item) for item in getattr(settings, "qq_private_ids", ()) if str(item or "").strip()]
+    if not groups and not private_ids:
+        logger.warning("历史补采未执行：群白名单与私聊订阅均为空。")
         return 0
 
     api = _napcat(settings, client)
@@ -181,6 +240,36 @@ def poll_group_messages(
             logger.info("历史补采 group=%s 新增 %d 条", settings.group_name(group_id), inserted)
         inserted_total += inserted
 
+    friend_history_since = getattr(api, "friend_history_since", None)
+    friend_history = getattr(api, "friend_history", None)
+    if private_ids and (friend_history_since is not None or friend_history is not None):
+        for peer_id in private_ids:
+            try:
+                messages = (friend_history_since(peer_id, settings.catchup_count, cutoff) if friend_history_since
+                            else friend_history(peer_id, settings.catchup_count))
+            except Exception as error:  # noqa: BLE001 - 单个私聊失败不影响其他会话
+                failed_groups += 1
+                logger.warning("私聊补采失败 user=%s：%s", peer_id, error)
+                continue
+            ok_groups += 1
+            records = []
+            for message in sorted(messages, key=lambda item: float(item.get("time") or 0)):
+                message_ts = parse_iso(message.get("time"))
+                if message_ts is None or message_ts < cutoff:
+                    continue
+                record = private_history_to_record(
+                    {**message, "self_id": message.get("self_id") or self_id},
+                    settings, peer_id, received_at=message_ts,
+                )
+                if record is None:
+                    continue
+                records.append({**_history_fields(record, settings, logger), "route_to_router": True})
+            inserted_ids = store.insert_catchup_messages(records, stamp)
+            inserted = len(inserted_ids)
+            if inserted:
+                logger.info("私聊补采 user=%s 新增 %d 条", peer_id, inserted)
+            inserted_total += inserted
+
     if inserted_total:
         logger.info("历史补采完成：新增 %d 条（起始时间 %s）", inserted_total, iso(cutoff))
     else:
@@ -188,7 +277,7 @@ def poll_group_messages(
     if stats is not None:
         stats.update(
             {
-                "groups": len(groups),
+                "groups": len(groups) + len(private_ids),
                 "ok_groups": ok_groups,
                 "failed_groups": failed_groups,
                 "inserted": inserted_total,

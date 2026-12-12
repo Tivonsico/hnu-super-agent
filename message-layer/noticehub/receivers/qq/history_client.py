@@ -121,15 +121,29 @@ class NapCatClient:
             return []
         return [item for item in messages if isinstance(item, dict)]
 
-    def history_since(self, group_id: str, count: int, cutoff: datetime) -> list[dict]:
+    def friend_history(self, user_id: str, count: int, message_seq: int | None = None) -> list[dict]:
+        payload: dict[str, Any] = {"user_id": str(user_id), "count": int(count)}
+        if message_seq is not None:
+            payload["message_seq"] = int(message_seq)
+        response = self.call("get_friend_msg_history", payload)
+        data = response.get("data")
+        if not isinstance(data, dict):
+            return []
+        messages = data.get("messages")
+        if not isinstance(messages, list):
+            return []
+        return [item for item in messages if isinstance(item, dict)]
+
+    def _history_since(self, fetch_page: Any, count: int, cutoff: datetime) -> list[dict]:
         found: dict[str, dict] = {}
         cursor = None
         while True:
-            page = self.group_history(group_id, count, cursor)
+            page = fetch_page(count, cursor)
             if not page:
                 return list(found.values())
             dated = [(parse_iso(row.get("time")), row) for row in page]
             dated = [(stamp, row) for stamp, row in dated if stamp is not None]
+            previous_keys = set(found)
             found.update((str(row.get("message_id") or row.get("real_id")), row)
                          for stamp, row in dated if stamp >= cutoff)
             if not dated:
@@ -144,8 +158,18 @@ class NapCatClient:
                     return list(found.values())
                 raise NapCatError("群历史缺少分页游标，无法确认补采完整") from None
             if cursor is not None and next_cursor >= cursor:
+                # 部分 NapCat Framework 实现在已经翻到群/私聊最早一条消息时，会原样重返最后一页。
+                # 若本页未引入任何新消息，说明已触达历史起点，直接返回已收集的记录即可，避免整群丢消息。
+                if set(found) == previous_keys:
+                    return list(found.values())
                 raise NapCatError("群历史分页未推进，无法确认补采完整")
             cursor = next_cursor
+
+    def history_since(self, group_id: str, count: int, cutoff: datetime) -> list[dict]:
+        return self._history_since(lambda size, seq: self.group_history(group_id, size, seq), count, cutoff)
+
+    def friend_history_since(self, user_id: str, count: int, cutoff: datetime) -> list[dict]:
+        return self._history_since(lambda size, seq: self.friend_history(user_id, size, seq), count, cutoff)
 
     def member_role(self, group_id: str, sender_id: str, fallback: str) -> str:
         if not group_id or not sender_id or not self.base_url:

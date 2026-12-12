@@ -32,7 +32,7 @@ def accept_message(
             and group_id == f"private:{event.sender_id}"
         )
     elif source == "dingtalk":
-        accepted = bool(settings.dingtalk_group_whitelist) and group_id in settings.dingtalk_group_whitelist
+        accepted = bool(settings.dingtalk_enabled and settings.dingtalk_group_whitelist) and group_id in settings.dingtalk_group_whitelist
     elif source == "chaoxing":
         accepted = bool(settings.chaoxing_enabled and settings.chaoxing_group_whitelist) and group_id in settings.chaoxing_group_whitelist
     elif source == "wechat":
