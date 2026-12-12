@@ -1,4 +1,6 @@
-type MemoryScope = { scope: "global" } | { scope: "ability"; ability_id: string; ability_title?: string }
+type MemoryScope =
+  | { scope: "global" }
+  | { scope: "ability"; ability_id: string; ability_title?: string; ability_summary?: string }
 
 export type MemoryEntryRef =
   | { scope: "global"; entry_id: string }

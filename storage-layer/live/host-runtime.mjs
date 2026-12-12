@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { randomUUID } from "node:crypto"
 import { existsSync } from "node:fs"
 import { createRequire } from "node:module"
 import { join } from "node:path"
@@ -67,11 +68,18 @@ export async function startHost(superdot, store, observe) {
     }, { global: true })
     ctx.on("llm/stream", observe, { global: true })
     mountWorkbench(ctx, web)
-    await ctx.plugin(hostPlugin, { superdot, store })
+    const executionToken = "live-test-" + randomUUID()
+    const authHeaders = { authorization: "Bearer " + executionToken }
+    await ctx.plugin(hostPlugin, { superdot, store, executionToken })
     return {
-      dreamers, selection, stop: () => ctx.fiber.dispose(),
+      dreamers, selection, executionToken, stop: () => ctx.fiber.dispose(),
+      async get(path) {
+        const reply = await web.dispatch("GET", "/api/" + path, undefined, authHeaders)
+        assert.equal(reply.status, 200, reply.body)
+        return JSON.parse(reply.body)
+      },
       async post(path, body) {
-        const reply = await web.dispatch("POST", "/api/" + path, JSON.stringify(body))
+        const reply = await web.dispatch("POST", "/api/" + path, JSON.stringify(body), authHeaders)
         assert.equal(reply.status, 200, reply.body)
         assert.equal(JSON.parse(reply.body).code, "OK", reply.body)
       },
