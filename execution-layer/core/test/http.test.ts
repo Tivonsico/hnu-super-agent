@@ -56,6 +56,19 @@ test("记忆设置默认值、按数量保存、无效输入和重启回读", as
   assert.deepEqual(await call(restarted, "GET", "/memory/settings"), { status: 200, body: { code: "OK", policy } })
 })
 
+test("Dreamer 挂起批次的笔记不计入新批次的数量和等待时间", async t => {
+  const { o, files } = await setup(t)
+  t.after(() => o.stopMemory())
+  const settings = o.memorySettings
+  await settings.save({ ...await settings.read(), review_strategy: "either", review_count: 2 })
+  await files.putRecord("memory-review", "held", { state: "failed", note_ids: ["old"] })
+  const note = (id: string, date: string) => ({ note_id: id, ticket_id: id, node_id: `${id}/note`, committed_at: `${date}T20:30:00+08:00` })
+  const old = note("old", "2026-11-01"), first = note("first", "2026-11-17"), second = note("second", "2026-11-17")
+  assert.deepEqual(await settings.selectNotes([old]), [])
+  assert.deepEqual(await settings.selectNotes([old, first]), [])
+  assert.deepEqual(await settings.selectNotes([old, first, second]), [first, second])
+})
+
 test("确认延迟在重启后生效，Dreamer 按正式 Note 的数量和等待时间开批", async t => {
   const root = await mkdtemp(join(tmpdir(), "hnu-memory-settings-"))
   const files = new Files(join(root, "superdot"))
