@@ -1,16 +1,9 @@
 import { randomUUID } from "node:crypto"
-import { readFile } from "node:fs/promises"
 import type { Orchestrator } from "../../execution-layer/core/src/orchestrator.ts"
 import type { AgentLoop, AgentSpec } from "../../execution-layer/core/src/ports.ts"
+import { DREAMER_SYSTEM_PROMPT } from "./dreamer-prompt.ts"
 import { DreamerFailure, type ReviewFailureCode } from "./memory-review.ts"
 import type { NoteWithEvidence } from "./note-evidence.ts"
-
-const promptPath = new URL("./dreamer-prompt.md", import.meta.url)
-let cachedPrompt: Promise<string> | undefined
-
-function loadDreamerPrompt(): Promise<string> {
-  return cachedPrompt ??= readFile(promptPath, "utf8").then(text => text.trim())
-}
 
 const reviewGuidance = `markdown 是本轮开始时完整的顶层 MEMORY.md（含全局偏好与能力索引行），entries 提供全部全局与能力条目的标识、纯正文 text 和状态。
 先用 readReviewNote 逐份读取 note_ids 中的所有笔记。工具返回的 confirmed_user_messages 和 user_operations 为可引用证据，other_context_messages 仅作背景参考、严禁作为偏好或写入 evidence。
@@ -76,11 +69,7 @@ export async function runDreamer(o: Orchestrator, loop: AgentLoop, notificationI
   const noteIds = new Set(review.note_ids)
   const readNotes = new Set<string>()
   let readFailure: string | undefined
-  const [prompt, snapshot] = await Promise.all([
-    loadDreamerPrompt(),
-    o.memory.readReviewSnapshot(),
-  ])
-  const { markdown, entries } = snapshot
+  const { markdown, entries } = await o.memory.readReviewSnapshot()
   const current = entries.map(({ note_ids: _notes, sources, ...entry }) => entry.scope === "global"
     ? { ...entry, source_refs: sources.map(({ kind, id }) => ({ kind, id })) } : entry)
   const attempt = "attempt" in review && typeof review.attempt === "number" ? review.attempt : 0
@@ -91,7 +80,7 @@ export async function runDreamer(o: Orchestrator, loop: AgentLoop, notificationI
 
   const spec: AgentSpec = {
     role: "dreamer", sessionId, cwd: process.cwd(),
-    prompt,
+    prompt: DREAMER_SYSTEM_PROMPT,
     guidance: reviewGuidance,
     tools: [{
       name: "readReviewNote",

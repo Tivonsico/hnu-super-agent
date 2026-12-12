@@ -25,15 +25,33 @@ async function fixture(t: TestContext, loop: FakeLoop) {
   return { host, commit }
 }
 
-test("Dreamer 使用存储层自带系统提示词，不依赖 loadRoleTemplate('dreamer')", async () => {
+test("Dreamer 通过代码内联常量提供完整系统提示词，不依赖运行时读盘或角色模板加载器", async t => {
   const dreamerSource = await readFile(new URL("../src/dreamer.ts", import.meta.url), "utf8")
   assert.doesNotMatch(dreamerSource, /loadRoleTemplate/)
-  const promptText = await readFile(new URL("../src/dreamer-prompt.md", import.meta.url), "utf8")
-  assert.match(promptText, /other_context_messages/)
-  assert.match(promptText, /deactivate/)
-  assert.match(promptText, /reactivate/)
-  assert.match(promptText, /expected_text/)
-  assert.match(promptText, /<hnu-context>/)
+  assert.doesNotMatch(dreamerSource, /node:fs/)
+  assert.doesNotMatch(dreamerSource, /import\.meta\.url/)
+
+  let capturedPrompt = ""
+  const loop = new FakeLoop({
+    dreamer: [async ({ spec, tool }) => {
+      capturedPrompt = spec.prompt
+      await tool("readReviewNote", { note_id: "A" })
+      await tool("readReviewNote", { note_id: "B" })
+      return { text: '{"edits":[]}' }
+    }],
+  })
+  const { host } = await fixture(t, loop)
+  await runDreamer(host, loop, first.notification_id)
+
+  assert.equal(capturedPrompt, capturedPrompt.trim())
+  assert.match(capturedPrompt, /confirmed_user_messages/)
+  assert.match(capturedPrompt, /other_context_messages/)
+  assert.match(capturedPrompt, /deactivate/)
+  assert.match(capturedPrompt, /reactivate/)
+  assert.match(capturedPrompt, /expected_text/)
+  assert.match(capturedPrompt, /<hnu-context>/)
+  assert.match(capturedPrompt, /<hnu-turn>/)
+  assert.match(capturedPrompt, /<system-reminder>/)
 })
 
 test("两批各收当轮完整正文，首批核对原话后改写偏好，次批无改动也完成", async t => {
