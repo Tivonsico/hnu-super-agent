@@ -434,7 +434,7 @@ function bindChaoxingSettings(card) {
     if (!options.quiet) result.textContent = '课程订阅已保存。';
     return data;
   }
-  cxBox._saveSubscription = saveChaoxingSubscription;
+  card._saveSubscription = saveChaoxingSubscription;
   save.onclick = () => run(save, '保存中…', () => saveChaoxingSubscription(), result);
 }
 
@@ -914,7 +914,7 @@ function loadSettings() {
      document.getElementById('dt-scan-now').onclick=function(){var button=this;button.disabled=true;api('/api/dingtalk/scan',{method:'POST',body:'{}'}).then(function(v){if(v.started===false){var box=document.getElementById('dt-scan');if(v.already_running){box.textContent=v.message||'扫描正在进行中，等这一轮跑完会自动刷新。';updateScanStatus('dingtalk');}else if(v.ok){box.textContent='未开始扫描：'+(v.error||'先勾选并保存群，或先启用钉钉');}else{box.textContent='扫描启动失败：'+(v.error||'未知原因');}return;}if(!v.ok)throw new Error(v.error||'扫描失败');updateScanStatus('dingtalk');}).catch(function(e){document.getElementById('dt-scan').textContent='扫描启动失败：'+e.message;}).then(function(){button.disabled=false;});};
 // 「重连监听」与「保存群订阅」走同一条链路：重新提交当前配置，后端就会重连监听。
 function saveDingtalkSettings(options){
-  options=options||{};
+  options=options&&options.type?{}:(options||{});
   var button=document.getElementById('dt-save');
   if(button)button.disabled=true;
   var dtGroupsBox=document.getElementById('dt-groups');
@@ -935,11 +935,11 @@ function saveDingtalkSettings(options){
   }).catch(function(e){
     dtLoaded=false;
     if(!options.quiet)document.getElementById('dt-result').textContent='保存失败：'+e.message;
-    throw e;
+    if(options.quiet)throw e;
   }).finally(function(){if(button)button.disabled=false;});
 }
-document.getElementById('dt-save').onclick=function(){saveDingtalkSettings().catch(function(){});};
-document.getElementById('dt-reconnect').onclick=function(){saveDingtalkSettings().catch(function(){});};
+document.getElementById('dt-save').onclick=saveDingtalkSettings;
+document.getElementById('dt-reconnect').onclick=saveDingtalkSettings;
     var wxBox=el('section','surface hosting-settings wechat-settings');wxBox.id='wechat-settings-card';wxBox.dataset.settingAnchor='wechat';
     wxBox.innerHTML='<h2 class="section-title">微信接入</h2><p id="wx-status" class="setting-note" role="status"></p><label class="preference"><input type="checkbox" id="wx-enabled"><span>自动读取已订阅会话</span></label><div class="wb-actions"><button id="wx-load-groups" class="btn primary" type="button">检测本机微信并连接</button><button id="wx-cancel-groups" class="btn" type="button" hidden>取消读取</button></div><div id="wx-suggest-source" class="group-source" hidden></div><div id="wx-groups"></div><button id="wx-save" class="btn primary" type="button">保存订阅</button><p id="wx-result" class="setting-note" role="status"></p><details id="wx-connection"><summary>连接参数</summary><p class="cx-hint">Windows 上不用填密钥，点「检测本机微信并连接」就能一键读取。macOS 上暂时读不了微信进程：先用 <a href="https://github.com/TANGandXUE/wcdb-key-tool" target="_blank" rel="noreferrer">wcdb-key-tool</a> 取出密钥（需要管理员密码，按它的说明操作），再粘贴到下面；填了密钥就只用密钥。</p><label class="field"><span>数据库解密密钥</span><input id="wx-key" type="password" autocomplete="off"></label><button id="wx-key-save" class="btn" type="button">保存密钥</button><p id="wx-key-status" class="setting-note" role="status"></p><label class="field"><span>微信数据目录（默认自动查找）</span><input id="wx-dir-input" type="text"></label><button id="wx-dir-save" class="btn" type="button">保存目录</button><p id="wx-dir-status" class="setting-note" role="status"></p></details>';
     root.appendChild(wxBox);
