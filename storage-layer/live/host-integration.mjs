@@ -60,21 +60,25 @@ async function seed(files, root) {
       text: note.content, refs: [{ kind: "note", id }] } }, workspace)).code, "OK")
   }
   assert.equal((await files.saveUserMemory("", previous)).code, "OK")
+  await files.putRecord("memory-settings", "policy", {
+    note_delay_minutes: 0, review_strategy: "count", review_days: 7, review_count: 1, habits: "",
+  })
 }
 
 function workerMemory(request) {
   const heading = "## 用户记忆（MEMORY.md）\n"
-  const blocks = request.messages.filter(m => m.role === "user" && m.source.kind === "runtime-context")
-    .flatMap(m => m.content).filter(b => b.type === "text" && b.text.includes(heading))
+  const blocks = request.messages
+    .filter(m => m.role === "user" && m.source?.kind === "hnu-exec" && m.source?.form === "context")
+    .flatMap(m => m.content)
+    .filter(b => b.type === "text" && b.text.includes('<hnu-context slot="memory">'))
   assert.equal(blocks.length, 1, "新 Worker 首次请求应含一份用户记忆")
-  const text = blocks[0].text
-  const boundary = text.indexOf("\n\n", text.indexOf(heading) + heading.length)
+  const match = /<hnu-context slot="memory">\n([\s\S]*?)\n<\/hnu-context>/.exec(blocks[0].text)
+  assert.ok(match, "新 Worker 记忆槽位应使用 <hnu-context slot=\"memory\"> 包裹")
+  const text = match[1]
+  const start = text.indexOf(heading)
+  assert.notEqual(start, -1, "记忆槽位应含用户记忆标题")
+  const boundary = text.indexOf("\n\n", start + heading.length)
   assert.notEqual(boundary, -1)
-  if (text.startsWith("<system-reminder>\n")) {
-    const closing = "\n</system-reminder>"
-    assert.ok(text.endsWith(closing))
-    return text.slice(boundary + 2, -closing.length)
-  }
   return text.slice(boundary + 2)
 }
 
@@ -197,8 +201,15 @@ async function verifyHost(t, stopAfterFirst) {
     assert.deepEqual(c.result, { reviewed_count: 1, changed_entries: 0 })
     const published = await readFile(path, "utf8")
     assert.equal(published, first.markdown, "C 完成后应保留 A、B 发布的整份正文")
-    const preference = ab.submission.find(edit => typeof edit.text === "string")?.text
-    assert.ok(preference && published.includes(preference))
+    const preferenceEdit = ab.submission.find(edit => typeof edit.text === "string")
+    const preference = preferenceEdit?.text
+    assert.ok(preference)
+    if (preferenceEdit.scope === "ability") {
+      assert.ok(published.includes(`](abilities/${preferenceEdit.ability_id}.md)`), "能力条目应在 MEMORY.md 中保留相对索引")
+      assert.ok((await files.readMemoryAbility(preferenceEdit.ability_id)).includes(preference), "能力细则应落在二层能力文档")
+    } else {
+      assert.ok(published.includes(preference))
+    }
     assert.deepEqual(c.submission, [])
     sessions.push(...host.dreamers)
     assert.deepEqual(sessions, [first, second].map(batch => "dreamer-" + batch.id))
@@ -220,7 +231,9 @@ async function verifyHost(t, stopAfterFirst) {
     assert.equal(reviews.length, 2)
     assert.equal(batches.length, 2)
     assert.deepEqual(host.dreamers, [])
-    const manual = published.replace(preference, "理解新概念时，我想先看一张示意图。") + "\r\n"
+    const manual = (published.includes(preference)
+      ? published.replace(preference, "理解新概念时，我想先看一张示意图。")
+      : published + "\r\n理解新概念时，我想先看一张示意图。") + "\r\n"
     await writeFile(path, manual)
     const edited = await newTicket(host, "manual")
     assert.equal(edited, await readFile(path, "utf8"))
