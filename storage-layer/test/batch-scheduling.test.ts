@@ -215,15 +215,22 @@ test("Dreamer 返回非法 JSON 达重试上限后挂起、每次重试开新会
   const seenFailures: unknown[] = []
   const badReplies = ["这不是 JSON 提案", "```json\n{\"edits\":[]}\n```", "still bad"]
   let badCalls = 0
+  let failA = true
   const loop = new FakeLoop({
     dreamer: [async ({ binding, spec, tool }) => {
       seenSessions.push(spec.sessionId)
       seenFailures.push(binding.previous_failure)
       for (const id of binding.note_ids) await tool("readReviewNote", { note_id: id })
-      if (binding.note_ids.includes("A")) return { text: badReplies[badCalls++] ?? "bad" }
+      if (failA && binding.note_ids.includes("A")) return { text: badReplies[badCalls++] ?? "bad" }
       return { text: '{"edits":[]}' }
     }],
   })
+  const resumedSessions: string[] = []
+  const originalResume = loop.resume
+  loop.resume = async spec => {
+    resumedSessions.push(spec.sessionId)
+    return originalResume(spec)
+  }
   const store = new MessageTools({
     readRawInBatch: async ids => ({ code: "OK", records: ids.map(id => messages.get(id)).filter((m): m is NonNullable<typeof m> => Boolean(m)), missing_refs: [] }),
     readPackage: async () => ({ code: "REF_NOT_FOUND" }),
@@ -278,19 +285,14 @@ test("Dreamer 返回非法 JSON 达重试上限后挂起、每次重试开新会
       .some(r => r.state === "completed" && r.note_ids.includes("B")))
     assert.equal(seenSessions.length, 4)
 
-    // 通过通知栏人工选择「重试本批整理」，重置原失败批次 A 并重新运行完成
-    const retryLoop = new FakeLoop({
-      dreamer: [async ({ binding, tool }) => {
-        for (const id of binding.note_ids) await tool("readReviewNote", { note_id: id })
-        return { text: '{"edits":[]}' }
-      }],
-    })
-    await reviews.stop()
+    // 通过通知栏人工选择「重试本批整理」，应开启全新会话（不复用挂起前旧会话）并一次完成
+    failA = false
     const handled = await notices.handle(pendingNotices[0].id, "retry")
     assert.deepEqual(handled, { code: "OK", id: pendingNotices[0].id, state: "handled", accepted: true })
-    assertReopened(await reviews.readMemoryReview({ notification_id: failedReview.notification_id }))
-    await reviews.start(id => runDreamer(fakeHost, retryLoop, id))
     await waitUntil(async () => (await reviews.readMemoryReview({ notification_id: failedReview.notification_id })).state === "completed")
+    assert.equal(seenSessions.length, 5)
+    assert.equal(new Set(seenSessions).size, 5, "手动重试应开启全新会话 ID，不得与挂起前失败会话冲突")
+    assert.deepEqual(resumedSessions, [])
     assert.deepEqual(await notices.list("pending"), [])
     const handledNotices = await notices.list("handled")
     assert.equal(handledNotices.length, 1)

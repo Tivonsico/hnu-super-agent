@@ -73,7 +73,9 @@ export async function runDreamer(o: Orchestrator, loop: AgentLoop, notificationI
   const current = entries.map(({ note_ids: _notes, sources, ...entry }) => entry.scope === "global"
     ? { ...entry, source_refs: sources.map(({ kind, id }) => ({ kind, id })) } : entry)
   const attempt = "attempt" in review && typeof review.attempt === "number" ? review.attempt : 0
-  const sessionId = attempt > 0 ? `dreamer-${notificationId}-r${attempt}` : `dreamer-${notificationId}`
+  const reopenCount = "reopen_count" in review && typeof review.reopen_count === "number" ? review.reopen_count : 0
+  const sessionBase = reopenCount > 0 ? `dreamer-${notificationId}-m${reopenCount}` : `dreamer-${notificationId}`
+  const sessionId = attempt > 0 ? `${sessionBase}-r${attempt}` : sessionBase
   const previousFailure = "failure_reason" in review && review.failure_reason
     ? { code: "last_failure" in review ? review.last_failure : undefined, reason: review.failure_reason }
     : undefined

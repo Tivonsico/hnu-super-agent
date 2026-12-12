@@ -52,6 +52,7 @@ type SavedReview = Review & {
   occurred_at: string
   submission?: VerifiedMemoryEdit[]
   attempt?: number
+  reopen_count?: number
   last_failure?: "RETRYING" | ReviewFailureCode
   failure_reason?: string
   error_notice_count?: number
@@ -193,6 +194,7 @@ export class MemoryReviews {
         code: "OK",
         ...review,
         ...(saved.attempt !== undefined ? { attempt: saved.attempt } : {}),
+        ...(saved.reopen_count !== undefined ? { reopen_count: saved.reopen_count } : {}),
         ...(saved.last_failure ? { last_failure: saved.last_failure } : {}),
         ...(saved.failure_reason ? { failure_reason: saved.failure_reason } : {}),
       } as const
@@ -490,7 +492,12 @@ export class MemoryReviews {
     const review = await this.files.getRecord<SavedReview>("memory-review", reviewId)
     if (!review || review.state !== "failed") return false
     const { last_failure: _lf, failure_reason: _fr, dismissed: _dismissed, ...base } = review
-    const reopened: SavedReview = { ...base, state: "confirmed", attempt: 0 }
+    const reopened: SavedReview = {
+      ...base,
+      state: "confirmed",
+      attempt: 0,
+      reopen_count: (review.reopen_count ?? 0) + 1,
+    }
     await this.files.putRecord("memory-review", reviewId, reopened)
     if (this.lifecycle === "running" && !this.reviewTask) this.launchReview(reopened)
     return true
