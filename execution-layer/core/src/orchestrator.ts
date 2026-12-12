@@ -21,7 +21,7 @@ import { registerWorkerInput, routerTools, workerTools, NATIVE_TOOLS } from "./t
 import { deliveryRequestId, downloadOperationId, ID, key, newTicketId, routerSessionId, workerSessionId } from "./ids.ts"
 import type { Agent, AgentLoop, AgentSpec, RunEnd, Tool } from "./ports.ts"
 import type {
-  ActionReceipt, ConfirmReceipt, ConfirmRequest, NotificationOutcome, NotificationReplyInput,
+  ActionReceipt, ConfirmReceipt, ConfirmRequest, Notification, NotificationOutcome, NotificationReplyInput,
   NotifyReceipt, OriginReceiptAck, RouterBinding, RouterPackageDelivery, SteerRequest, WorkerBinding, WorkerInput,
 } from "./io.ts"
 import type { EvidenceRef, Node, StoreError, Ticket } from "./types.ts"
@@ -38,9 +38,10 @@ export type OrchestratorDeps = {
 }
 type Err = StoreError
 type OperationResult = { replay: boolean } | Err
-type RouterDecision = { ticket_id: string } | { ignore: true }
+type RouterDecision = { ticket_id: string } | { ignore: true } | { review: Notification }
 type PackageState = "pending" | "failed" | "ignored" | "linked"
 type PackageInput = Extract<WorkerInput, { kind: "package" }>
+type WorkerDelivery = { mode?: "queue" | "steer"; attempt?: number; original?: string }
 type WorkerTurnInput = WorkerInput | { kind: "confirm"; note: NoteSteer; tool: Tool; prompt: string }
 type RouterDispatch = { package_id: string; notification?: NotificationReplyInput; attachTicketId?: string }
 type WorkerDispatch = { ticket_id: string; input: PackageInput; mode: "queue" | "steer" }
@@ -113,7 +114,7 @@ export class Orchestrator {
       ? "模型鉴权失败或额度不足。修复后处理本通知，即可接续消息包。"
       : "消息包多次处理失败，处理通知后可重新派工。") })
     this.workerPackages = new DurableQueue(this.files, "worker-package", "worker-package-done", async (id, job) => {
-      try { await this.deliverWorker(job.ticket_id, job.input, job.mode) }
+      try { await this.deliverWorker(job.ticket_id, job.input, { mode: job.mode }) }
       catch (error) {
         if (!(error instanceof Conflict) || job.mode !== "steer") throw error
         await this.packages.accept("reroute-" + id, { package_id: job.input.package_ref.id })
@@ -143,7 +144,7 @@ export class Orchestrator {
     this.memory = new MemoryReviews(this.files.forMemoryReview(notes => this.memorySettings.selectNotes(notes)),
       this.notices, this.clock, this.readNoteWithEvidence)
     this.confirmedNotes = new ConfirmedNotes(this.files, (ticketId, note, tool, prompt, attempt) =>
-      this.deliverWorker(ticketId, { kind: "confirm", note, tool, prompt }, "steer", attempt),
+      this.deliverWorker(ticketId, { kind: "confirm", note, tool, prompt }, { attempt }),
     this.workspace, this.store, deps.onMemoryChanged ?? (() => this.memory.check()),
     (id, job, error) => this.reportFailure("worker", id, error instanceof DeferredJob
       ? "模型鉴权失败或额度不足。修复后处理本通知，可继续筛选笔记。"
@@ -205,6 +206,11 @@ export class Orchestrator {
       const job = await this.files.getRecord<RouterDispatch>("takeover", jobId)
       failed.add(job?.package_id ?? jobId)
     }
+    for (const jobId of await this.files.recordIds("worker-package-paused")) {
+      if (!(await this.files.getRecord<{ paused: boolean }>("worker-package-paused", jobId))?.paused) continue
+      const job = await this.files.getRecord<WorkerDispatch>("worker-package", jobId)
+      if (job) failed.add(job.input.package_ref.id)
+    }
     await Promise.all([...states].map(async ([id, state]) => {
       if (state === "linked") return
       const attempt = (await this.files.getRecord<{ n: number }>("router-attempt-package", id))?.n ?? 0
@@ -222,7 +228,6 @@ export class Orchestrator {
     const pending = await this.tickets.firstInput(ticketId, packageId)
     if (pending) return this.launchPackage(ticketId, pending)
     const binding: RouterBinding = { package_id: packageId, session_id: sessionId, superdot: this.superdot, new_ticket_id: ticketId, ...(notification ? { notification } : {}) }
-    let requestedReview = false
     const attemptKey = notification ? notification.notification_id : packageId
     const deliveryKind = notification ? "notification" : "package"
     const attempts = "router-attempt-" + deliveryKind
@@ -242,6 +247,10 @@ export class Orchestrator {
           if (error instanceof Conflict) await this.files.putRecord(attempts, attemptKey, { n: attempt + 1 })
           throw error
         }
+      } else if ("review" in decision) {
+        // 分流决定先落盘；通知尚未发布时按原编号补发。
+        const ack = await this.notices.record(decision.review)
+        if (isErrCode(ack.code)) throw new Error(ack.code)
       } else await this.files.saveRecord("package-ignored", packageId, { ignored: true })
     }
     const saved = await this.files.getRecord<RouterDecision>("router-decision", decisionId)
@@ -254,7 +263,7 @@ export class Orchestrator {
     }
     const tools = routerTools({
       attach: id => saveDecision({ ticket_id: id }), ignore: () => saveDecision({ ignore: true }),
-      reviewed: () => { requestedReview = true }, msg: this.store, tickets: this.tickets, notices: this.notices,
+      review: notice => saveDecision({ review: notice }), msg: this.store, tickets: this.tickets, notices: this.notices,
       packageId, routerSessionId: sessionId, newTicketId: ticketId, searched: { value: false },
     })
     const guidanceKind = notification ? "route-review" : "route"
@@ -280,14 +289,13 @@ export class Orchestrator {
     if (attach && ID.test(attach.ticket_id) && attach.package_ref.id === packageId) {
       const legacyDecision = { ticket_id: attach.ticket_id }
       const ack = await saveDecision(legacyDecision)
-      if (!ok(ack)) throw new Error(ack.code)
+      if (isErrCode(ack.code)) throw new Error(ack.code)
       return dispatch(legacyDecision)
     }
-    if (requestedReview) return
     if (end.ok && /^ignore(?:[。.!！]?|\s*[（(].*[）)])$/i.test(end.text.trim())) {
       const decision = { ignore: true } as const
       const ack = await saveDecision(decision)
-      if (!ok(ack)) throw new Error(ack.code)
+      if (isErrCode(ack.code)) throw new Error(ack.code)
       return dispatch(decision)
     }
     await this.files.putRecord(attempts, attemptKey, { n: attempt + 1 })
@@ -478,7 +486,7 @@ export class Orchestrator {
       if (!await committed() && !await this.files.getRecord("merge-started", jobId)) {
         await this.cancelWorker(source)
         await this.files.putRecord("merge-started", jobId, { started: true })
-        try { await this.deliverWorker(target, { kind: "operation", operation_id: id }, "steer", attempt) }
+        try { await this.deliverWorker(target, { kind: "operation", operation_id: id }, { attempt }) }
         catch (error) { if (await committed()) throw error }
       }
       if (!await committed()) {
@@ -487,7 +495,7 @@ export class Orchestrator {
         return
       }
       const ack = await this.tickets.merge(req)
-      if (!ok(ack)) throw new Error(ack.code)
+      if (isErrCode(ack.code)) throw new Error(ack.code)
       await this.files.putRecord("completed-operation", id, { operation_id: id })
     } finally {
       this.merging.delete(source)
@@ -530,6 +538,7 @@ export class Orchestrator {
   readUserMemory = () => this.files.readUserMemory()
   saveUserMemory = (expectedMarkdown: string, markdown: string) => this.memory.saveUserMemory(expectedMarkdown, markdown)
   readNoteEvidence = ({ note_id }: { note_id: string }) => readNoteEvidence(note_id, this.files, this.store, this.loop)
+  readableTickets = () => this.files.readableTickets()
   listTickets = () => this.tickets.all()
   listNotifications = (state?: "pending" | "handled") => this.notices.list(state)
   handleNotification = (id: string, answer?: string) => this.notices.handle(id, answer)
@@ -619,8 +628,9 @@ export class Orchestrator {
   private async runDownload(ticketId: string, blockedNodeId: string, notificationId: string): Promise<void> {
     const ticket = await this.tickets.ticket(ticketId)
     if (!ticket?.description.visible) return
-    let input = await this.files.getRecord<Extract<WorkerInput, { kind: "download" }>>("download-input", notificationId)
-    if (!input) {
+    type Download = Extract<WorkerInput, { kind: "download" }>
+    let saved = await this.files.getRecord<Download & { delivery_id?: string }>("download-input", notificationId)
+    if (!saved) {
       if (!ticket.review.blocked_node_ids.includes(blockedNodeId)) return
       const blocked = ticket.nodes.find(n => n.node_id === blockedNodeId)
       const raw = blocked?.refs.find(r => r.kind === "attachment")?.id
@@ -636,21 +646,24 @@ export class Orchestrator {
       }
       const op = downloadOperationId(notificationId)
       await this.files.putRecord("download-approval", key(ticketId, raw), { ticket_id: ticketId, raw_id: raw })
-      input = { kind: "download", notification_id: notificationId, operation_id: op, input_node_id: `${ticketId}/operation-${op}`,
+      saved = { kind: "download", delivery_id: op, notification_id: notificationId, operation_id: op, input_node_id: `${ticketId}/operation-${op}`,
         blocked_node_id: blockedNodeId, raw_id: raw, file_path: path }
-      await this.files.saveRecord("download-input", notificationId, input)
+      await this.files.saveRecord("download-input", notificationId, saved)
     }
+    // 旧下载已按通知号写入 DSH，恢复时沿用原键。
+    const { delivery_id = notificationId, ...input } = saved
     await this.appendHostNode(ticketId, { node_id: input.input_node_id, kind: "input", text: "已下载所需文件。",
       refs: [{ kind: "operation", id: input.operation_id }, { kind: "attachment", id: input.raw_id }] })
-    await this.deliverWorker(ticketId, input)
+    await this.deliverWorker(ticketId, input, { original: delivery_id })
   }
 
   // —— Worker 交付：复用每单固定 Session。首次派工开新一轮（queue），之后的归入包与用户操作都用 steer ——
-  private async deliverWorker(ticketId: string, input: WorkerTurnInput, mode: "queue" | "steer" = "steer", attempt = 0): Promise<void> {
-    return this.workerTurns.run(ticketId, () => this.workerSlots.run(() => this.runWorker(ticketId, input, mode, attempt)))
+  private async deliverWorker(ticketId: string, input: WorkerTurnInput, delivery: WorkerDelivery = {}): Promise<void> {
+    return this.workerTurns.run(ticketId, () => this.workerSlots.run(() => this.runWorker(ticketId, input, delivery)))
   }
 
-  private async runWorker(ticketId: string, input: WorkerTurnInput, mode: "queue" | "steer", attempt: number): Promise<void> {
+  private async runWorker(ticketId: string, input: WorkerTurnInput, options: WorkerDelivery): Promise<void> {
+    const { mode = "steer", attempt = 0 } = options
     const ticket = await this.tickets.ticket(ticketId)
     if (input.kind !== "confirm" && !ticket?.description.visible) {
       if (input.kind === "package" && mode === "steer" && !ticket?.nodes.some(node => node.node_id === input.input_node_id))
@@ -676,7 +689,7 @@ export class Orchestrator {
       } finally { await agent.dispose() }
       return
     }
-    const original = originalId(input)
+    const original = options.original ?? originalId(input)
     const requestId = deliveryRequestId(sessionId, input.kind, original)
     const operationNode = input.kind === "operation" ? input.input_node_id : undefined
     if (operationNode) {
@@ -831,7 +844,7 @@ export class Orchestrator {
 
   async archiveClosedWorkspaces(now = Date.now()) {
     const before = now - 30 * 24 * 60 * 60 * 1000
-    for (const ticket of await this.tickets.all()) {
+    for await (const ticket of this.readableTickets()) {
       if (ticket.description.visible) continue
       await this.ticketOperations.run(ticket.ticket_id, () => this.workerTurns.run(ticket.ticket_id, async () => {
         const current = await this.tickets.ticket(ticket.ticket_id)
@@ -852,7 +865,7 @@ function originalId(input: WorkerInput): string {
     case "package": return input.package_ref.id
     case "operation": return input.operation_id
     case "notification": return input.notification.notification_id
-    case "download": return input.notification_id
+    case "download": return input.operation_id
   }
 }
 const supplementText = (req: Extract<SteerRequest, { operation: "supplement" }>): string =>

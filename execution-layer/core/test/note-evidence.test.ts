@@ -14,6 +14,29 @@ import { Tickets } from "../src/tickets.ts"
 import type { Note, RawRecord } from "../src/types.ts"
 import { FakeLoop } from "./fake-loop.ts"
 
+test("确认筛选时，成果直接引用的历史消息不因原件批读而成为本次证据", async t => {
+  const root = await mkdtemp(join(tmpdir(), "hnu-note-history-"))
+  const files = new Files(join(root, "superdot"))
+  const clock = () => "2026-12-01T08:00:00Z"
+  const tickets = new Tickets(files, clock)
+  const old: RawRecord = { ref: { id: "old" }, type: "text", source: "qq", account_id: "me",
+    conversation_id: "class", message_id: "1", sender_id: "me", sender_is_confirmed_user: true,
+    sent_at: clock(), reply_to_message_id: null, content: "上次用旧模板。" }
+  const store = new MessageTools({
+    readPackage: async () => ({ code: "OK", records: [{ ...old, package_role: "history" }], missing_refs: [] }),
+    readRawInBatch: async () => ({ code: "OK", records: [old], missing_refs: [] }),
+    download: async () => ({ code: "REF_NOT_FOUND" }),
+  })
+  const loop = new FakeLoop({ note: [async ({ tool }) => { await tool("publishConfirmedNote", { content: "" }) }] })
+  const host = new Orchestrator({ superdot: files.superdot, files, clock, loop, store })
+  t.after(async () => { await host.stopConfirmedNotes(); await rm(root, { recursive: true, force: true }) })
+  await tickets.create({ ticket_id: "A", package_id: "p-A", title: "课堂汇报", description: "说明", requirement: "要求" }, "router")
+  await tickets.appendHost("A", { node_id: "A/result", kind: "result", text: "成果", refs: [{ kind: "message", id: old.ref.id }] })
+  assert.equal((await host.confirm({ operation: "confirm", operation_id: "confirm-A", ticket_id: "A", node_id: "A/result" })).code, "OK")
+  await host.waitForConfirmedNotes()
+  assert.deepEqual(JSON.parse(loop.deliveries[0].text).user_words, [])
+})
+
 test("新 Worker 能从另一工单的正式 Note 回查用户原话", async t => {
   const root = await mkdtemp(join(tmpdir(), "hnu-worker-note-evidence-"))
   t.after(() => rm(root, { recursive: true, force: true }))

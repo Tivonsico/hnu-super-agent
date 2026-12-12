@@ -7,6 +7,7 @@ import { Context } from "@deepseek-ai/cordis"
 import { mountAgentLoopTestHarness } from "@deepseek-ai/dsh-agent-loop-testkit"
 import { mountWorkerTools } from "./dsh-stack.ts"
 import { createSystemMessage, createUserMessage, freezeMessage, MessageId, LlmAdapter, ToolCallId, type GenerateOptions, type LlmResolvedModelInfo, type StreamChunk } from "@deepseek-ai/dsh-llm"
+import { SessionId, SessionSeq } from "@deepseek-ai/dsh-session"
 import * as Jsonl from "@deepseek-ai/dsh-session-persistence-jsonl"
 import { DshAgentLoop } from "../src/dsh/loop.ts"
 import { installPresets, ROLE_PRESETS } from "../src/dsh/presets.ts"
@@ -108,6 +109,29 @@ test("活跃 Worker 为直接输入追加本轮说明", async t => {
   await handle.dispose()
 })
 
+test("DSH 恢复仅留在收件箱的中继时按原键唤醒一次", async t => {
+  const adapter = new InHistoryAdapter()
+  const { ctx, dot, loop } = await openLoop(t, adapter)
+  for (const mode of ["queue", "steer"] as const) {
+    const sessionId = SessionId("worker-pending-" + mode)
+    const id = MessageId("hnu-exec:pending")
+    const saved = await ctx.sessionPersistence.create(ctx.sessions.prepare(sessionId).header)
+    await saved.append([{ seq: SessionSeq(0), time: Date.now(), type: "agent/inbox/spliced", data: {
+      target: mode === "queue" ? "next-turn" : "next-step", start: 0,
+      inserted: [freezeMessage({ id, role: "user", source: { kind: "hnu-exec", form: "relay" }, content: [{ type: "text", text: "待处理" }] })],
+    } }])
+    await saved.close()
+    const agent = await loop.resume({ sessionId, role: "worker", cwd: dot, prompt: "处理工单", tools: [] })
+    try {
+      for (let i = 0; i < 2; i++) {
+        await agent.send("pending", "待处理", mode)
+        assert.deepEqual(await agent.idle(), { ok: true, text: "完成" })
+      }
+    } finally { await agent.dispose() }
+  }
+  assert.equal(adapter.requests.length, 2)
+})
+
 test("DSH 的首包、归入补包、通知答复和附件交付中断后都可从原工单接续", async t => {
   const adapter = new InHistoryAdapter()
   const { ctx, dot, loop, files } = await openLoop(t, adapter)
@@ -172,12 +196,21 @@ test("DSH 的首包、归入补包、通知答复和附件交付中断后都可�
     assert.equal((await o.getTicket(ticketId))?.nodes.filter(node => node.kind === "interrupted").length, 1, ticketId)
     await using history = await ctx.sessionPersistence.open(workerSessionId(ticketId), "read")
     const { events } = await history.read(0, 256)
-    assert.equal(events.findLast(event => event.type === "turn/end")?.data.reason.kind, "completed", ticketId)
+    assert.deepEqual(events.filter(event => event.type === "turn/end").map(event => event.data.reason.kind),
+      ["interrupted", "completed"], ticketId)
   }
+  // 接续成功后再重放首包，仍应读到首包自己的中断，不能借用末轮成功。
+  const sessionId = workerSessionId("first")
+  const replay = await loop.resume({ sessionId, role: "worker", cwd: dot, prompt: "处理工单", tools: [] })
+  try {
+    await replay.send(deliveryRequestId(sessionId, "package", "pkg-first"), JSON.stringify({ input: cases[0].input }), "queue")
+    assert.equal((await replay.idle()).ok, false)
+  } finally { await replay.dispose() }
   assert.equal(adapter.requests.length, cases.length)
 })
 
-test("在 DSH 停止 Worker 回合后仍可从工单接续", { timeout: 3000 }, async t => {
+for (const cause of ["user", "disposed"] as const) test(
+  cause === "user" ? "在 DSH 停止 Worker 回合后仍可从工单接续" : "宿主停机取消在途 Worker 后可从原工单接续", { timeout: 3000 }, async t => {
   const { promise: started, resolve: entered } = Promise.withResolvers<void>()
   class CancellableAdapter extends InHistoryAdapter {
     override async *stream(request: GenerateOptions): AsyncIterable<StreamChunk> {
@@ -196,15 +229,23 @@ test("在 DSH 停止 Worker 回合后仍可从工单接续", { timeout: 3000 }, 
     description: "任务", requirement: "完成任务" }, "router")
   await files.saveRecord("worker-package", "qq-task", { ticket_id: "cancel", mode: "queue",
     input: { kind: "package", package_ref: { id: "qq-task" }, input_node_id: "cancel/1" } })
-  const o = new Orchestrator({ superdot: dot, files, loop, store: new MessageTools({
+  const host = (loop: DshAgentLoop) => new Orchestrator({ superdot: dot, files, loop, store: new MessageTools({
     readPackage: async () => ({ code: "OK", records: [], missing_refs: [] }),
     readRawInBatch: async () => ({ code: "OK", records: [], missing_refs: [] }),
     download: async () => ({ code: "REF_NOT_FOUND" }),
   }) })
+  let o = host(loop)
   await o.resumePackages()
   await started
-  ctx.agents.get(workerSessionId("cancel"))!.cancel({ kind: "user" }, { keepInbox: false })
-  await o.waitForPackageWork()
+  if (cause === "user") {
+    ctx.agents.get(workerSessionId("cancel"))!.cancel({ kind: cause }, { keepInbox: false })
+    await o.waitForPackageWork()
+  } else {
+    const stopped = o.stopPackages()
+    loop.stop()
+    await stopped
+    o = host(new DshAgentLoop(ctx))
+  }
   const ticket = await o.getTicket("cancel")
   assert.equal(ticket?.description.visible, 1)
   const interrupted = ticket.nodes.find(node => node.kind === "interrupted")
@@ -214,15 +255,16 @@ test("在 DSH 停止 Worker 回合后仍可从工单接续", { timeout: 3000 }, 
   await o.waitForPackageWork()
   await using history = await ctx.sessionPersistence.open(workerSessionId("cancel"), "read")
   const { events } = await history.read(0, 256)
-  assert.equal(events.findLast(event => event.type === "turn/end")?.data.reason.kind, "completed")
+  assert.deepEqual(events.filter(event => event.type === "turn/end").map(event => event.data.reason),
+    [{ kind: "aborted", reason: { kind: cause } }, { kind: "completed" }])
 })
 
 test("DSH 直接采用已交付回执并结束当前回合", async t => {
   class DeliveryAdapter extends InHistoryAdapter {
     async *stream(request: GenerateOptions): AsyncIterable<StreamChunk> {
-      if (this.requests.length !== 0) { yield* super.stream(request); return }
+      if (this.requests.length >= results.length) { yield* super.stream(request); return }
       this.requests.push(request)
-      const id = ToolCallId("record-fixture")
+      const id = ToolCallId("record-" + this.requests.length)
       const name = "publishResult"
       yield { type: "block-start", index: 0, blockType: "tool-call" }
       yield { type: "tool-call-delta", index: 0, id, name, argumentsDelta: "{}" }
@@ -235,25 +277,35 @@ test("DSH 直接采用已交付回执并结束当前回合", async t => {
   const published = files.artifactPath("B/plan.txt")
   await mkdir(join(dot, "artifacts", "B"), { recursive: true })
   await writeFile(published, "本次交付的版本")
+  const results = [
+    { delivery: "45150" },
+    { delivery: "在工单中查看《任务》。", content: "答案是 42。" },
+    { delivery: "登记须知", content: "请携带学生证到图书馆一楼办理登记。".repeat(5) },
+    { delivery: "新版活动通知", content: "这里是本次成果的完整说明。".repeat(8), files: [{ path: published }] },
+  ]
+  const expected = ["45150", "答案是 42。", results[2].content, "plan.txt：新版活动通知"]
   const agent = await loop.create({ sessionId: "worker-finish", role: "worker", cwd: dot, prompt: "处理工单",
     tools: [{ name: "publishResult", description: "发布成果", parameters: {}, execute: async () => ({
-      code: "OK", delivery: "新版活动通知", content: "这里是本次成果的完整说明。", files: [{ path: published }],
+      code: "OK", ...results[adapter.requests.length - 1],
     }) }],
   })
   try {
-    await agent.send("result", "提交成果", "queue")
-    assert.deepEqual(await agent.idle(), { ok: true, text: "这里是本次成果的完整说明。" })
-    assert.equal(adapter.requests.length, 1)
+    for (const i of results.keys()) {
+      await agent.send("result-" + i, "提交成果", "queue")
+      assert.deepEqual(await agent.idle(), { ok: true, text: expected[i] })
+      assert.equal(adapter.requests.length, i + 1)
+    }
     await using history = await ctx.sessionPersistence.open("worker-finish", "read")
     const { events } = await history.read(0, 256)
-    const reply = events.findLast(event => event.type === "assistant/message")
-    const card = events.findLast(event => event.type === "deliverables/presented")
-    assert.deepEqual(reply?.data.message.content, [{ type: "text", text: "这里是本次成果的完整说明。" }])
-    assert.ok(card && reply && reply.seq < card.seq)
-    assert.equal(await readFile(card.data.files[0].path, "utf8"), "本次交付的版本")
+    const replies = events.filter(event => event.type === "assistant/message").filter(event => event.data.message.source.model === "publishResult")
+    assert.deepEqual(replies.map(event => messageText(event.data.message)), expected)
+    const cards = events.filter(event => event.type === "deliverables/presented")
+    assert.equal(cards.length, 1)
+    assert.equal(cards[0].seq, replies.at(-1)!.seq + 1)
+    assert.equal(await readFile(cards[0].data.files[0].path, "utf8"), "本次交付的版本")
     await agent.send("new-input", "新的材料", "queue")
     assert.deepEqual(await agent.idle(), { ok: true, text: "完成" })
-    assert.equal(adapter.requests.length, 2)
+    assert.equal(adapter.requests.length, results.length + 1)
   } finally { await agent.dispose() }
 })
 

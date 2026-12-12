@@ -45,6 +45,7 @@ const call = (http: Http, method: string, path: string, body: unknown = {}, quer
 
 test("记忆设置默认值、按数量保存、无效输入和重启回读", async t => {
   const { files, http } = await setup(t)
+  assert.deepEqual(await call(http, "GET", "/memory/abilities"), { status: 200, body: { code: "OK", items: [] } })
   const read = await call(http, "GET", "/memory/settings")
   assert.equal(read?.status, 200)
   const policy = { ...read.body.policy, note_delay_minutes: 1, review_strategy: "count", review_count: 2, habits: "既有偏好" }
@@ -90,19 +91,27 @@ test("确认延迟在重启后生效，Dreamer 按正式 Note 的数量和等待
   assert.equal((await call(first.http, "POST", "/memory/settings", policy)).status, 200)
   const confirm = await prepare(first.o, "A")
   await call(first.http, "GET", "/tickets/A")
+  const feedback = { ...await prepare(first.o, "Redo"), operation: "feedback", operation_id: "redo", text: "请修改" }
+  assert.equal((await call(first.http, "POST", "/tickets/actions", feedback)).status, 202)
+  await first.o.waitForPackageWork()
   assert.deepEqual(await files.recordIds("confirmed-note"), [])
   assert.equal((await call(first.http, "POST", "/tickets/actions", confirm)).status, 200)
   await first.o.waitForConfirmedNotes()
   assert.deepEqual((await first.o.getTicket("A"))?.note_refs, [])
+  assert.equal((await call(first.http, "POST", "/memory/settings", { ...policy, note_delay_minutes: 60 })).status, 200)
   await first.o.stopConfirmedNotes()
   await first.o.stopMemory()
 
+  // 旧邀请还没有固定清单，不能让第一条正式 Note 提前开批。
+  await files.putRecord("memory-review", "old", { notification_id: "old", occurred_at: new Date(now).toISOString(),
+    state: "pending", note_ids: [], result: null, remind_after: null })
   now += 60_000
   const next = await start()
   await next.o.resumeConfirmedNotes()
   await next.o.waitForConfirmedNotes()
   const [firstNote] = (await next.o.getTicket("A"))!.note_refs
   assert.ok(firstNote)
+  assert.equal((await call(next.http, "POST", "/tickets/actions", confirm)).body.code, "REPLAYED")
   assert.deepEqual(batches, [])
   assert.equal((await call(next.http, "POST", "/memory/settings", { ...policy, note_delay_minutes: 0 })).status, 200)
   for (const id of ["Empty", "B"]) {
@@ -179,6 +188,9 @@ test("批量查看已归入、忽略、失败和待判消息包", async t => {
   await o.notify({ id: pkg })
   await o.notify({ id: "ignore" })
   await o.waitForPackageWork()
+  await files.putRecord("worker-package", "stalled", { input: { package_ref: { id: "qq-supplement" } } })
+  await files.putRecord("worker-package-paused", "stalled", { paused: true })
+  assert.deepEqual((await http.packageStatus({ ids: ["qq-supplement"] })).body.states, { "qq-supplement": "failed" })
   await files.putRecord("takeover-paused", "failed", { paused: true })
   await files.putRecord("takeover", "receipt-1", { package_id: "qq-recheck" })
   await files.putRecord("takeover-paused", "receipt-1", { paused: true })
@@ -230,6 +242,26 @@ test("GET 单工单 / 列表 / 未知工单 404", async t => {
   assert.equal((await call(http, "GET", "/tickets/none")).status, 404)
 })
 
+test("工单和通知可分页，状态过滤在分页之前，默认仍返回全文", async t => {
+  const { http, files, o } = await setup(t)
+  const created_at = "2026-12-08T12:00:00Z"
+  for (const id of ["A", "B", "C"]) {
+    await files.create({ ticket_id: id, title: id, description: { text: id }, created_at },
+      { node_id: id + "/1", kind: "requirement", text: "正文" + id, refs: [], created_at })
+    await o.notices.record({ notification_id: id, origin: "worker", code: "ERROR", content: id, occurred_at: created_at })
+  }
+  await http.handle("A", {})
+  const page = { limit: "1", offset: "1" }
+  const tickets = await call(http, "GET", "/tickets", {}, page)
+  assert.deepEqual(tickets.body.items.map(({ ticket }) => ticket.ticket_id), ["B"])
+  assert.equal(tickets.body.next_offset, 2)
+  const pending = await call(http, "GET", "/notifications", {}, { ...page, state: "pending" })
+  assert.deepEqual(pending.body.items.map(notice => notice.id), ["C"])
+  assert.equal(pending.body.next_offset, null)
+  assert.equal((await http.tickets()).body.items[2].ticket.nodes[0].text, "正文C")
+  assert.equal((await call(http, "GET", "/tickets", {}, { limit: "0" })).status, 400)
+})
+
 test("列表隔离坏工单及坏评审，旧工单末尾缺换行时仍可追加", async t => {
   const { http, o, pkg, files, tid } = await setup(t)
   await o.notify({ id: pkg })
@@ -237,6 +269,8 @@ test("列表隔离坏工单及坏评审，旧工单末尾缺换行时仍可追�
   await writeFile(files.ticketPath("bad-ticket"), "{")
   const valid = await readFile(files.ticketPath(tid), "utf8")
   const [header, first] = valid.trimEnd().split("\n").map(line => JSON.parse(line))
+  await writeFile(files.ticketPath("bad-summary"), [JSON.stringify({ ...header, ticket_id: "bad-summary" }),
+    JSON.stringify({ ...first, node_id: "bad-summary/1", summary: {} })].join("\n"))
   const { text: _text, ...brokenNode } = first
   await writeFile(files.ticketPath("bad-node"), [
     JSON.stringify({ ...header, ticket_id: "bad-node" }),

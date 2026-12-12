@@ -5,9 +5,21 @@ import { inputObject, isRef, nonBlank } from "./operation-input.ts"
 import type { Orchestrator } from "./orchestrator.ts"
 
 export type Reply = { status: number; body: unknown }
-const errStatus: Record<string, number> = { INVALID_INPUT: 400, MEMORY_TOO_LARGE: 400, REF_NOT_FOUND: 404, TICKET_HIDDEN: 404, CONFLICT: 409, AUTHORIZATION_REQUIRED: 403, STORE_UNAVAILABLE: 503 }
-const isErr = (v: unknown): v is { code: string } => !!v && typeof v === "object" && "code" in v && Object.hasOwn(errStatus, String(v.code))
+const errStatus = { INVALID_INPUT: 400, MEMORY_TOO_LARGE: 400, REF_NOT_FOUND: 404, TICKET_HIDDEN: 404, CONFLICT: 409, AUTHORIZATION_REQUIRED: 403, STORE_UNAVAILABLE: 503 }
+const isErr = (v: unknown): v is { code: keyof typeof errStatus } => !!v && typeof v === "object" && "code" in v && Object.hasOwn(errStatus, String(v.code))
 const invalid = (): Reply => err({ code: "INVALID_INPUT" })
+
+type Page = { offset: number; limit: number }
+async function pageOf<T>(source: AsyncIterable<T> | T[], page: Page) {
+  const items: T[] = []
+  let offset = 0
+  for await (const item of source) {
+    if (offset++ < page.offset) continue
+    if (items.length === page.limit) return { items, next_offset: page.offset + page.limit }
+    items.push(item)
+  }
+  return { items, next_offset: null }
+}
 
 export class Http {
   private orchestrator: Orchestrator
@@ -49,8 +61,9 @@ export class Http {
   }
 
   // GET /api/tickets
-  async tickets(): Promise<Reply> {
-    return { status: 200, body: { code: "OK", items: (await this.orchestrator.listTickets()).map(ticket => ({ ticket })) } }
+  async tickets(page?: Page): Promise<Reply> {
+    const result = page ? await pageOf(this.orchestrator.readableTickets(), page) : { items: await this.orchestrator.listTickets() }
+    return { status: 200, body: { code: "OK", ...result, items: result.items.map(ticket => ({ ticket })) } }
   }
 
   // GET /api/memory
@@ -131,10 +144,11 @@ export class Http {
   }
 
   // GET /api/notifications?state=
-  async notifications(state?: string): Promise<Reply> {
+  async notifications(state?: string, page?: Page): Promise<Reply> {
     if (state !== undefined && state !== "pending" && state !== "handled") return invalid()
     const notices = await this.orchestrator.listNotifications(state)
-    const items = await Promise.all(notices.map(async notice => {
+    const result = page ? await pageOf(notices, page) : { items: notices }
+    const items = await Promise.all(result.items.map(async notice => {
       if (notice.origin !== "Dreamer" || notice.code !== "MEMORY_REVIEW") return notice
       const review = await this.orchestrator.memory.readMemoryReview({ notification_id: notice.id })
       if (review.code === "STORE_UNAVAILABLE") console.warn("记忆整理记录无法读取", notice.id)
@@ -142,7 +156,7 @@ export class Http {
       const failure = review.last_failure ? { last_failure: review.last_failure } : {}
       return { ...notice, memory_review: { state: review.state, result: review.result, ...failure } }
     }))
-    return { status: 200, body: { code: "OK", items } }
+    return { status: 200, body: { code: "OK", ...result, items } }
   }
 
   // POST /api/notifications/{id}/handle
@@ -157,7 +171,7 @@ export class Http {
   }
 }
 
-const err = (r: { code: string }): Reply => ({ status: errStatus[r.code] ?? 500, body: { code: r.code } })
+const err = (r: { code: keyof typeof errStatus }): Reply => ({ status: errStatus[r.code], body: { code: r.code } })
 
 // 把方法与路径映射到处理函数。路径段已解码。
 export function route(http: Http, method: string, segments: string[], query: Record<string, string>, body: () => unknown): Promise<Reply> | undefined {
@@ -165,7 +179,16 @@ export function route(http: Http, method: string, segments: string[], query: Rec
   if (method === "POST" && segments.length === 2 && at(0) === "router" && at(1) === "notify") return http.notify(body())
   if (method === "POST" && segments.length === 2 && at(0) === "router" && at(1) === "package-status") return http.packageStatus(body())
   if (method === "POST" && segments.length === 2 && at(0) === "tickets" && at(1) === "actions") return http.actions(body())
-  if (method === "GET" && segments.length === 1 && at(0) === "tickets") return http.tickets()
+  if (method === "GET" && segments.length === 1 && (at(0) === "tickets" || at(0) === "notifications")) {
+    let page: Page | undefined
+    if (query.limit !== undefined || query.offset !== undefined) {
+      const { limit, offset = "0" } = query
+      if (!/^[1-9]\d*$/.test(limit) || !/^\d+$/.test(offset) || !Number.isSafeInteger(Number(limit) + Number(offset)))
+        return Promise.resolve(invalid())
+      page = { limit: Number(limit), offset: Number(offset) }
+    }
+    return at(0) === "tickets" ? http.tickets(page) : http.notifications(query.state, page)
+  }
   if (method === "GET" && segments.length === 2 && at(0) === "tickets") return http.ticket(at(1))
   if (method === "GET" && segments.length === 1 && at(0) === "memory") return http.memory()
   if (method === "POST" && segments.length === 1 && at(0) === "memory") return http.saveMemory(body())
@@ -178,7 +201,6 @@ export function route(http: Http, method: string, segments: string[], query: Rec
   if (method === "POST" && segments.length === 5 && at(0) === "memory" && at(1) === "abilities" && at(3) === "entries")
     return http.correctAbilityEntry(at(2), at(4), body())
   if (method === "GET" && segments.length === 3 && at(0) === "memory" && at(1) === "notes") return http.note(at(2))
-  if (method === "GET" && segments.length === 1 && at(0) === "notifications") return http.notifications(query.state)
   if (method === "POST" && segments.length === 3 && at(0) === "notifications" && at(2) === "handle") return http.handle(at(1), body())
   return undefined
 }

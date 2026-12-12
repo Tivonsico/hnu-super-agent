@@ -8,7 +8,7 @@ import type {
 import type { StoreError, Ticket } from "./types.ts"
 import { ID, key } from "./ids.ts"
 import { KeyedSerial } from "./serial.ts"
-import { reviewNodes } from "./tickets.ts"
+import { questionText, reviewNodes } from "./tickets.ts"
 import { compareTimestamps } from "./message-tools.ts"
 import { inputObject, isRef, nonBlank } from "./operation-input.ts"
 import { validTimestamp } from "./validate.ts"
@@ -32,7 +32,7 @@ const blockerKey = (item: NoticeItem): string | undefined =>
     ? key(item.ticket_id, item.node_id) : undefined
 
 const sameQuestion = (a: NoticeItem, b: NoticeItem): boolean =>
-  a.code === b.code && a.content === b.content && isDeepStrictEqual(a.options, b.options)
+  a.code === b.code && questionText(a.content) === questionText(b.content) && isDeepStrictEqual(a.options, b.options)
 
 function existingQuestion(related: NoticeItem[], item: NoticeItem): NoticeItem | undefined {
   const answered = related.filter(other => other.state === "handled")
@@ -81,6 +81,8 @@ type Receiver = ReceiptReceiver | {
 const answerRequired = (n: NoticeItem): boolean =>
   !!n.options?.length || ["INPUT_NEEDED", "APPROVAL_REQUIRED", "APPROVAL_NEEDED", "ROUTE_REVIEW"].includes(n.code)
 
+type NoticeCommit = NotificationReceipt | StoreError<"CONFLICT" | "STORE_UNAVAILABLE">
+
 export class Notifications {
   private files: Files
   private receivers: Map<string, Receiver>
@@ -93,23 +95,29 @@ export class Notifications {
   register(origin: string, receiver: Receiver): void { this.receivers.set(origin, receiver) }
 
   // host-tool：来源用自分配的 notification_id 发布。首次 pending，同内容重放 REPLAYED，异内容 CONFLICT。
-  async record({ notification_id, ...notice }: Notification): Promise<NotificationReceipt | StoreError<"INVALID_INPUT" | "CONFLICT" | "STORE_UNAVAILABLE">> {
+  async record(notification: Notification, prepare?: (notice: Notification) => Promise<NoticeCommit>): Promise<NoticeCommit | StoreError<"INVALID_INPUT">> {
+    const { notification_id, ...notice } = notification
     if (notice.ticket_id && !ID.test(notice.ticket_id)) return { code: "INVALID_INPUT" }
     if (notice.origin === "execution" || !this.receivers.has(notice.origin)) return { code: "INVALID_INPUT" }
     const item: NoticeItem = { ...notice, id: notification_id, state: "pending" }
     if (!validNotice(item, notification_id)) return { code: "INVALID_INPUT" }
     const blocker = blockerKey(item)
-    const save = async (): Promise<NotificationReceipt | StoreError<"CONFLICT">> => {
+    const save = async (): Promise<NoticeCommit> => {
       const existing = await this.get(item.id)
       if (existing) {
         const { answer, read, resolution, ...registered } = existing
-        return { code: JSON.stringify({ ...registered, state: "pending" }) === JSON.stringify(item) ? "REPLAYED" : "CONFLICT" } as const
+        if (JSON.stringify({ ...registered, state: "pending" }) !== JSON.stringify(item)) return { code: "CONFLICT" }
       }
-      if (blocker) {
+      if (!existing && blocker) {
         const related = (await this.savedNotices()).filter(other => blockerKey(other) === blocker)
         if (existingQuestion(await Promise.all(related.map(other => this.withSavedAnswer(other))), item))
           return { code: "REPLAYED" }
       }
+      if (prepare) {
+        const ack = await prepare(notification)
+        if (ack.code !== "OK" && ack.code !== "REPLAYED") return ack
+      }
+      if (existing) return { code: "REPLAYED" }
       const saved = await this.files.saveRecord("notice", notification_id, item)
       return { code: saved.state === "fresh" ? "OK" : saved.state === "replay" ? "REPLAYED" : "CONFLICT" }
     }

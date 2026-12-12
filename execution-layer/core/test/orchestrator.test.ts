@@ -7,7 +7,7 @@ import { Files } from "../src/files.ts"
 import { Http } from "../src/http.ts"
 import { MessageTools } from "../src/message-tools.ts"
 import { Orchestrator } from "../src/orchestrator.ts"
-import { key, newTicketId, routerSessionId, workerSessionId } from "../src/ids.ts"
+import { deliveryRequestId, downloadOperationId, key, newTicketId, routerSessionId, workerSessionId } from "../src/ids.ts"
 import { FakeLoop, type Turn } from "./fake-loop.ts"
 import type { MessageStore } from "../src/ports.ts"
 
@@ -444,8 +444,21 @@ test("下载授权流程：blocked→通知→allow→下载→download 输入�
   await o.waitForPackageWork()
   const t = (await o.getTicket(tid))!
   const dl = loop.deliveries.find(d => { try { return JSON.parse(d.text).input?.kind === "download" } catch { return false } })!
+  assert.equal(dl.requestId, deliveryRequestId(workerSessionId(tid), "download", downloadOperationId("notice-dl")))
   assert.equal(JSON.parse(dl.text).input.file_path, "/dl/raw-020/f")
   assert.ok(t.nodes.some(n => n.kind === "unblocked"))
+})
+
+test("重启后原归单目标失效，Router 只用新投递键重判一次", async t => {
+  const pkg = "qq-conflict", session = routerSessionId(pkg), tid = newTicketId(pkg)
+  const { o, files, loop, dot } = await setup({ router: [createTurn(tid)] })
+  t.after(async () => { await o.stopPackages(); await rm(dot, { recursive: true, force: true }) })
+  const id = deliveryRequestId(session, "package", pkg)
+  await files.putRecord("router-decision", id, { ticket_id: "gone" })
+  await o.notify({ id: pkg })
+  await o.waitForPackageWork()
+  assert.deepEqual(loop.deliveries.filter(d => d.sessionId === session).map(d => d.requestId), [id + "-1"])
+  assert.deepEqual(await o.packageStatus([pkg]), { [pkg]: "linked" })
 })
 
 test("持久接管立即回执，重复唤醒只派一次，失败后重启继续处理", async () => {

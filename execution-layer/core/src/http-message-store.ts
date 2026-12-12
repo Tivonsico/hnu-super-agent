@@ -1,17 +1,20 @@
 import { readFile } from "node:fs/promises"
 import { isAbsolute } from "node:path"
 import type { MessageStore } from "./ports.ts"
-import type { RawBatch } from "./types.ts"
+import type { RawBatch, Ref } from "./types.ts"
 
 const unavailable = { code: "STORE_UNAVAILABLE" } as const
 type Reply = { body: Record<string, unknown>; status: number }
+const isRefs = (value: unknown): value is Ref[] =>
+  Array.isArray(value) && value.every(r => typeof r?.id === "string" && r.id.trim())
 
 function batch({ body, status }: Reply): RawBatch | typeof unavailable | { code: "INVALID_INPUT" } {
   if (status === 400 && body.code === "INVALID_INPUT") return { code: "INVALID_INPUT" }
-  if (status !== 200 || body.code !== "OK" || !Array.isArray(body.records) || !Array.isArray(body.missing_refs)) return unavailable
-  if (!body.records.every(r => r && typeof r.ref?.id === "string" && typeof r.sent_at === "string") ||
-      !body.missing_refs.every(r => r && typeof r.id === "string")) return unavailable
-  return { code: "OK", records: body.records, missing_refs: body.missing_refs }
+  const { records, missing_refs, degraded_refs } = body
+  if (status !== 200 || body.code !== "OK" || !Array.isArray(records) ||
+      !records.every(r => typeof r?.ref?.id === "string" && typeof r.sent_at === "string") ||
+      !isRefs(missing_refs) || (degraded_refs !== undefined && !isRefs(degraded_refs))) return unavailable
+  return { code: "OK", records, missing_refs, ...(degraded_refs && { degraded_refs }) }
 }
 
 export class HttpMessageStore implements MessageStore {
@@ -45,6 +48,12 @@ export class HttpMessageStore implements MessageStore {
       if (body && typeof body === "object") return { status: res.status, body }
     } catch { /* 连接失败、超时、无效 JSON 统一为可重试的存储错误。 */ }
     return { status: 503, body: unavailable }
+  }
+
+  async readModelSettings() {
+    const { status, body } = await this.request("/api/meta")
+    if (status !== 200 || !body.llm || typeof body.llm !== "object") throw new Error("无法读取工作台模型设置，请检查消息服务和访问凭证")
+    return body.llm as Record<string, unknown>
   }
 
   async readPackage(id: string) {

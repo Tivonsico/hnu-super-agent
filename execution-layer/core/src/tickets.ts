@@ -1,11 +1,13 @@
 // 工单写入与读取工具的核心逻辑。节点 ID 由调用方给定，宿主补 created_at 并发布引用文件。
 import { Conflict, type Files } from "./files.ts"
 import type { AppendTicketNoteArgs, CommitAck, CreateTicketArgs, MergeTicketsArgs, TicketWriteReceipt, WorkerInput } from "./io.ts"
-import type { Candidate, Node, StoreError, Ticket, TicketHeader } from "./types.ts"
+import type { Candidate, MessageRef, Node, StoreError, Ticket, TicketHeader } from "./types.ts"
 import { ID } from "./ids.ts"
 
 type WriteErr = StoreError<"INVALID_INPUT" | "REF_NOT_FOUND" | "CONFLICT" | "STORE_UNAVAILABLE"> & { blocked_node_ids?: string[] }
 const nonEmpty = (s: unknown): s is string => typeof s === "string" && /\S/.test(s)
+
+export const questionText = (text: string) => text.trim().replace(/[。？?！!]+$/, "").trimEnd()
 
 export function ticketVisibility(nodes: Node[]): 0 | 1 {
   const change = nodes.findLast(node => ["stop", "merge_out", "resume"].includes(node.kind))
@@ -43,7 +45,7 @@ export class Tickets {
   constructor(files: Files, clock: () => string) { this.files = files; this.clock = clock }
 
   // Router 建单：写工单头与首个 requirement 节点（宿主固定 <ticket>/1）。按包 ID 去重。
-  async create(args: CreateTicketArgs, routerSessionId: string): Promise<TicketWriteReceipt | WriteErr> {
+  async create(args: CreateTicketArgs, routerSessionId: string, originals: MessageRef[] = []): Promise<TicketWriteReceipt | WriteErr> {
     if (![args.package_id, args.title, args.description, args.requirement].every(nonEmpty) || !ID.test(args.ticket_id))
       return { code: "INVALID_INPUT" }
     const header: TicketHeader = {
@@ -52,7 +54,7 @@ export class Tickets {
     }
     const first: Node = {
       node_id: `${args.ticket_id}/1`, created_at: header.created_at, kind: "requirement", text: args.requirement,
-      refs: [{ kind: "package", id: args.package_id }, { kind: "session", id: routerSessionId, role: "router" }],
+      refs: [{ kind: "package", id: args.package_id }, { kind: "session", id: routerSessionId, role: "router" }, ...originals],
     }
     const record = await this.files.createTicketRecord({ header, first_node: first })
     if (!("ticket_id" in record)) return record
@@ -115,7 +117,7 @@ export class Tickets {
     const out: Candidate[] = []
     for await (const t of this.files.readableTickets()) {
       if (t.description.visible === 1) out.push({
-        ticket_id: t.ticket_id, title: t.title, description: t.description,
+        ticket_id: t.ticket_id, title: t.title, description: { text: t.description.text, visible: 1 },
         latest_package_ref: t.package_refs.at(-1) ?? null,
         awaiting_result_confirmation: Boolean(t.review.result_node_id),
       })

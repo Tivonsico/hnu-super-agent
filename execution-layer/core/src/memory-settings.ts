@@ -51,7 +51,7 @@ export class MemorySettings {
     if (!saved && !this.useDefaults) return notes
     const policy = saved ?? defaults
     const reviews = await this.files.listRecords<{ state: string; note_ids: string[] }>("memory-review")
-    if (reviews.some(review => review.state === "pending")) return notes
+    // pending 只是旧邀请；清单已固定的批次由存储层直接恢复，不经过这里。
     const reviewed = new Set(reviews.filter(review => review.state === "completed").flatMap(review => review.note_ids))
     const pending = notes.filter(note => !reviewed.has(note.note_id))
     if (!pending.length) return []

@@ -137,7 +137,7 @@ test("同一卡点只留一条待答，历史重复通知只向 Worker 投递一
   await Promise.all([notices.handle(first.id, "allow"), notices.handle(duplicate, "allow")])
   assert.equal(replies.length, 1)
   assert.deepEqual(await notices.list("pending"), [])
-  assert.equal((await notices.record({ ...dl, notification_id: "same-question" })).code, "REPLAYED")
+  assert.equal((await notices.record({ ...dl, notification_id: "same-question", content: dl.content.replace(/[?？。]$/, "") })).code, "REPLAYED")
   assert.equal((await notices.record({ ...dl, notification_id: "changed-question", content: "请重新发名单。", options: undefined })).code, "OK")
   assert.deepEqual((await notices.list("pending")).map(item => item.id), ["changed-question"])
   await files.append("C", { node_id: "C/4", created_at: dl.occurred_at, kind: "unblocked",

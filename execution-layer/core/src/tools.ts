@@ -7,8 +7,8 @@ import type { Notifications } from "./notifications.ts"
 import type { readNoteWithEvidence } from "./confirmed-note-evidence.ts"
 import type { Tickets } from "./tickets.ts"
 import type { Tool } from "./ports.ts"
-import type { AppendTicketNoteArgs, Notification } from "./io.ts"
-import type { Ticket } from "./types.ts"
+import type { AppendTicketNoteArgs, CreateTicketArgs, Notification } from "./io.ts"
+import type { MessageRef, RawBatch, RawRecord, Ticket } from "./types.ts"
 import { checkAppend, checkCreate, checkMerge, explain, isFileName, validTimestamp } from "./validate.ts"
 
 const str = { type: "string", minLength: 1, pattern: "\\S" }
@@ -19,7 +19,7 @@ const obj = (properties: object, required: string[]) =>
   ({ type: "object", properties, required, additionalProperties: false })
 
 // 当轮上下文：Router 侧有包与 Router Session；Worker 侧有工单、工作区与下载授权核验。
-export type RouterCtx = { msg: MessageTools; tickets: Tickets; notices: Notifications; packageId: string; routerSessionId: string; newTicketId: string; searched: { value: boolean }; attach?: (ticketId: string) => Promise<RouterDecisionAck>; reviewed?: () => void; ignore?: () => Promise<RouterDecisionAck> }
+export type RouterCtx = { msg: MessageTools; tickets: Tickets; notices: Notifications; packageId: string; routerSessionId: string; newTicketId: string; searched: { value: boolean }; attach?: (ticketId: string) => Promise<RouterDecisionAck>; review?: (notice: Notification) => Promise<RouterDecisionAck>; ignore?: () => Promise<RouterDecisionAck> }
 type RouterDecisionAck = { code: "OK" | "REPLAYED" | "CONFLICT" | "STORE_UNAVAILABLE" }
 export type WorkerCtx = {
   msg: MessageTools; tickets: Tickets; notices: Notifications
@@ -28,15 +28,15 @@ export type WorkerCtx = {
   readNoteWithEvidence(noteId: string): ReturnType<typeof readNoteWithEvidence>
 }
 
-const readPackage = (ctx: { msg: MessageTools }): Tool => ({
+const readPackage = (read: (args: { package_id: string }) => Promise<unknown>): Tool => ({
   name: "readPackage",
-  description: "按包 ID 读取原文和附件。package_role 区分触发消息、后续消息和历史上下文。context_package_refs 可用于核对历史包与候选工单的关系。",
+  description: "按包 ID 读取原文和附件。package_role 区分触发消息、后续消息和历史上下文。context_package_refs 可用于核对历史包与候选工单的关系。degraded_refs 中的原件正文不全，按原 ID 用 readRawInBatch 重读。",
   parameters: obj({ package_id: str }, ["package_id"]),
-  execute: a => ctx.msg.readPackage(a as { package_id: string }),
+  execute: a => read(a as { package_id: string }),
 })
 const readRawInBatch = (ctx: { msg: MessageTools }): Tool => ({
   name: "readRawInBatch",
-  description: "按原件 ID 批量读取记录，按发送时刻升序返回，缺失项单列。",
+  description: "按原件 ID 批量读取记录，按发送时刻升序返回。missing_refs 表示未找到，degraded_refs 表示已找到但正文仍不完整。",
   parameters: obj({ raw_ids: { type: "array", items: str } }, ["raw_ids"]),
   execute: a => ctx.msg.readRawInBatch(a as { raw_ids: string[] }),
 })
@@ -77,15 +77,31 @@ const recordNotification = (ctx: RouterCtx | WorkerCtx, origin: string, delivere
         n.options?.some(({ value }) => value !== "create" && value !== "ignore" &&
           !(value.startsWith("attach:") && ID.test(value.slice("attach:".length)))))
       return { code: "INVALID_INPUT", detail: "ROUTE_REVIEW 的选项值使用 create、ignore 或 attach:工单ID。" }
-    const saved = await ctx.notices.record({ ...n, origin })
-    if (saved.code === "OK" || saved.code === "REPLAYED") ctx.reviewed?.()
-    return saved
+    return ctx.notices.record({ ...n, origin }, ctx.review)
   },
 })
 
+function packageInput(batch: RawBatch) {
+  const degraded = new Set(batch.degraded_refs?.map(ref => ref.id))
+  const originals: MessageRef[] = []
+  const complete: RawRecord[] = []
+  for (const record of batch.records) {
+    if (record.package_role === "history") continue
+    if (degraded.has(record.ref.id)) originals.push({ kind: "message", id: record.ref.id })
+    else complete.push(record)
+  }
+  return { originals, complete }
+}
+
 export function routerTools(ctx: RouterCtx): Tool[] {
+  let originals: MessageRef[] = []
   return [
-    readPackage(ctx), readRawInBatch(ctx),
+    readPackage(async args => {
+      const batch = await ctx.msg.readPackage(args)
+      if (args.package_id === ctx.packageId && batch.code === "OK") originals = packageInput(batch).originals
+      return batch
+    }),
+    readRawInBatch(ctx),
     {
       name: "readCandidateTickets",
       description: "列出全部可见工单的标题、简述与最近消息包引用，供判断新建或归入。",
@@ -102,13 +118,14 @@ export function routerTools(ctx: RouterCtx): Tool[] {
         requirement: { ...str, description: "来自原消息的任务要求、时间与约束。" },
       },
         ["package_id", "ticket_id", "title", "description", "requirement"]),
-      execute: a => {
-        const args = a as never
+      execute: async a => {
+        const args = a as CreateTicketArgs
         const bad = checkCreate(args, { packageId: ctx.packageId, ticketId: ctx.newTicketId, searched: ctx.searched.value })
-        if (!bad) return ctx.tickets.create(args, ctx.routerSessionId)
-        const detail = !ctx.searched.value ? "先调用 readCandidateTickets，再用本轮绑定新建工单。"
-          : "package_id 和 ticket_id 须原样使用本轮的 package_id 和 new_ticket_id。"
-        return Promise.resolve({ ...bad, detail })
+        if (bad) return { ...bad, detail: !ctx.searched.value ? "先调用 readCandidateTickets，再用本轮绑定新建工单。"
+          : "package_id 和 ticket_id 须原样使用本轮的 package_id 和 new_ticket_id。" }
+        if (originals.length && [args.title, args.description, args.requirement].some(text => /(?:学习通作业|附件)正文暂未读取/.test(text)))
+          return { code: "INVALID_INPUT", detail: "请按原件 ID 重读正文。只登记已核实的要求，不要将读取状态写入工单。" }
+        return ctx.tickets.create(args, ctx.routerSessionId, originals)
       },
     },
     {
@@ -137,11 +154,11 @@ export async function registerWorkerInput(msg: MessageTools, tickets: Tickets, t
   input: { packageId: string; nodeId: string }) {
   const message = await msg.readPackage({ package_id: input.packageId })
   if (message.code === "STORE_UNAVAILABLE") return message
-  const text = message.code === "OK" ? message.records.filter(record => record.package_role !== "history")
-    .map(record => record.content.trim()).filter(Boolean).join("\n") : ""
+  const { complete, originals } = message.code === "OK" ? packageInput(message) : { complete: [], originals: [] }
+  const text = complete.map(record => record.content.trim()).filter(Boolean).join("\n")
   return tickets.append({ ticket_id: ticketId, node: {
     node_id: input.nodeId, kind: "input", text: text || "收到补充消息，原文和附件见消息包。",
-    refs: [{ kind: "package", id: input.packageId }],
+    refs: [{ kind: "package", id: input.packageId }, ...originals],
   } }, workspace, false, true)
 }
 
@@ -235,14 +252,14 @@ export function workerTools(ctx: WorkerCtx): Tool[] {
     return unavailable ? { code: "STORE_UNAVAILABLE" } as const : unauthorized
   }
   return [
-    { ...readPackage(ctx), execute: args => readBoundPackage(args as { package_id: string }) },
+    readPackage(readBoundPackage),
     { ...readRawInBatch(ctx), execute: async args => {
       const raw_ids = (args as { raw_ids?: string[] } | null)?.raw_ids!
       return await checkRaw(raw_ids) ?? await ctx.msg.readRawInBatch({ raw_ids })
     } },
     {
       name: "readNoteWithEvidence",
-      description: "仅在核查记忆条目的原始出处时使用，传入记忆中引用的正式 Note ID；交付绑定中的 note_id 不是已发布笔记，切勿调用读取。",
+      description: "核查记忆出处时，按已发布的正式 Note 编号读取笔记与原始依据。",
       parameters: obj({ note_id: id }, ["note_id"]),
       execute: a => ctx.readNoteWithEvidence((a as { note_id: string } | null)?.note_id ?? ""),
     },
@@ -296,9 +313,9 @@ export function workerTools(ctx: WorkerCtx): Tool[] {
       parameters: obj({
         node_id: { ...str, description: "本工单尚未使用的节点 ID。" },
         value: { type: "number", description: "用户只问单个确定数值时填写，宿主直接交付。" },
-        content: { ...str, description: "可直接使用的成品正文或结论；附带 artifacts 文件时，写明真实文件名、文件包含的内容与关键变化，无需照抄长文件全文。不写完成声明、过程解释或备选版本。" },
+        content: { ...str, description: "可直接使用的成品正文或结论；交付文件时，用一两句话写明真实文件名、主要内容和本版关键变化。不写完成声明、过程解释或备选版本。" },
         receipt: { ...shortText, description: "60 字以内，先写核心结论或新版文件名。无附件且正文超过 60 字时必填，完整成稿留在 content。" },
-        artifacts: { type: "array", items: str, description: "本次写入工作区 artifacts/ 的新文件名（改版必须换新名字）；纯文字无需填写。" },
+        artifacts: { type: "array", items: str, description: "本次写入 artifacts/ 的新文件名。每件作品默认只交一种格式，改版换新名字；纯文字无需填写。" },
       }, ["node_id"]),
       execute: async a => {
         const { node_id, value, content, receipt, artifacts = [] } = (a ?? {}) as {
