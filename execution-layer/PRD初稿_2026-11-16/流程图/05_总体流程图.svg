@@ -420,7 +420,7 @@
     },
     {
       "id": "node-router-ignore",
-      "label": "忽略 / 待确认",
+      "label": "请用户确认",
       "type": "step",
       "members": [
         "node-router-ignore",
@@ -1855,7 +1855,7 @@
     "指定合并工单的转折提前至前端下缘外；Dreamer整体左移并避开通知横线，统一记忆连接改为水平直线，通知线仅保留两个弯折。",
     "删除Notice Hub、DSSA参考框；左侧数据库整体右移450。到Router的三条读取路径保持顺序，到Worker的上下文路径改为直线；查看工单和编辑Skills仍沿外侧走线，零业务交叉。",
     "删除工单A、B、C之间的汇总线和汇流点；仅以工单A为例直接连接右侧数据库工单／节点流，保留独立端口和单向箭头。",
-    "Router 上排为监听和取任务、识别任务、忽略／待确认，下排为分派 Worker、新建初始工单、归入已有工单。下排三条线分别通往 Worker、工单和补充／反馈入口。"
+    "Router 上排为监听和取任务、识别任务、请用户确认，下排为分派 Worker、新建初始工单、归入已有工单。下排三条线分别通往 Worker、工单和补充／反馈入口。"
   ]
 }</metadata>
   <defs>
@@ -2168,9 +2168,9 @@
       <rect id="node-router-identify-box" data-node-id="node-router-identify" x="1730" y="1390" width="320" height="70" rx="4" fill="white" stroke="#111" stroke-width="2.2" />
       <text id="node-router-identify-label" data-node-id="node-router-identify" x="1890" y="1425" font-size="33" text-anchor="middle" dominant-baseline="central">识别任务</text>
     </g>
-    <g id="node-router-ignore" data-kind="node" data-node-id="node-router-ignore" data-node-type="step" data-label="忽略 / 待确认" data-parent="node-router">
+    <g id="node-router-ignore" data-kind="node" data-node-id="node-router-ignore" data-node-type="step" data-label="请用户确认" data-parent="node-router">
       <rect id="node-router-ignore-box" data-node-id="node-router-ignore" x="2090" y="1390" width="320" height="70" rx="4" fill="white" stroke="#111" stroke-width="2.2" />
-      <text id="node-router-ignore-label" data-node-id="node-router-ignore" x="2250" y="1425" font-size="33" text-anchor="middle" dominant-baseline="central">忽略 / 待确认</text>
+      <text id="node-router-ignore-label" data-node-id="node-router-ignore" x="2250" y="1425" font-size="33" text-anchor="middle" dominant-baseline="central">请用户确认</text>
     </g>
     <g id="node-router-merge" data-kind="node" data-node-id="node-router-merge" data-node-type="step" data-label="归入已有工单" data-parent="node-router">
       <rect id="node-router-merge-box" data-node-id="node-router-merge" x="2090" y="1500" width="320" height="70" rx="4" fill="white" stroke="#111" stroke-width="2.2" />

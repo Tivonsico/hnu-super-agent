@@ -276,6 +276,7 @@ export async function buildDatasetStore(c: BenchCase, rootDir: string): Promise<
       account_id: frontend ? "local" : "hnu-acc-1",
       conversation_id: r.conversation_id ?? (frontend ? "global-input" : "campus-group-1"),
       message_id: `msg-${r.id}`,
+      ...(r.sender_is_confirmed_user !== undefined ? { sender_is_confirmed_user: r.sender_is_confirmed_user } : {}),
       sender_id: r.sender_id ?? (frontend ? "user" : "student-1"),
       sent_at: r.sent_at ?? "2026-11-26T10:00:00+08:00",
       reply_to_message_id: null,
@@ -368,7 +369,7 @@ export class FakeLoop implements LoopPort {
     const loop = this
     const queue: Delivery[] = []
     let running: Promise<RunEnd> | undefined
-    let lastEnd: RunEnd = { ok: true, text: "ignore" }
+    let lastEnd: RunEnd = { ok: true, text: "" }
 
     const tool = (name: string, args: unknown) => {
       const t = spec.tools.find(x => x.name === name)
@@ -391,7 +392,7 @@ export class FakeLoop implements LoopPort {
           const out = turn ? await turn({ binding, tool, spec, signal: ac.signal }) : undefined
           lastEnd = {
             ok: out?.ok ?? !ac.signal.aborted,
-            text: out?.text ?? "ignore",
+            text: out?.text ?? "",
             ...(out?.aborted !== undefined ? { aborted: out.aborted } : ac.signal.aborted ? { aborted: true } : {}),
             ...(out?.error ? { error: out.error } : {}),
           }

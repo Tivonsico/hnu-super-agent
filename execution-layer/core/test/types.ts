@@ -57,6 +57,7 @@ export type BenchRecord = {
   type: "text" | "file"
   source?: string
   sender_id?: string
+  sender_is_confirmed_user?: boolean
   conversation_id?: string
   content: string
   sent_at?: string

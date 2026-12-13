@@ -507,7 +507,7 @@ test("DSH 原生上下文剥离、按角色工具筛选与预设注册", async t
   }
   assert.ok(!dReq.messages.some(m => messageText(m).includes("<hnu-context")), "Dreamer 不注入上下文槽位")
   const names = (req: GenerateOptions) => (req.tools ?? []).map(tool => tool.name).sort()
-  assert.deepEqual(names(rReq), ["attachToTicket", "createTicket", "ignorePackage", "read", "readCandidateTickets", "readPackage", "readRawInBatch", "recordNotification", "skill"].sort())
+  assert.deepEqual(names(rReq), ["attachToTicket", "createTicket", "read", "readCandidateTickets", "readPackage", "readRawInBatch", "recordNotification", "skill"].sort())
   assert.ok(names(wReq).includes("bash") && names(wReq).includes("write") && names(wReq).includes("publishConfirmedNote"))
   const noteSchema = JSON.stringify((wReq.tools ?? []).find(tool => tool.name === "publishConfirmedNote"))
   assert.doesNotMatch(noteSchema, /当次具体值|筛选过程|旧规则|对照/)

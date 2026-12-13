@@ -57,7 +57,7 @@
 | `in-worker-evidence` | 看门狗与消息包<br>`message` | Worker<br>`worker` | Worker 按包 ID 读整包原文，按 ref.id 回查指定原件。下载后沿实际路径打开文件。 |
 | `in-knowledge-router` | Skills、模板与记忆<br>`knowledge` | Router<br>`router` | Router 用 read 或 skill 读资料，按会话 ID 用 read 或 bash 读原生 JSONL。 |
 | `in-knowledge-worker` | Skills、模板与记忆<br>`knowledge` | Worker<br>`worker` | Worker 用 read 或 bash 按固定路径读取原操作、Note 和 Session 轨迹。 |
-| `in-candidates-router` | 工单合并匹配检索<br>`candidates` | Router<br>`router` | 每个包先查全部可见简述，再读命中工单详情，然后判断新建、归入或忽略。 |
+| `in-candidates-router` | 工单合并匹配检索<br>`candidates` | Router<br>`router` | 每个包先查全部可见简述，再读命中工单详情，然后判断新建、归入或请用户确认。 |
 | `in-user-steer` | 用户对已有工单的操作<br>`user` | 工单补充／反馈（steer）<br>`steer` | 用户的补充、反馈、终止、恢复已终止工单、恢复异常中断及指定合并，均按目标工单直接交到 steer。 |
 | `in-user-ticket` | 用户对已有工单的操作<br>`user` | 工单与节点<br>`ticket` | 工单程序追加确认节点。刷新由前端宿主直接读取已提交工单。 |
 | `router-dispatch` | Router<br>`router` | Worker<br>`worker` | 建单成功后，宿主交付本单路径、Worker Session ID 和首个包引用。 |

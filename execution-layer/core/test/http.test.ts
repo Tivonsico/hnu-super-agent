@@ -199,7 +199,7 @@ test("notify 缺字段 400", async t => {
 test("批量查看已归入、忽略、失败和待判消息包", async t => {
   const { http, o, pkg, files } = await setup(t)
   await o.notify({ id: pkg })
-  await o.notify({ id: "ignore" })
+  await files.putRecord("package-ignored", "ignore", { ignored: true })
   await o.waitForPackageWork()
   await files.putRecord("worker-package", "stalled", { input: { package_ref: { id: "qq-supplement" } } })
   await files.putRecord("worker-package-paused", "stalled", { paused: true })

@@ -19,7 +19,7 @@ const obj = (properties: object, required: string[]) =>
   ({ type: "object", properties, required, additionalProperties: false })
 
 // 当轮上下文：Router 侧有包与 Router Session；Worker 侧有工单、工作区与下载授权核验。
-export type RouterCtx = { msg: MessageTools; tickets: Tickets; notices: Notifications; packageId: string; routerSessionId: string; newTicketId: string; searched: { value: boolean }; attach?: (ticketId: string) => Promise<RouterDecisionAck>; review?: (notice: Notification) => Promise<RouterDecisionAck>; ignore?: () => Promise<RouterDecisionAck> }
+export type RouterCtx = { msg: MessageTools; tickets: Tickets; notices: Notifications; packageId: string; routerSessionId: string; newTicketId: string; searched: { value: boolean }; attach?: (ticketId: string) => Promise<RouterDecisionAck>; review?: (notice: Notification) => Promise<RouterDecisionAck> }
 type RouterDecisionAck = { code: "OK" | "REPLAYED" | "CONFLICT" | "STORE_UNAVAILABLE" }
 export type WorkerCtx = {
   msg: MessageTools; tickets: Tickets; notices: Notifications
@@ -45,7 +45,7 @@ const legacyApprovalCodes = ["APPROVAL_REQUIRED", "APPROVAL_NEEDED"]
 const recordNotification = (ctx: RouterCtx | WorkerCtx, origin: string, delivered?: Set<string>): Tool => ({
   name: "recordNotification",
   description: origin === "router"
-    ? "归属不明确时发 ROUTE_REVIEW，带本轮 package_ref。可选跟进的活动给 create（建单跟进）和 ignore（忽略）；确认归属给 attach:<ticket_id>。正文给出用户作决定需要的任务和分歧，省去候选筛选过程。"
+    ? "跟进意愿或归属不明确时发 ROUTE_REVIEW，带本轮 package_ref。提供 create（建单跟进）或 attach:<ticket_id>（归入）。只有用户可以选择 ignore（忽略）。正文给出用户作决定需要的任务和分歧，省去候选筛选过程。"
     : "需要用户提供材料或决定时，引用已保存的 blocked 节点发 INPUT_NEEDED。把当前问题放在开头，60 字以内。下载许可在 blocked 节点引用附件，并提供 allow 和 decline。成果用 publishResult 一次交付。",
   parameters: obj({
     notification_id: id, code: { enum: origin === "router" ? ["ROUTE_REVIEW", "ERROR"] : workerNoticeCodes }, content: str, occurred_at: { type: "string", format: "date-time" },
@@ -94,11 +94,13 @@ function packageInput(batch: RawBatch) {
 }
 
 export function routerTools(ctx: RouterCtx): Tool[] {
-  let originals: MessageRef[] = []
+  const originals = new Map<string, MessageRef>()
   return [
     readPackage(async args => {
       const batch = await ctx.msg.readPackage(args)
-      if (args.package_id === ctx.packageId && batch.code === "OK") originals = packageInput(batch).originals
+      if (args.package_id === ctx.packageId && batch.code === "OK") {
+        for (const ref of packageInput(batch).originals) originals.set(ref.id, ref)
+      }
       return batch
     }),
     readRawInBatch(ctx),
@@ -123,9 +125,9 @@ export function routerTools(ctx: RouterCtx): Tool[] {
         const bad = checkCreate(args, { packageId: ctx.packageId, ticketId: ctx.newTicketId, searched: ctx.searched.value })
         if (bad) return { ...bad, detail: !ctx.searched.value ? "先调用 readCandidateTickets，再用本轮绑定新建工单。"
           : "package_id 和 ticket_id 须原样使用本轮的 package_id 和 new_ticket_id。" }
-        if (originals.length && [args.title, args.description, args.requirement].some(text => /(?:学习通作业|附件)正文暂未读取/.test(text)))
+        if (originals.size && [args.title, args.description, args.requirement].some(text => /(?:学习通作业|附件)正文暂未读取/.test(text)))
           return { code: "INVALID_INPUT", detail: "请按原件 ID 重读正文。只登记已核实的要求，不要将读取状态写入工单。" }
-        return ctx.tickets.create(args, ctx.routerSessionId, originals)
+        return ctx.tickets.create(args, ctx.routerSessionId, [...originals.values()])
       },
     },
     {
@@ -139,12 +141,6 @@ export function routerTools(ctx: RouterCtx): Tool[] {
         if (!ticket?.description.visible) return { code: "REF_NOT_FOUND" }
         return ctx.attach(ticketId)
       },
-    },
-    {
-      name: "ignorePackage",
-      description: "当前包没有需要跟进的任务时，结束接管。",
-      parameters: obj({}, []),
-      execute: async () => ctx.ignore?.() ?? { code: "INVALID_INPUT" },
     },
     recordNotification(ctx, "router"),
   ]
