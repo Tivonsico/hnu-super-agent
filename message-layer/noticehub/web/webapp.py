@@ -4100,11 +4100,14 @@ class _Handler(
         from noticehub.receivers.subscriptions import save_subscriptions
 
         # 缺键由 update_env_file 追加。全新安装的 .env 可能没有这两行，不能因此失败。
-        if private_ids is not None and not self._is_local_framework_request():
+        normalized_private = None if private_ids is None else list(dict.fromkeys(private_ids))
+        if (normalized_private is not None
+                and tuple(normalized_private) != tuple(settings.qq_private_ids)
+                and not self._is_local_framework_request()):
             self._json(403, {"ok": False, "error": "请在本机保存私聊订阅"})
             return
         result = save_subscriptions(settings, groups, aliases if "aliases" in payload else settings.group_aliases, write=update_env_file,
-                                    private_ids=None if private_ids is None else list(dict.fromkeys(private_ids)))
+                                    private_ids=normalized_private)
         if not result.get("ok"):
             self._json(400, {"ok": False, "error": result.get("error") or ".env 写入失败"}); return
         self._json(200, {"ok": True, "groups": result["groups"], "applied": True}); return
@@ -4481,7 +4484,7 @@ class _Handler(
                 self._json(409, {"ok": False, "error": "请在 QQ 接入使用 SuperDot 管理的 NapCat。"})
                 return False
             if path in {"/api/napcat/install", "/api/napcat/launch", "/api/napcat/restart",
-                        "/api/napcat/autosetup"} and not self._is_local_framework_request(self.server.settings):
+                        "/api/napcat/autosetup"} and not self._is_local_framework_request():
                 self._json(403, {"ok": False, "error": "请在本机打开 SuperDot 管理 NapCat。"})
                 return False
         return True

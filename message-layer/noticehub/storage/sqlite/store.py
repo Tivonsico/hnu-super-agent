@@ -695,7 +695,10 @@ class Store(WorkOrderRepository):
                 (source == "onebot" or (source == "onebot-catchup" and _catchup_transaction is not None))
                 and event == "GROUP_MESSAGE_CREATE" and bool(account_id)
             )
-            qq_private = source == "onebot" and route_to_router and event == "PRIVATE_MESSAGE_CREATE"
+            qq_private = (
+                (source == "onebot" or (source == "onebot-catchup" and _catchup_transaction is not None))
+                and route_to_router and event == "PRIVATE_MESSAGE_CREATE"
+            )
             qq_input = not history_only and (qq_group or qq_private)
             other_input = route_to_router and bool(group_id) and source in {"wechat", "dingtalk", "chaoxing"}
             position = cursor.lastrowid if inserted else None
@@ -723,10 +726,10 @@ class Store(WorkOrderRepository):
                 entry = connection.execute("SELECT value FROM meta WHERE key=?", (SCREENING_KEY,)).fetchone()
                 screening = parse_screening(json.loads(entry["value"])) if entry is not None else default_screening()
                 qq_rule = None
-                if qq_group:
+                if qq_group or qq_private:
                     entry = connection.execute("SELECT value FROM meta WHERE key=?", (RULE_KEY,)).fetchone()
                     qq_rule = parse_rule(json.loads(entry["value"])) if entry is not None else parse_rule({})
-                    if subscribed_qq:
+                    if qq_group and subscribed_qq:
                         qq_rule["include_self"] = includes_own_qq_messages(qq_rule, group_id)
                         qq_rule["group_ids"] = [group_id]
                 rule = rule_for_channel(

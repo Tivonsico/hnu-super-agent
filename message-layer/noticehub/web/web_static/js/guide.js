@@ -106,7 +106,8 @@ function checkFrameworkConnection(force) {
   function update(status) {
     var online = status.online === true;
     var groups = document.getElementById('groupbox');
-    var shouldLoad = online && (!frameworkOnline || force);
+    var hasRenderedGroups = !!document.querySelector('#groups input[type="checkbox"]');
+    var shouldLoad = online && (force || (!frameworkOnline && !hasRenderedGroups));
     frameworkOnline = online;
     if (online) {
       frameworkActionError = false;

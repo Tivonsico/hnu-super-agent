@@ -14,6 +14,10 @@ import { runDreamer } from "../src/dreamer.ts"
 import { MemoryReviews, type MemoryReviewOptions } from "../src/memory-review.ts"
 
 const now = "2026-12-05T09:00:00.000Z"
+const expectedErrorOptions = [
+  { value: "retry", label: "重试本批整理" },
+  { value: "dismiss", label: "暂不重试，关闭提醒" },
+]
 type Batch = { notification_id: string; note_ids: readonly string[] }
 
 async function fixture(t: TestContext, options?: MemoryReviewOptions) {
@@ -63,6 +67,15 @@ async function waitUntil(check: () => Promise<boolean> | boolean, timeoutMs = 50
     await sleep(10)
   }
   throw new Error("等待状态超时")
+}
+
+function assertReopened(review: Awaited<ReturnType<MemoryReviews["readMemoryReview"]>>) {
+  assert.equal(review.code, "OK")
+  assert.equal(review.state, "confirmed")
+  assert.equal(review.attempt, 0)
+  assert.equal(review.last_failure, undefined)
+  assert.equal(review.failure_reason, undefined)
+  assert.equal(review.dismissed, undefined)
 }
 
 test("空库启动零回调，提交一份笔记后自动开批", async t => {
@@ -202,15 +215,22 @@ test("Dreamer 返回非法 JSON 达重试上限后挂起、每次重试开新会
   const seenFailures: unknown[] = []
   const badReplies = ["这不是 JSON 提案", "```json\n{\"edits\":[]}\n```", "still bad"]
   let badCalls = 0
+  let failA = true
   const loop = new FakeLoop({
     dreamer: [async ({ binding, spec, tool }) => {
       seenSessions.push(spec.sessionId)
       seenFailures.push(binding.previous_failure)
       for (const id of binding.note_ids) await tool("readReviewNote", { note_id: id })
-      if (binding.note_ids.includes("A")) return { text: badReplies[badCalls++] ?? "bad" }
+      if (failA && binding.note_ids.includes("A")) return { text: badReplies[badCalls++] ?? "bad" }
       return { text: '{"edits":[]}' }
     }],
   })
+  const resumedSessions: string[] = []
+  const originalResume = loop.resume
+  loop.resume = async spec => {
+    resumedSessions.push(spec.sessionId)
+    return originalResume(spec)
+  }
   const store = new MessageTools({
     readRawInBatch: async ids => ({ code: "OK", records: ids.map(id => messages.get(id)).filter((m): m is NonNullable<typeof m> => Boolean(m)), missing_refs: [] }),
     readPackage: async () => ({ code: "REF_NOT_FOUND" }),
@@ -245,6 +265,14 @@ test("Dreamer 返回非法 JSON 达重试上限后挂起、每次重试开新会
     assert.equal(pendingNotices.length, 1)
     assert.equal(pendingNotices[0].origin, "Dreamer")
     assert.equal(pendingNotices[0].code, "ERROR")
+    assert.deepEqual(pendingNotices[0].options, expectedErrorOptions)
+    assert.match(pendingNotices[0].content, /INVALID_JSON/)
+    assert.match(pendingNotices[0].content, /重试本批整理/)
+    assert.match(pendingNotices[0].content, /暂不重试，关闭提醒/)
+    assert.deepEqual(await notices.handle(pendingNotices[0].id), { code: "INVALID_INPUT" })
+    assert.deepEqual(await notices.handle(pendingNotices[0].id, ""), { code: "INVALID_INPUT" })
+    assert.deepEqual(await notices.handle(pendingNotices[0].id, "invalid"), { code: "INVALID_INPUT" })
+    assert.equal((await notices.list("pending")).length, 1)
 
     // 确认达到上限后不会继续死循环烧 Token
     await sleep(60)
@@ -257,18 +285,19 @@ test("Dreamer 返回非法 JSON 达重试上限后挂起、每次重试开新会
       .some(r => r.state === "completed" && r.note_ids.includes("B")))
     assert.equal(seenSessions.length, 4)
 
-    // 通过通知栏人工处理失败通知，可手动重试原失败批次 A
-    const retryLoop = new FakeLoop({
-      dreamer: [async ({ binding, tool }) => {
-        for (const id of binding.note_ids) await tool("readReviewNote", { note_id: id })
-        return { text: '{"edits":[]}' }
-      }],
-    })
-    await reviews.stop()
-    await reviews.start(id => runDreamer(fakeHost, retryLoop, id))
-    const handled = await notices.handle(pendingNotices[0].id)
-    assert.equal(handled.code, "OK")
+    // 通过通知栏人工选择「重试本批整理」，应开启全新会话（不复用挂起前旧会话）并一次完成
+    failA = false
+    const handled = await notices.handle(pendingNotices[0].id, "retry")
+    assert.deepEqual(handled, { code: "OK", id: pendingNotices[0].id, state: "handled", accepted: true })
     await waitUntil(async () => (await reviews.readMemoryReview({ notification_id: failedReview.notification_id })).state === "completed")
+    assert.equal(seenSessions.length, 5)
+    assert.equal(new Set(seenSessions).size, 5, "手动重试应开启全新会话 ID，不得与挂起前失败会话冲突")
+    assert.deepEqual(resumedSessions, [])
+    assert.deepEqual(await notices.list("pending"), [])
+    const handledNotices = await notices.list("handled")
+    assert.equal(handledNotices.length, 1)
+    assert.equal(handledNotices[0].id, pendingNotices[0].id)
+    assert.equal(handledNotices[0].answer, "retry")
   } finally {
     await reviews.stop()
   }
@@ -370,7 +399,13 @@ test("MEMORY_TOO_LARGE 立即挂起不重跑模型、不阻塞后续批次；缩
     const [failedA] = await files.listRecords<{ notification_id: string; state: string; last_failure?: string }>("memory-review")
     assert.equal(failedA.state, "failed")
     assert.equal(failedA.last_failure, "MEMORY_TOO_LARGE")
-    assert.equal((await notices.list("pending")).length, 1)
+    const oversizedNotices = await notices.list("pending")
+    assert.equal(oversizedNotices.length, 1)
+    assert.deepEqual(oversizedNotices[0].options, expectedErrorOptions)
+    assert.match(oversizedNotices[0].content, /记忆管理/)
+    assert.doesNotMatch(oversizedNotices[0].content, /用户记忆/)
+    assert.match(oversizedNotices[0].content, /重试本批整理/)
+    assert.match(oversizedNotices[0].content, /暂不重试，关闭提醒/)
 
     // 后续新笔记 B（无需改正文）不受阻塞正常完成
     await commit("B")
@@ -384,6 +419,9 @@ test("MEMORY_TOO_LARGE 立即挂起不重跑模型、不阻塞后续批次；缩
     await waitUntil(async () => (await reviews.readMemoryReview({ notification_id: failedA.notification_id })).state === "completed")
     assert.equal(dreamerCalls, 2)
     assert.match((await reviews.readGlobalMemory()).markdown, /这条新偏好会把总大小撑爆上限/)
+    assert.deepEqual(await notices.handle(oversizedNotices[0].id, "retry"), {
+      code: "OK", id: oversizedNotices[0].id, state: "handled",
+    })
   } finally {
     await reviews.stop()
   }
@@ -410,10 +448,188 @@ test("临时故障按指数退避重试 3 次后挂起，处理通知可手动�
 
     const [notice] = await notices.list("pending")
     assert.ok(notice && notice.origin === "Dreamer" && notice.code === "ERROR")
+    assert.deepEqual(notice.options, expectedErrorOptions)
+    assert.deepEqual(await notices.handle(notice.id), { code: "INVALID_INPUT" })
     shouldFail = false
-    assert.equal((await notices.handle(notice.id)).code, "OK")
+    assert.deepEqual(await notices.handle(notice.id, "retry"), {
+      code: "OK", id: notice.id, state: "handled", accepted: true,
+    })
     await waitUntil(async () => (await reviews.readMemoryReview({ notification_id: failed.notification_id })).state === "completed")
     assert.equal(timestamps.length, 5)
+  } finally {
+    await reviews.stop()
+  }
+})
+
+test("失败通知选择 dismiss 后关闭提醒并持久化放弃标记，不自动重跑也不阻塞新笔记；显式重试清除放弃标记并完成", async t => {
+  const fastDelays = { retryDelays: { deterministic: [10], transient: [10] } }
+  const { files, notices, reviews, commit } = await fixture(t, fastDelays)
+  await commit("A")
+  const calls: string[][] = []
+  let failA = true
+  const run = async (target: MemoryReviews, notification_id: string, note_ids: readonly string[]) => {
+    calls.push([...note_ids])
+    if (failA && note_ids.includes("A")) throw new Error("STORE_UNAVAILABLE")
+    await target.finishMemoryReview({ notification_id, edits: [] })
+  }
+
+  await reviews.start((id, noteIds) => run(reviews, id, noteIds))
+  try {
+    await waitUntil(async () => (await files.listRecords<{ state: string }>("memory-review")).some(r => r.state === "failed"))
+    const [failedA] = await files.listRecords<{ notification_id: string; state: string }>("memory-review")
+    const [notice] = await notices.list("pending")
+    assert.ok(notice)
+    assert.deepEqual(notice.options, expectedErrorOptions)
+
+    const handled = await notices.handle(notice.id, "dismiss")
+    assert.deepEqual(handled, { code: "OK", id: notice.id, state: "handled" })
+    assert.deepEqual(await notices.list("pending"), [])
+    const handledNotices = await notices.list("handled")
+    assert.equal(handledNotices.length, 1)
+    assert.equal(handledNotices[0].id, notice.id)
+    assert.equal(handledNotices[0].answer, "dismiss")
+
+    const afterDismiss = await reviews.readMemoryReview({ notification_id: failedA.notification_id })
+    assert.equal(afterDismiss.code, "OK")
+    assert.equal(afterDismiss.state, "failed")
+    assert.equal(afterDismiss.last_failure, "STORE_UNAVAILABLE")
+    assert.equal(afterDismiss.dismissed, true)
+  } finally {
+    await reviews.stop()
+  }
+
+  // 重启新实例后仍保持 failed + dismissed，不会自动重跑 A，且不阻塞后续新笔记 B
+  const callsBeforeRestart = calls.length
+  const restarted = new MemoryReviews(files, notices, () => now, note_id => files.readCommittedNote({ note_id }).then(read => read.code === "OK"
+    ? { ...read, records: [], operations: [], missing_refs: [] } : read), fastDelays)
+  await restarted.start((id, noteIds) => run(restarted, id, noteIds))
+  try {
+    await restarted.check()
+    await sleep(40)
+    assert.equal(calls.length, callsBeforeRestart)
+
+    const [failedA] = await files.listRecords<{ notification_id: string; state: string }>("memory-review")
+    const persisted = await restarted.readMemoryReview({ notification_id: failedA.notification_id })
+    assert.equal(persisted.code, "OK")
+    assert.equal(persisted.state, "failed")
+    assert.equal(persisted.dismissed, true)
+
+    await commit("B")
+    await restarted.check()
+    await waitUntil(async () => (await files.listRecords<{ state: string; note_ids: string[] }>("memory-review"))
+      .some(r => r.state === "completed" && r.note_ids.includes("B")))
+    assert.deepEqual(calls.slice(callsBeforeRestart), [["B"]])
+
+    // 显式重试会清除 dismissed 与失败信息并恢复完成
+    await restarted.stop()
+    assert.deepEqual(await restarted.retryMemoryReview({ notification_id: failedA.notification_id }), { code: "OK" })
+    assertReopened(await restarted.readMemoryReview({ notification_id: failedA.notification_id }))
+
+    failA = false
+    await restarted.start((id, noteIds) => run(restarted, id, noteIds))
+    await waitUntil(async () => (await restarted.readMemoryReview({ notification_id: failedA.notification_id })).state === "completed")
+  } finally {
+    await restarted.stop()
+  }
+})
+
+test("MEMORY_TOO_LARGE 挂起后选择 dismiss，缩短并保存 MEMORY.md 不会静默重放该批次", async t => {
+  const { files, notices, reviews, commit } = await fixture(t, { retryDelays: { deterministic: [10], transient: [10] } })
+  const bigPadding = "A".repeat(8 * 1024 * 1024 - 1100)
+  assert.equal((await reviews.saveUserMemory("", bigPadding)).code, "OK")
+  await commit("A")
+
+  let dreamerCalls = 0
+  await reviews.start(async (notification_id, note_ids) => {
+    dreamerCalls++
+    const res = await reviews.finishMemoryReview({
+      notification_id,
+      edits: note_ids.includes("A")
+        ? [{
+            scope: "global", entry_id: "too-big-dismissed", expected_text: null, text: "已放弃的大条目".repeat(40),
+            note_ids: ["A"], evidence: [{ note_id: "A", kind: "message", id: "msg-A" }],
+          }]
+        : [],
+    })
+    if (res.code !== "OK" && res.code !== "REPLAYED") throw new Error(res.code)
+  })
+  try {
+    await waitUntil(async () => (await files.listRecords<{ state: string }>("memory-review")).some(r => r.state === "failed"))
+    const [failedA] = await files.listRecords<{ notification_id: string; state: string }>("memory-review")
+    const [notice] = await notices.list("pending")
+    assert.ok(notice)
+    assert.deepEqual(await notices.handle(notice.id, "dismiss"), { code: "OK", id: notice.id, state: "handled" })
+
+    assert.equal((await reviews.saveUserMemory(bigPadding, "# 精简后的记忆\n")).code, "OK")
+    await reviews.check()
+    await sleep(50)
+
+    const afterSave = await reviews.readMemoryReview({ notification_id: failedA.notification_id })
+    assert.equal(afterSave.code, "OK")
+    assert.equal(afterSave.state, "failed")
+    assert.equal(afterSave.last_failure, "MEMORY_TOO_LARGE")
+    assert.equal(afterSave.dismissed, true)
+    assert.equal((await reviews.readGlobalMemory()).markdown, "# 精简后的记忆\n")
+    assert.equal(dreamerCalls, 1)
+
+    await commit("B")
+    await reviews.check()
+    await waitUntil(async () => (await files.listRecords<{ state: string; note_ids: string[] }>("memory-review"))
+      .some(r => r.state === "completed" && r.note_ids.includes("B")))
+    assert.equal((await reviews.readMemoryReview({ notification_id: failedA.notification_id })).state, "failed")
+    assert.equal((await reviews.readGlobalMemory()).markdown, "# 精简后的记忆\n")
+  } finally {
+    await reviews.stop()
+  }
+})
+
+test("升级前遗留的无选项 Dreamer 失败通知不带答复处理时仍能重开对应失败批次", async t => {
+  const { files, notices, reviews, commit } = await fixture(t)
+  await commit("A")
+  const legacyReviewId = "legacy-failed-review"
+  const legacyNoticeId = `dreamer-error-${legacyReviewId}-1`
+  await files.putRecord("memory-review", legacyReviewId, {
+    notification_id: legacyReviewId,
+    occurred_at: now,
+    state: "failed",
+    note_ids: ["A"],
+    result: null,
+    attempt: 3,
+    last_failure: "MODEL_ERROR",
+    failure_reason: "网络超时",
+    error_notice_count: 1,
+  })
+  await files.putRecord("dreamer-error-review", legacyNoticeId, { review_id: legacyReviewId })
+  const recorded = await notices.record({
+    notification_id: legacyNoticeId,
+    origin: "Dreamer",
+    code: "ERROR",
+    content: "长期记忆整理多次失败已暂停（MODEL_ERROR：网络超时）。处理本通知可手动重试本批整理。",
+    occurred_at: now,
+  })
+  assert.equal(recorded.code, "OK")
+
+  const [pending] = await notices.list("pending")
+  assert.ok(pending)
+  assert.equal(pending.id, legacyNoticeId)
+  assert.equal(pending.options, undefined)
+
+  const batches: Batch[] = []
+  const handled = await notices.handle(legacyNoticeId)
+  assert.deepEqual(handled, { code: "OK", id: legacyNoticeId, state: "handled", accepted: true })
+  assertReopened(await reviews.readMemoryReview({ notification_id: legacyReviewId }))
+
+  await reviews.start(async (notification_id, note_ids) => {
+    batches.push({ notification_id, note_ids })
+    await reviews.finishMemoryReview({ notification_id, edits: [] })
+  })
+  try {
+    await waitUntil(async () => (await reviews.readMemoryReview({ notification_id: legacyReviewId })).state === "completed")
+    assert.deepEqual(batches, [{ notification_id: legacyReviewId, note_ids: ["A"] }])
+    assert.deepEqual(await notices.list("pending"), [])
+    const handledNotices = await notices.list("handled")
+    assert.equal(handledNotices.length, 1)
+    assert.equal(handledNotices[0].id, legacyNoticeId)
   } finally {
     await reviews.stop()
   }
