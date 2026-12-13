@@ -94,11 +94,13 @@ function packageInput(batch: RawBatch) {
 }
 
 export function routerTools(ctx: RouterCtx): Tool[] {
-  let originals: MessageRef[] = []
+  const originals = new Map<string, MessageRef>()
   return [
     readPackage(async args => {
       const batch = await ctx.msg.readPackage(args)
-      if (args.package_id === ctx.packageId && batch.code === "OK") originals = packageInput(batch).originals
+      if (args.package_id === ctx.packageId && batch.code === "OK") {
+        for (const ref of packageInput(batch).originals) originals.set(ref.id, ref)
+      }
       return batch
     }),
     readRawInBatch(ctx),
@@ -123,9 +125,9 @@ export function routerTools(ctx: RouterCtx): Tool[] {
         const bad = checkCreate(args, { packageId: ctx.packageId, ticketId: ctx.newTicketId, searched: ctx.searched.value })
         if (bad) return { ...bad, detail: !ctx.searched.value ? "先调用 readCandidateTickets，再用本轮绑定新建工单。"
           : "package_id 和 ticket_id 须原样使用本轮的 package_id 和 new_ticket_id。" }
-        if (originals.length && [args.title, args.description, args.requirement].some(text => /(?:学习通作业|附件)正文暂未读取/.test(text)))
+        if (originals.size && [args.title, args.description, args.requirement].some(text => /(?:学习通作业|附件)正文暂未读取/.test(text)))
           return { code: "INVALID_INPUT", detail: "请按原件 ID 重读正文。只登记已核实的要求，不要将读取状态写入工单。" }
-        return ctx.tickets.create(args, ctx.routerSessionId, originals)
+        return ctx.tickets.create(args, ctx.routerSessionId, [...originals.values()])
       },
     },
     {

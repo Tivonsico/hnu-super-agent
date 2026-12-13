@@ -94,6 +94,27 @@ test("学习通正文不全时保留原件引用，Router 和 Worker 可按同�
   for (const tools of [route, work]) assert.deepEqual(await byName(tools, "readRawInBatch").execute(query), complete)
 })
 
+test("建单前重读同一包补齐正文，旧占位提示仍不能写入需求", async t => {
+  const s = await setup(t)
+  const raw = chaoxing("raw-1", "学习通作业正文暂未读取。")
+  const full = chaoxing(raw.ref.id, "实验报告需附原始数据。")
+  let batch: RawBatch = { code: "OK", records: [raw], missing_refs: [], degraded_refs: [raw.ref] }
+  const tools = router({ ...s, msg: new MessageTools({ ...store, readPackage: async () => batch }) })
+  const read = () => byName(tools, "readPackage").execute({ package_id: "pkg-017" })
+  assert.deepEqual(await read(), batch)
+  batch = { code: "OK", records: [full], missing_refs: [] }
+  assert.deepEqual(await read(), batch)
+  await byName(tools, "readCandidateTickets").execute({})
+  const create = (requirement: string) => byName(tools, "createTicket").execute({
+    package_id: "pkg-017", ticket_id: "B", title: "实验报告", description: "提交实验报告", requirement,
+  })
+  assert.equal((await create(raw.content) as { code: string }).code, "INVALID_INPUT")
+  assert.deepEqual(await create(full.content), { code: "OK", ticket_id: "B" })
+  const requirement = (await s.tickets.ticket("B"))!.nodes[0]
+  assert.equal(requirement.text, full.content)
+  assert.deepEqual(requirement.refs.filter(ref => ref.kind === "message"), [{ kind: "message", id: raw.ref.id }])
+})
+
 test("归入工单时只登记完整的新消息，附件正文不全的原件按引用保留", async t => {
   const s = await setup(t)
   await make(s)
