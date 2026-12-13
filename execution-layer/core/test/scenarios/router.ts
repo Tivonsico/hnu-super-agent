@@ -4,7 +4,7 @@ import { SessionId } from "@deepseek-ai/dsh-session"
 import { deliveryRequestId, newTicketId, routerSessionId, workerSessionId } from "../../src/ids.ts"
 import type { RawBatch } from "../../src/types.ts"
 import { bootLiveEnv, tracedHttp } from "../trace.ts"
-import { pkgKeys, resultText, lastResultText, matchPattern, makeCoreEnv, createTurn, type ScenarioFn, snapOf } from "./scenario.ts"
+import { pkgKeys, resultText, lastResultText, matchPattern, makeCoreEnv, createTurn, reviewTurn, type ScenarioFn, snapOf } from "./scenario.ts"
 
 export const router: Record<string, ScenarioFn> = {
   async rt_new_ticket_async(c, t, mode) {
@@ -151,33 +151,22 @@ export const router: Record<string, ScenarioFn> = {
     } finally { await rm(root, { recursive: true, force: true }) }
   },
 
-  async rt_ignore_chatter(c, t, mode) {
+  async rt_pending_review(c, t, mode) {
     const [pkg] = pkgKeys(c)
-    if (mode === "live") {
-      const env = await bootLiveEnv(c, t)
-      try {
-        await tracedHttp(env.http, t, "watchdog", "POST", "/router/notify", { package_ref: { id: pkg } })
-        await env.o.waitForPackageWork()
-        t.check("Router 正常完成判断且清除待办", t.events.some(e => e.actor === "router" && e.kind === "turn_end" && e.ok === true) && Boolean(await env.files.getRecord("package-done", pkg)))
-        const status = await tracedHttp(env.http, t, "watchdog", "POST", "/router/package-status", { ids: [pkg] })
-        t.check("状态查询返回已忽略", status.status === 200 && status.body.states?.[pkg] === "ignored")
-        t.check("未建工单", (await env.o.listTickets()).length === 0)
-        t.check("未发前端打扰通知", (await env.o.listNotifications()).length === 0)
-        return await snapOf(env.o)
-      } finally { await env.dispose() }
-    }
-    const { o, http, files, root } = await makeCoreEnv(c, t, {
-      [routerSessionId(pkg)]: [async ({ tool }) => { await tool("readPackage", { package_id: pkg }); await tool("readCandidateTickets", {}); await tool("ignorePackage", {}) }],
-    })
+    const env = mode === "live" ? await bootLiveEnv(c, t) : await makeCoreEnv(c, t, { router: [reviewTurn()] })
+    const { o, http } = env
     try {
       await tracedHttp(http, t, "watchdog", "POST", "/router/notify", { package_ref: { id: pkg } })
       await o.waitForPackageWork()
-      t.check("Router 正常结束且待办清除、零建单、零通知", Boolean(await files.getRecord("package-done", pkg)) && (await o.listTickets()).length === 0 && (await o.listNotifications()).length === 0)
+      const pending = await o.listNotifications("pending")
+      t.check("原包等待用户确认", (await o.packageStatus([pkg]))[pkg] === "pending" && pending.length === 1 &&
+        pending[0].code === "ROUTE_REVIEW" && pending[0].package_ref?.id === pkg)
+      t.check("未擅自建单", (await o.listTickets()).length === 0)
       return await snapOf(o)
-    } finally { await rm(root, { recursive: true, force: true }) }
+    } finally { if ("dispose" in env) await env.dispose(); else await rm(env.root, { recursive: true, force: true }) }
   },
 
-  async rt_ignore_confirmed_reminder(c, t, mode) {
+  async rt_review_reminder(c, t, mode) {
     const [pkg1, ...reminders] = pkgKeys(c)
     const receive = async (o: Parameters<typeof snapOf>[0], http: Parameters<typeof tracedHttp>[0]) => {
       await tracedHttp(http, t, "watchdog", "POST", "/router/notify", { package_ref: { id: pkg1 } })
@@ -191,7 +180,8 @@ export const router: Record<string, ScenarioFn> = {
         await tracedHttp(http, t, "watchdog", "POST", "/router/notify", { package_ref: { id } })
         await o.waitForPackageWork()
         const [after] = await o.listTickets()
-        t.check("QQ 催交被忽略且不追加工单节点", (await o.packageStatus([id]))[id] === "ignored" &&
+        t.check("QQ 催交保留原包等待确认，不追加工单节点", (await o.packageStatus([id]))[id] === "pending" &&
+          (await o.listNotifications("pending")).some(n => n.code === "ROUTE_REVIEW" && n.package_ref?.id === id) &&
           after.nodes.length === before && (await o.listTickets()).length === 1)
         if (index === 0) {
           t.check("第一次催交后仍可以确认原成果", after.review.result_node_id === result &&
@@ -211,7 +201,7 @@ export const router: Record<string, ScenarioFn> = {
     const tid = newTicketId(pkg1)
     const { o, http, root } = await makeCoreEnv(c, t, {
       [routerSessionId(pkg1)]: [createTurn(tid, "英语演讲稿")],
-      router: [async ({ tool }) => { await tool("ignorePackage", {}) }, async ({ tool }) => { await tool("ignorePackage", {}) }],
+      router: reminders.map(() => reviewTurn(tid)),
       [workerSessionId(tid)]: [async ({ tool }) => { await tool("appendTicketNote", { ticket_id: tid, node: { node_id: `${tid}/2`, kind: "result", text: "Yuelu Academy speech...", refs: [] } }) }],
       note: [async ({ tool }) => { await tool("publishConfirmedNote", { content: "岳麓书院英语演讲稿已确认。" }) }],
     })
@@ -244,19 +234,10 @@ export const router: Record<string, ScenarioFn> = {
     const tid = newTicketId(pkg)
     const { o, http, rawLoop, root } = await makeCoreEnv(c, t, {
       [routerSessionId(pkg)]: [
-        async ({ binding, tool }) => {
-          await tool("readPackage", { package_id: pkg })
-          await tool("readCandidateTickets", {})
-          await tool("recordNotification", {
-            notification_id: `notice-${pkg}`, code: "ROUTE_REVIEW", content: "这条自愿活动转发要单独建工单吗？",
-            occurred_at: "2026-11-26T14:01:00+08:00", package_ref: { id: binding.package_id },
-            options: [{ value: "create", label: "建单" }, { value: "ignore", label: "忽略" }],
-          })
-        },
+        reviewTurn(),
         async ({ binding, tool }) => {
           t.check(`复判收到 answer=${wantAnswer}`, binding.notification?.answer === wantAnswer)
           if (wantAnswer === "create") await createTurn(tid, "竞赛/活动报名")({ binding, tool, spec: {} as any, signal: new AbortController().signal })
-          else return { text: "ignore" }
         },
       ],
       [workerSessionId(tid)]: [async () => {}],

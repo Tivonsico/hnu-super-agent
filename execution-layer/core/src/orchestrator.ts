@@ -38,7 +38,7 @@ export type OrchestratorDeps = {
 }
 type Err = StoreError
 type OperationResult = { replay: boolean } | Err
-type RouterDecision = { ticket_id: string } | { ignore: true } | { review: Notification }
+type RouterDecision = { ticket_id: string } | { review: Notification }
 type PackageState = "pending" | "failed" | "ignored" | "linked"
 type PackageInput = Extract<WorkerInput, { kind: "package" }>
 type WorkerDelivery = { mode?: "queue" | "steer"; attempt?: number; original?: string }
@@ -213,10 +213,7 @@ export class Orchestrator {
     }
     await Promise.all([...states].map(async ([id, state]) => {
       if (state === "linked") return
-      const attempt = (await this.files.getRecord<{ n: number }>("router-attempt-package", id))?.n ?? 0
-      const request = deliveryRequestId(routerSessionId(id), "package", id)
-      const decision = await this.files.getRecord<RouterDecision>("router-decision", attempt ? request + "-" + attempt : request)
-      if ((decision && "ignore" in decision) || await this.files.getRecord("package-ignored", id)) states.set(id, "ignored")
+      if (await this.files.getRecord("package-ignored", id)) states.set(id, "ignored")
       else if (failed.has(id)) states.set(id, "failed")
     }))
     return Object.fromEntries(states)
@@ -247,13 +244,17 @@ export class Orchestrator {
           if (error instanceof Conflict) await this.files.putRecord(attempts, attemptKey, { n: attempt + 1 })
           throw error
         }
-      } else if ("review" in decision) {
+      } else {
         // 分流决定先落盘；通知尚未发布时按原编号补发。
         const ack = await this.notices.record(decision.review)
         if (isErrCode(ack.code)) throw new Error(ack.code)
-      } else await this.files.saveRecord("package-ignored", packageId, { ignored: true })
+      }
     }
-    const saved = await this.files.getRecord<RouterDecision>("router-decision", decisionId)
+    const saved = await this.files.getRecord<RouterDecision | { ignore: true }>("router-decision", decisionId)
+    if (saved && "ignore" in saved) {
+      await this.files.putRecord(attempts, attemptKey, { n: attempt + 1 })
+      return this.runRouter(packageId, notification, allowRecheck)
+    }
     if (saved) {
       try { return await dispatch(saved) }
       catch (error) {
@@ -262,7 +263,7 @@ export class Orchestrator {
       }
     }
     const tools = routerTools({
-      attach: id => saveDecision({ ticket_id: id }), ignore: () => saveDecision({ ignore: true }),
+      attach: id => saveDecision({ ticket_id: id }),
       review: notice => saveDecision({ review: notice }), msg: this.store, tickets: this.tickets, notices: this.notices,
       packageId, routerSessionId: sessionId, newTicketId: ticketId, searched: { value: false },
     })
@@ -291,12 +292,6 @@ export class Orchestrator {
       const ack = await saveDecision(legacyDecision)
       if (isErrCode(ack.code)) throw new Error(ack.code)
       return dispatch(legacyDecision)
-    }
-    if (end.ok && /^ignore(?:[。.!！]?|\s*[（(].*[）)])$/i.test(end.text.trim())) {
-      const decision = { ignore: true } as const
-      const ack = await saveDecision(decision)
-      if (isErrCode(ack.code)) throw new Error(ack.code)
-      return dispatch(decision)
     }
     await this.files.putRecord(attempts, attemptKey, { n: attempt + 1 })
     if (modelAccessFailure(end)) throw new DeferredJob()
@@ -877,8 +872,7 @@ function parseDelivery(text: string): RouterPackageDelivery | undefined {
   try {
     const v = JSON.parse(text.trim())
     if (v && typeof v.ticket_id === "string" && v.package_ref && typeof v.package_ref.id === "string") return v
-  } catch { /* 非 JSON（如 ignore） */ }
-  return undefined
+  } catch { return undefined }
 }
 
 const operationNodeId = (ticketId: string, operationId: string): string => `${ticketId}/operation-${operationId}`

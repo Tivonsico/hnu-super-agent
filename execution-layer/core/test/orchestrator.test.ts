@@ -466,7 +466,7 @@ test("持久接管立即回执，重复唤醒只派一次，失败后重启继�
   let release!: () => void
   const slow = new Promise<void>(resolve => { release = resolve })
   const { o, files, dot, loop } = await setup({
-    router: [async () => { await slow; return { ok: false } }, async () => ({ text: "ignore" })],
+    router: [async () => { await slow; return { ok: false } }, createTurn(newTicketId(pkg))],
   })
   const receipts = await Promise.all([o.notify({ id: pkg }), o.notify({ id: pkg })])
   assert.deepEqual(receipts.map(r => r.code), ["OK", "REPLAYED"])
@@ -480,11 +480,11 @@ test("持久接管立即回执，重复唤醒只派一次，失败后重启继�
   await resumed.resumePackages()
   await resumed.waitForPackageWork()
   assert.deepEqual(await files.getRecord("package-done", pkg), { package_id: pkg })
-  assert.equal(loop.deliveries.length, 2)
+  assert.equal(loop.deliveries.length, 3)
   assert.notEqual(loop.deliveries[0].requestId, loop.deliveries[1].requestId)
   await resumed.resumePackages()
   await resumed.waitForPackageWork()
-  assert.equal(loop.deliveries.length, 2)
+  assert.equal(loop.deliveries.length, 3)
 })
 
 test("拒绝归入已隐藏的工单，也拒绝交付与当次唤醒不符的包号", async () => {
@@ -508,25 +508,26 @@ test("拒绝归入已隐藏的工单，也拒绝交付与当次唤醒不符的�
   assert.equal(loop.deliveries.filter(d => d.sessionId === workerSessionId(tid)).length, 1)
 })
 
-test("后台派发失败后无需看门狗重投即可自动恢复", async () => {
-  let finish!: () => void
-  const retried = new Promise<void>(resolve => { finish = resolve })
-  const { o, files, loop } = await setup({
-    router: [async () => { throw new Error("temporary outage") }, async () => { finish(); return { text: "ignore" } }],
+test("恢复时未完成的旧忽略决定不代替用户答复", async t => {
+  const pkg = "qq-self", session = routerSessionId(pkg)
+  const { o, files, dot } = await setup({ router: [createTurn(newTicketId(pkg))] })
+  t.after(async () => { await o.stopPackages(); await rm(dot, { recursive: true, force: true }) })
+  await files.putRecord("router-decision", deliveryRequestId(session, "package", pkg), { ignore: true })
+  assert.deepEqual(await o.packageStatus([pkg]), { [pkg]: "pending" })
+  await o.notify({ id: pkg })
+  await o.waitForPackageWork()
+  assert.deepEqual(await o.packageStatus([pkg]), { [pkg]: "linked" })
+})
+
+test("Router 输出 ignore 不会丢弃消息包，宿主重试后正常派工", async t => {
+  const { o, dot, loop } = await setup({
+    router: [async () => ({ text: "ignore" }), createTurn(newTicketId("retry"))],
   })
-  let timeout: ReturnType<typeof setTimeout> | undefined
-  try {
-    assert.equal((await o.notify({ id: "retry" })).code, "OK")
-    await Promise.race([retried, new Promise((_, reject) => {
-      timeout = setTimeout(() => reject(new Error("missing retry")), 10000)
-    })])
-    await o.waitForPackageWork()
-    assert.deepEqual(await files.getRecord("package-done", "retry"), { package_id: "retry" })
-    assert.equal(loop.deliveries.length, 2)
-  } finally {
-    clearTimeout(timeout)
-    await o.stopPackages()
-  }
+  t.after(async () => { await o.stopPackages(); await rm(dot, { recursive: true, force: true }) })
+  assert.equal((await o.notify({ id: "retry" })).code, "OK")
+  await o.waitForPackageWork()
+  assert.deepEqual(await o.packageStatus(["retry"]), { retry: "linked" })
+  assert.equal(loop.deliveries.length, 3)
 })
 
 test("同一成果已读仍待审；确认、反馈、后续材料只关闭当时的成果", async () => {

@@ -137,7 +137,7 @@ export function toolCompletion(name: string, value: unknown, finish?: string) {
   const accepted = value && typeof value === "object" && "code" in value
     && (value.code === "OK" || value.code === "REPLAYED")
   return {
-    terminal: accepted && ["publishResult", "publishConfirmedNote", "ignorePackage"].includes(name),
+    terminal: accepted && ["publishResult", "publishConfirmedNote"].includes(name),
     guidance: accepted && ["recordNotification", "createTicket", "attachToTicket"].includes(name) ? finish : undefined,
   }
 }

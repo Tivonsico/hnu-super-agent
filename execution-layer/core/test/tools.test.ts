@@ -39,7 +39,7 @@ const byName = (tools: Tool[], name: string): Tool => tools.find(t => t.name ===
 const make = (s: S) => s.tickets.create({ package_id: "pkg-017", ticket_id: "B", title: "标题", description: "简述。", requirement: "要求。" }, "r-017")
 
 test("Router 工具集与 06 contract.agentTools 一致（HNU 自有工具）", async () => {
-  assert.deepEqual(router(await setup()).map(t => t.name), ["readPackage", "readRawInBatch", "readCandidateTickets", "createTicket", "attachToTicket", "ignorePackage", "recordNotification"])
+  assert.deepEqual(router(await setup()).map(t => t.name), ["readPackage", "readRawInBatch", "readCandidateTickets", "createTicket", "attachToTicket", "recordNotification"])
 })
 
 test("Router 可从相近候选回查上一条消息包并核对发送人、时间与原文", async t => {

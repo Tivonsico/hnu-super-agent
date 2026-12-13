@@ -47,6 +47,18 @@ export async function makeCoreEnv(
   return { root, dot, files, rawLoop, o, http: new Http(o) }
 }
 
+export const reviewTurn = (ticketId?: string): Turn => async ({ binding, tool }) => {
+  const id = binding.package_id
+  await tool("readPackage", { package_id: id })
+  await tool("readCandidateTickets", {})
+  await tool("recordNotification", {
+    notification_id: `notice-${id}`, code: "ROUTE_REVIEW", content: "是否跟进这条消息？",
+    occurred_at: "2026-11-26T14:01:00+08:00", package_ref: { id },
+    options: [ticketId ? { value: `attach:${ticketId}`, label: "归入原单" } : { value: "create", label: "建单" },
+      { value: "ignore", label: "忽略" }],
+  })
+}
+
 export const createTurn = (ticketId: string, title = "测试工单", description = "任务简述。", requirement?: string): Turn =>
   async ({ binding, tool }) => {
     const pkg = await tool("readPackage", { package_id: binding.package_id }) as RawBatch

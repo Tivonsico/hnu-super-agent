@@ -1,4 +1,4 @@
-// Router 三条去向的真实模型测试：新建、归入、忽略。
+// Router 三条去向的真实模型测试：新建、归入、待确认。
 import { makeOrchestrator, FakeStore, textRecord, check, report } from "./harness.mjs"
 
 // 场景 1：全新任务 → 应新建工单。
@@ -52,24 +52,24 @@ async function attach() {
   } finally { await dispose() }
 }
 
-// 场景 3：与任务无关的闲聊 → 应忽略，不建单。
-async function ignore() {
-  console.log("\n[场景3] 无关闲聊 → 忽略")
+// 场景 3：没有明确委托 → 请用户确认。
+async function review() {
+  console.log("\n[场景3] 无关闲聊 → 待确认")
   const store = new FakeStore({
     packages: { "pkg-1": ["m-1"] },
     records: { "m-1": textRecord("m-1", "哈哈哈今天天气真好，晚上一起吃饭吗") },
   })
-  const { o, files, dispose } = await makeOrchestrator(store)
+  const { o, dispose } = await makeOrchestrator(store)
   try {
     await o.notify({ id: "pkg-1" })
     await o.waitForPackageWork()
     const tickets = await o.listTickets()
-    const completed = await files.getRecord("package-done", "pkg-1")
-    check("明确忽略并结束接管", Boolean(completed) && tickets.length === 0, `共 ${tickets.length} 张工单`)
+    const notices = await o.listNotifications("pending")
+    check("保留原包等待确认", tickets.length === 0 && notices.some(n => n.code === "ROUTE_REVIEW" && n.package_ref?.id === "pkg-1"))
   } finally { await dispose() }
 }
 
 await newTask()
 await attach()
-await ignore()
+await review()
 process.exit(report() ? 0 : 1)

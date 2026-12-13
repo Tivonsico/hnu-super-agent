@@ -19,7 +19,7 @@ const obj = (properties: object, required: string[]) =>
   ({ type: "object", properties, required, additionalProperties: false })
 
 // 当轮上下文：Router 侧有包与 Router Session；Worker 侧有工单、工作区与下载授权核验。
-export type RouterCtx = { msg: MessageTools; tickets: Tickets; notices: Notifications; packageId: string; routerSessionId: string; newTicketId: string; searched: { value: boolean }; attach?: (ticketId: string) => Promise<RouterDecisionAck>; review?: (notice: Notification) => Promise<RouterDecisionAck>; ignore?: () => Promise<RouterDecisionAck> }
+export type RouterCtx = { msg: MessageTools; tickets: Tickets; notices: Notifications; packageId: string; routerSessionId: string; newTicketId: string; searched: { value: boolean }; attach?: (ticketId: string) => Promise<RouterDecisionAck>; review?: (notice: Notification) => Promise<RouterDecisionAck> }
 type RouterDecisionAck = { code: "OK" | "REPLAYED" | "CONFLICT" | "STORE_UNAVAILABLE" }
 export type WorkerCtx = {
   msg: MessageTools; tickets: Tickets; notices: Notifications
@@ -45,7 +45,7 @@ const legacyApprovalCodes = ["APPROVAL_REQUIRED", "APPROVAL_NEEDED"]
 const recordNotification = (ctx: RouterCtx | WorkerCtx, origin: string, delivered?: Set<string>): Tool => ({
   name: "recordNotification",
   description: origin === "router"
-    ? "归属不明确时发 ROUTE_REVIEW，带本轮 package_ref。可选跟进的活动给 create（建单跟进）和 ignore（忽略）；确认归属给 attach:<ticket_id>。正文给出用户作决定需要的任务和分歧，省去候选筛选过程。"
+    ? "跟进意愿或归属不明确时发 ROUTE_REVIEW，带本轮 package_ref。提供 create（建单跟进）或 attach:<ticket_id>（归入）。只有用户可以选择 ignore（忽略）。正文给出用户作决定需要的任务和分歧，省去候选筛选过程。"
     : "需要用户提供材料或决定时，引用已保存的 blocked 节点发 INPUT_NEEDED。把当前问题放在开头，60 字以内。下载许可在 blocked 节点引用附件，并提供 allow 和 decline。成果用 publishResult 一次交付。",
   parameters: obj({
     notification_id: id, code: { enum: origin === "router" ? ["ROUTE_REVIEW", "ERROR"] : workerNoticeCodes }, content: str, occurred_at: { type: "string", format: "date-time" },
@@ -139,12 +139,6 @@ export function routerTools(ctx: RouterCtx): Tool[] {
         if (!ticket?.description.visible) return { code: "REF_NOT_FOUND" }
         return ctx.attach(ticketId)
       },
-    },
-    {
-      name: "ignorePackage",
-      description: "当前包没有需要跟进的任务时，结束接管。",
-      parameters: obj({}, []),
-      execute: async () => ctx.ignore?.() ?? { code: "INVALID_INPUT" },
     },
     recordNotification(ctx, "router"),
   ]

@@ -345,7 +345,6 @@
         "readCandidateTickets",
         "createTicket",
         "attachToTicket",
-        "ignorePackage",
         "recordNotification"
       ],
       "exampleIds": [
@@ -992,7 +991,7 @@
       "x": 1148,
       "y": 3670,
       "direction": "out",
-      "label": "每个包先查全部可见简述，再读命中工单详情，然后判断新建、归入或忽略。"
+      "label": "每个包先查全部可见简述，再读命中工单详情，然后判断新建、归入或请用户确认。"
     },
     {
       "id": "in-candidates-router-in",
@@ -1000,7 +999,7 @@
       "x": 1360,
       "y": 752,
       "direction": "in",
-      "label": "每个包先查全部可见简述，再读命中工单详情，然后判断新建、归入或忽略。"
+      "label": "每个包先查全部可见简述，再读命中工单详情，然后判断新建、归入或请用户确认。"
     },
     {
       "id": "notice-receipt-router-out",
@@ -1117,7 +1116,7 @@
       "target": "router",
       "targetPort": "in-candidates-router-in",
       "directed": true,
-      "relation": "每个包先查全部可见简述，再读命中工单详情，然后判断新建、归入或忽略。",
+      "relation": "每个包先查全部可见简述，再读命中工单详情，然后判断新建、归入或请用户确认。",
       "marker": "arrow-role-ticket",
       "colorRole": "ticket",
       "boundary": "external",
@@ -4663,7 +4662,7 @@
           "index",
           "empty_candidates"
         ],
-        "rules": "每个包先读原文，调用本工具取全部可见简述，再读匹配工单详情，最后决定新建、归入或忽略。",
+        "rules": "每个包先读原文，调用本工具取全部可见简述，再读匹配工单详情，最后决定新建、归入或请用户确认。",
         "filter": {
           "field": "description.visible",
           "operator": "==",
@@ -7554,7 +7553,6 @@
         "readCandidateTickets",
         "createTicket",
         "attachToTicket",
-        "ignorePackage",
         "recordNotification"
       ],
       "note": [
@@ -7664,10 +7662,6 @@
           "steer-worker"
         ],
         "tool": "attachToTicket"
-      },
-      "ignore": {
-        "tool": "ignorePackage",
-        "action": "保存忽略决定后结束本轮"
       },
       "review": {
         "tool": "recordNotification",
@@ -7896,7 +7890,7 @@ text {font-family:'PingFang SC','Noto Sans CJK SC','Microsoft YaHei',Arial,sans-
     </g>
     <g id="in-candidates-router-drawing">
       <path id="in-candidates-router-clearance" d="M 1148 3670 L 1224 3670 Q 1234 3650 1244 3670 L 1308 3670 Q 1320 3670 1320 3658 L 1320 2708 Q 1340 2698 1320 2688 L 1320 2267 Q 1340 2257 1320 2247 L 1320 764 Q 1320 752 1332 752 L 1360 752" fill="none" stroke="#fff" stroke-width="11" stroke-linejoin="round" stroke-linecap="round" data-kind="decoration" data-edge-id="in-candidates-router" />
-      <path id="in-candidates-router" d="M 1148 3670 L 1224 3670 Q 1234 3650 1244 3670 L 1308 3670 Q 1320 3670 1320 3658 L 1320 2708 Q 1340 2698 1320 2688 L 1320 2267 Q 1340 2257 1320 2247 L 1320 764 Q 1320 752 1332 752 L 1360 752" fill="none" stroke="#6d5940" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-ticket)" data-kind="edge" data-source="candidates" data-target="router" data-source-port="in-candidates-router-out" data-target-port="in-candidates-router-in" data-directed="true" data-relation="每个包先查全部可见简述，再读命中工单详情，然后判断新建、归入或忽略。" data-color-role="ticket" data-boundary="external" data-api="readCandidateTickets,read" />
+      <path id="in-candidates-router" d="M 1148 3670 L 1224 3670 Q 1234 3650 1244 3670 L 1308 3670 Q 1320 3670 1320 3658 L 1320 2708 Q 1340 2698 1320 2688 L 1320 2267 Q 1340 2257 1320 2247 L 1320 764 Q 1320 752 1332 752 L 1360 752" fill="none" stroke="#6d5940" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-ticket)" data-kind="edge" data-source="candidates" data-target="router" data-source-port="in-candidates-router-out" data-target-port="in-candidates-router-in" data-directed="true" data-relation="每个包先查全部可见简述，再读命中工单详情，然后判断新建、归入或请用户确认。" data-color-role="ticket" data-boundary="external" data-api="readCandidateTickets,read" />
     </g>
     <g id="in-user-steer-drawing">
       <path id="in-user-steer-clearance" d="M 1148 4275 L 1222 4275 Q 1234 4275 1234 4263 L 1234 2768 Q 1254 2758 1234 2748 L 1234 2708 Q 1254 2698 1234 2688 L 1234 2267 Q 1254 2257 1234 2247 L 1234 2001 Q 1234 1989 1246 1989 L 1265 1989 Q 1275 1969 1285 1989 L 1310 1989 Q 1320 1969 1330 1989 L 1656 1989" fill="none" stroke="#fff" stroke-width="11" stroke-linejoin="round" stroke-linecap="round" data-kind="decoration" data-edge-id="in-user-steer" />
@@ -8015,7 +8009,7 @@ text {font-family:'PingFang SC','Noto Sans CJK SC','Microsoft YaHei',Arial,sans-
       <text x="94" y="3699" class="code" data-api="readCandidateTickets" data-example-id="candidate_list" data-example-row="3" data-example-format="json" id="candidates-list-3" data-node-id="candidates"> {"ticket_id": "D", "title": "英语演讲报名",</text>
       <text x="94" y="3725" class="code" data-api="readCandidateTickets" data-example-id="candidate_list" data-example-row="4" data-example-format="json" id="candidates-list-4" data-node-id="candidates">  "description": {"text": "填好英语演讲比赛报名表。", "visible": 1}}]</text>
       <text x="78" y="3803" class="prose" id="candidates-all" data-node-id="candidates">只展示 description.visible == 1 的工单项。没有符合条件的工单时返回 []。</text>
-      <text x="78" y="3854" class="sub" id="candidates-detail" data-node-id="candidates">② 查相近工单详情，再判断新建、归入或忽略</text>
+      <text x="78" y="3854" class="sub" id="candidates-detail" data-node-id="candidates">② 查相近工单详情，再判断新建、归入或请用户确认</text>
       <rect x="78" y="3871" width="1040" height="57" rx="7" fill="#f1f5f6" id="candidates-detail-bg" data-node-id="candidates" />
       <text x="94" y="3907" class="code" data-api="read" id="candidates-one-1" data-node-id="candidates" data-example-id="read_ticket" data-example-row="1" data-example-format="call">read({"file_path":"/hnu/superdot/tickets/B.jsonl"})</text>
       <text x="78" y="3962" class="prose" id="candidates-compare" data-node-id="candidates">pkg-021 要补 PPT 的集合时间。Router 查 B 的原始要求和成果节点，确认后交给 B。</text>
@@ -8070,7 +8064,7 @@ text {font-family:'PingFang SC','Noto Sans CJK SC','Microsoft YaHei',Arial,sans-
       <text x="94" y="5625" class="code" id="user-41" data-node-id="user" data-api="ticketView">GET /api/tickets      →    宿主读取全部工单文件</text>
       <text x="78" y="5679" class="prose" id="user-42" data-node-id="user">单张返回组装后的 ticket。全量刷新返回 items，每项含一张完整工单，包括隐藏项。</text>
     </g>
-    <g id="router" data-node-id="router" data-kind="node" data-label="Router" data-node-type="process" data-parent="execution" data-available-tools="read,skill,bash,job_output,readPackage,readRawInBatch,readCandidateTickets,createTicket,attachToTicket,ignorePackage,recordNotification">
+    <g id="router" data-node-id="router" data-kind="node" data-label="Router" data-node-type="process" data-parent="execution" data-available-tools="read,skill,bash,job_output,readPackage,readRawInBatch,readCandidateTickets,createTicket,attachToTicket,recordNotification">
       <rect x="1360" y="308" width="680" height="507" rx="15" fill="white" stroke="#326d4c" stroke-width="2.6" id="router-box" data-node-id="router" />
       <rect x="1362" y="310" width="676" height="74" rx="13" fill="#eaf4ed" id="router-band" data-node-id="router" />
       <rect x="1362" y="361" width="676" height="21" fill="#eaf4ed" id="router-band-base" data-node-id="router" />
@@ -8082,7 +8076,7 @@ text {font-family:'PingFang SC','Noto Sans CJK SC','Microsoft YaHei',Arial,sans-
       <text x="1390" y="584" class="sub" id="router-4" data-node-id="router">与已有工单核对</text>
       <text x="1390" y="624" class="prose" id="router-5" data-node-id="router" data-api="readCandidateTickets">先调用 readCandidateTickets，再读命中的工单。</text>
       <text x="1390" y="657" class="prose" id="router-6" data-node-id="router" data-api="routerPackageDelivery">归入用 attachToTicket，经 steer 派给目标 Worker。</text>
-      <text x="1390" y="690" class="prose" id="router-7" data-node-id="router" data-api="createTicket,ignorePackage">新建用 createTicket，忽略用 ignorePackage。</text>
+      <text x="1390" y="690" class="prose" id="router-7" data-node-id="router" data-api="createTicket">新建用 createTicket。只有用户能选择忽略整包。</text>
       <text x="1390" y="743" class="sub" id="router-8" data-node-id="router">建单回执与用户确认</text>
       <text x="1390" y="783" class="prose" id="router-9" data-node-id="router">建单回 ID 后派工。存疑时保留原包并通知用户。</text>
     </g>
@@ -8286,8 +8280,8 @@ text {font-family:'PingFang SC','Noto Sans CJK SC','Microsoft YaHei',Arial,sans-
     <circle id="out-notes-in" data-kind="port" data-node-id="notes" data-direction="in" data-label="按确认时保存的延迟，从 steer 投递给原工单 Worker。有内容时发布正式 Note。" cx="2252" cy="3577" r="1.5" fill="none" stroke="none" />
     <circle id="out-tickets-out" data-kind="port" data-node-id="ticket" data-direction="out" data-label="固定头与节点按 JSONL 保存。刷新直接读取已提交工单并组装 nodes。" cx="2040" cy="4141" r="1.5" fill="none" stroke="none" />
     <circle id="out-tickets-in" data-kind="port" data-node-id="tickets" data-direction="in" data-label="固定头与节点按 JSONL 保存。刷新直接读取已提交工单并组装 nodes。" cx="2252" cy="4141" r="1.5" fill="none" stroke="none" />
-  <circle id="in-candidates-router-out" data-kind="port" data-node-id="candidates" data-direction="out" data-label="每个包先查全部可见简述，再读命中工单详情，然后判断新建、归入或忽略。" cx="1148" cy="3670" r="1.5" fill="none" stroke="none" />
-    <circle id="in-candidates-router-in" data-kind="port" data-node-id="router" data-direction="in" data-label="每个包先查全部可见简述，再读命中工单详情，然后判断新建、归入或忽略。" cx="1360" cy="752" r="1.5" fill="none" stroke="none" />
+  <circle id="in-candidates-router-out" data-kind="port" data-node-id="candidates" data-direction="out" data-label="每个包先查全部可见简述，再读命中工单详情，然后判断新建、归入或请用户确认。" cx="1148" cy="3670" r="1.5" fill="none" stroke="none" />
+    <circle id="in-candidates-router-in" data-kind="port" data-node-id="router" data-direction="in" data-label="每个包先查全部可见简述，再读命中工单详情，然后判断新建、归入或请用户确认。" cx="1360" cy="752" r="1.5" fill="none" stroke="none" />
     <circle id="notice-receipt-router-out" data-kind="port" data-node-id="notices" data-direction="out" data-label="通知存储保存用户答复后送回原 Router，宿主按 notification_id 找回待判断的包。" cx="2252" cy="2116" r="1.5" fill="none" stroke="none" />
     <circle id="notice-receipt-router-in" data-kind="port" data-node-id="router" data-direction="in" data-label="通知存储保存用户答复后送回原 Router，宿主按 notification_id 找回待判断的包。" cx="2040" cy="548" r="1.5" fill="none" stroke="none" />
     <circle id="notice-receipt-worker-out" data-kind="port" data-node-id="notices" data-direction="out" data-label="通知 ID 定位原工单、卡点和文件引用。宿主持久接收结果，仅安排一次后续工作。" cx="2252" cy="2307" r="1.5" fill="none" stroke="none" />

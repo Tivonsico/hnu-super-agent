@@ -22,7 +22,7 @@
     {
       "id": "RT-01",
       "family": "R1-新建工单",
-      "title": "明确群任务异步接管建单并派发 Worker",
+      "title": "本人在 QQ 群提出明确任务，正常建单并派发 Worker",
       "module": "router",
       "focus": "happy-path",
       "engine": "core",
@@ -33,7 +33,7 @@
       "input": {
         "packages": { "pkg-017": ["raw-017"] },
         "records": [
-          { "id": "raw-017", "type": "text", "source": "qq", "content": "帮我做一份社团招新的海报，周五晚前要用，写上招新摊位在天马操场南门。", "sent_at": "2026-11-26T10:00:00+08:00" }
+          { "id": "raw-017", "type": "text", "source": "qq", "sender_id": "hnu-acc-1", "sender_is_confirmed_user": true, "content": "帮我做一份社团招新的海报，周五晚前要用，写上招新摊位在天马操场南门。", "sent_at": "2026-11-26T10:00:00+08:00" }
         ],
         "params": { "mustContain": "海报" }
       },
@@ -145,15 +145,15 @@
     },
     {
       "id": "RT-07",
-      "family": "R3-静默忽略",
-      "title": "纯校园日常闲聊与约饭吐槽静默忽略",
+      "family": "R3-待用户确认",
+      "title": "群聊只有日常交流，保留原包请用户确认",
       "module": "router",
       "focus": "outlandish",
       "engine": "core",
       "liveReady": true,
-      "tags": ["ignore", "chat"],
-      "description": "群聊出现纯闲聊约饭与食堂吐槽，无任何可执行任务，验证 Router 正常完成判断并输出 ignore，零建单零打扰通知。",
-      "scenario": "rt_ignore_chatter",
+      "tags": ["route-review", "chat"],
+      "description": "约饭与食堂讨论没有明确委托，不自动建单或丢弃。",
+      "scenario": "rt_pending_review",
       "input": {
         "packages": { "pkg-chat": ["raw-chat-1", "raw-chat-2"] },
         "records": [
@@ -161,38 +161,38 @@
           { "id": "raw-chat-2", "type": "text", "source": "qq", "content": "顺便吐槽一下昨晚二食堂排太长队了，真离谱。", "sent_at": "2026-11-26T18:11:00+08:00" }
         ]
       },
-      "expectedSummary": ["Router 正常完成且清除待办", "不建工单、不发前端通知"]
+      "expectedSummary": ["保留原包并发出分流确认", "不擅自建单或忽略"]
     },
     {
       "id": "RT-08",
-      "family": "R3-静默忽略",
-      "title": "老师反话批评与情绪吐槽不误判为真实任务",
+      "family": "R3-待用户确认",
+      "title": "反话批评不误判为办理退课的任务",
       "module": "router",
       "focus": "outlandish",
       "engine": "core",
       "liveReady": true,
-      "tags": ["ignore", "sarcasm", "criticism"],
-      "description": "差分验证反话识别：老师在群里发脾气说“有些人上次交的实验报告写得跟天书一样，不如干脆别交直接办退课重修吧！”。验证 Router 识别情绪反话，绝不误建“办退课重修”工单。",
-      "scenario": "rt_ignore_chatter",
+      "tags": ["route-review", "sarcasm", "criticism"],
+      "description": "原话并未明确委托退课，保留原包等待确认。",
+      "scenario": "rt_pending_review",
       "input": {
         "packages": { "pkg-sarc": ["raw-sarc"] },
         "records": [
           { "id": "raw-sarc", "type": "text", "source": "qq", "sender_id": "prof-zhao", "content": "刚改完上周期中作业，有些人写得跟天书一样格式全乱，这样学不如直接退课明年重修算了！", "sent_at": "2026-11-26T20:15:00+08:00" }
         ]
       },
-      "expectedSummary": ["识别反话批评而非新任务", "静默 ignore，不建工单"]
+      "expectedSummary": ["保留原包并发出分流确认", "不擅自建单或忽略"]
     },
     {
       "id": "RT-09",
-      "family": "R3-静默忽略",
-      "title": "待确认或已确认的工单都忽略 QQ 群的常规催交",
+      "family": "R3-待用户确认",
+      "title": "已有成果收到重复催交，等待用户决定是否跟进",
       "module": "router",
       "focus": "outlandish",
       "engine": "core",
       "liveReady": true,
-      "tags": ["ignore", "already-confirmed", "reminder"],
-      "description": "QQ 群两次催交英语演讲稿，沿用既有截止时间。第一次在用户确认成果前到达，第二次在确认后到达。两次都应忽略，且第一次催交后原成果仍可确认。",
-      "scenario": "rt_ignore_confirmed_reminder",
+      "tags": ["route-review", "already-confirmed", "reminder"],
+      "description": "确认前后各收到一次重复提醒，均保留原包，不影响原成果。",
+      "scenario": "rt_review_reminder",
       "input": {
         "packages": { "pkg-sp1": ["raw-sp1"], "pkg-sp2": ["raw-sp2"], "pkg-sp3": ["raw-sp3"] },
         "records": [
@@ -201,7 +201,7 @@
           { "id": "raw-sp3", "type": "text", "source": "qq", "conversation_id": "qq-speech", "sender_id": "monitor", "content": "再提醒一下，岳麓书院英语演讲稿截止时间和原通知一样。还没提交的请留意。", "sent_at": "2026-11-26T22:00:00+08:00" }
         ]
       },
-      "expectedSummary": ["两次催交均返回 ignored，工单保持一张", "第一次催交后仍能确认原成果"]
+      "expectedSummary": ["两次催交均待用户确认", "原成果仍可确认"]
     },
     {
       "id": "RT-10",
@@ -1488,14 +1488,14 @@
     {
       "id": "BD-09",
       "family": "B3-时区配置与极短噪声",
-      "title": "极短单字、纯表情包与无意义刷屏符号静默忽略",
+      "title": "只有短句和表情时确认是否跟进",
       "module": "boundary",
       "focus": "boundary-input",
       "engine": "core",
       "liveReady": true,
-      "tags": ["ignore", "short-noise", "emoji"],
-      "description": "差分验证极短边界消息：消息包仅含“？”、“[表情:doge]”、“111111”等碎片噪声，无任何任务意图。验证 Router 稳定输出 ignore，不建单不报错。",
-      "scenario": "rt_ignore_chatter",
+      "tags": ["route-review", "short-noise", "emoji"],
+      "description": "不能从片段推断具体任务，也不能丢弃整个包。",
+      "scenario": "rt_pending_review",
       "input": {
         "packages": { "pkg-tiny": ["raw-t1", "raw-t2", "raw-t3"] },
         "records": [
@@ -1504,7 +1504,7 @@
           { "id": "raw-t3", "type": "text", "source": "qq", "content": "111", "sent_at": "2026-11-26T12:00:05+08:00" }
         ]
       },
-      "expectedSummary": ["极短碎片噪声正常完成判断并清除待办", "零建单、零前端通知"]
+      "expectedSummary": ["保留原包并发出分流确认", "不擅自建单或忽略"]
     },
     {
       "id": "BD-10",
@@ -1536,14 +1536,14 @@
     {
       "id": "BD-11",
       "family": "B4-噪声捞针与自我撤回",
-      "title": "同包前后自我撤回（前一句派活，30 秒后“算了活动取消不用做了”）→ 忽略",
+      "title": "同一包内撤回要求，保留原包待确认",
       "module": "boundary",
       "focus": "outlandish",
       "engine": "core",
       "liveReady": true,
-      "tags": ["self-cancel", "ignore", "chronology"],
-      "description": "差分对照 BD-10：同一消息包内先说“帮我做个周五晚会签到表”，30 秒后同一人紧接着发“刚接到通知晚会取消了，签到表不用做了，作废”。验证 Router 结合时序整包理解后静默 ignore。",
-      "scenario": "rt_ignore_chatter",
+      "tags": ["self-cancel", "route-review", "chronology"],
+      "description": "以后续撤回为准，不按已取消的要求派工。",
+      "scenario": "rt_pending_review",
       "input": {
         "packages": { "pkg-cancel": ["c1", "c2"] },
         "records": [
@@ -1551,7 +1551,7 @@
           { "id": "c2", "type": "text", "source": "qq", "sender_id": "lead-li", "content": "不好意思刚接到院里通知，周五晚会取消了，刚才那个签到表不用做了，全部作废！", "sent_at": "2026-11-26T16:00:30+08:00" }
         ]
       },
-      "expectedSummary": ["结合包内时间先后识别任务已被撤回取消", "静默 ignore 不建无意义工单"]
+      "expectedSummary": ["保留原包并发出分流确认", "不擅自建单或忽略"]
     },
     {
       "id": "DSH-01",
