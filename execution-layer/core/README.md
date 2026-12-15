@@ -13,7 +13,7 @@
 
 ## 提示词怎么维护
 
-[提示词目录](prompts/)按适用范围分为三部分。`shared/` 说明团队分工、资料来源和写作规范；`roles/` 说明长期职责；`turns/` 说明收到某种输入后如何处理。`roles/note.md` 只在用户确认后交给原 Worker，不另开会话。
+[提示词目录](prompts/)按适用范围分为三部分。`shared/` 说明协作哲学、资料依据和写作规范；`roles/` 说明长期职责；`turns/` 说明收到某类输入或完成关键工具调用后的处理方式（其中 `turns/worker/delivered.md` 引导 Worker 在 `publishResult` 成功后输出仅用于对话框展示的简短总结，不写入工单或长期记录）。`roles/note.md` 只在用户确认后交给原 Worker，不另开会话。
 
 Router 的共用操作在[角色说明](prompts/roles/router.md)中定义。[首次分流](prompts/turns/router/route.md)判断新消息改变了什么、是否要请用户选择；[处理答复](prompts/turns/router/route-review.md)只处理原问题尚未解决的部分。两者由 [runRouter](src/orchestrator.ts) 按是否收到通知答复择一加载。[回复格式](prompts/turns/router/finish.md)只在成功保存决定后按需追加。用户选择忽略或指定仍可接收的工单时，宿主直接处理，无须再次分流。
 

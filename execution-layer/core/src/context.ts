@@ -126,18 +126,26 @@ export function turnParts(spec: AgentSpec, text: string) {
 }
 
 export async function finishGuidance(role: AgentSpec["role"]) {
-  const [nativeGuidance, finish] = await Promise.all([
+  const [nativeGuidance, finish, delivered] = await Promise.all([
     role === "worker" ? loadTurnGuidance("native") : undefined,
     role === "router" ? loadTurnGuidance("route-finish") : role === "worker" ? loadTurnGuidance("worker-finish") : undefined,
+    role === "worker" ? loadTurnGuidance("worker-delivered") : undefined,
   ])
-  return { nativeGuidance, finish: finish && formatFinishEnvelope(finish) }
+  return {
+    nativeGuidance,
+    finish: finish && formatFinishEnvelope(finish),
+    delivered: delivered && formatFinishEnvelope(delivered),
+  }
 }
 
-export function toolCompletion(name: string, value: unknown, finish?: string) {
+export function toolCompletion(name: string, value: unknown, finish?: string, delivered?: string) {
   const accepted = value && typeof value === "object" && "code" in value
     && (value.code === "OK" || value.code === "REPLAYED")
   return {
-    terminal: accepted && ["publishResult", "publishConfirmedNote"].includes(name),
-    guidance: accepted && ["recordNotification", "createTicket", "attachToTicket"].includes(name) ? finish : undefined,
+    terminal: accepted && name === "publishConfirmedNote",
+    guidance: !accepted ? undefined
+      : name === "publishResult" ? delivered
+      : ["recordNotification", "createTicket", "attachToTicket"].includes(name) ? finish
+      : undefined,
   }
 }

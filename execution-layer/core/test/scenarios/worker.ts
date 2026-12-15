@@ -55,9 +55,10 @@ export const worker: Record<string, ScenarioFn> = {
             const results = tk.nodes.filter(n => n.kind === "result")
             const replies = t.events.filter(e => e.actor === "worker" && e.kind === "turn_end" && e.ok)
               .map(e => (e.detail as { text: string }).text)
-            t.check("各轮会话末尾直接展示已发布的完整正文，工单卡片保留短摘要",
-              replies.length === 3 && results.length === replies.length && results.every((node, index) =>
-                node.text === replies[index] && !!node.summary && [...node.summary].length <= 60), replies.join("\n"))
+            t.check("各轮交付保留完整正文与短摘要，并在对话框输出非空总结",
+              replies.length === 3 && results.length === replies.length
+              && replies.every(text => text.trim().length > 0)
+              && results.every(node => !!node.summary && [...node.summary].length <= 60), replies.join("\n"))
             if (c.id === "WK-01") {
               t.check("纯文字成果可直接发布，遵照标题与扫码要求，不编造报名方式、名额和时间地点",
                 !fin.refs.some(ref => ref.kind === "artifact") && /扫码|二维码/.test(fin.text)
@@ -244,10 +245,11 @@ export const worker: Record<string, ScenarioFn> = {
           const { events } = await history.read(0, 1024)
           const cards = events.filter(event => event.type === "deliverables/presented")
           const finalReply = events.findLast(event => event.type === "assistant/message")
-          t.check("DSH 文件卡分别指向已发布的两版文件，末尾显示新版答复", Boolean(a2 && cards.length === 2
+          t.check("DSH 文件卡分别指向已发布的两版文件，末尾输出模型对话框总结", Boolean(a2 && cards.length === 2
             && cards[0].data.files[0]?.path === env.files.artifactPath(a1)
             && cards[1].data.files[0]?.path === env.files.artifactPath(a2)
-            && finalReply?.data.message.content.some(part => part.type === "text" && part.text === latest?.text)))
+            && finalReply?.data.message.source.model !== "publishResult"
+            && finalReply?.data.message.content.some(part => part.type === "text" && part.text.includes(basename(a2)))))
         }
         return await snapOf(env.o)
       } finally { await env.dispose() }

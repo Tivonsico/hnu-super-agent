@@ -305,7 +305,7 @@ export function workerTools(ctx: WorkerCtx): Tool[] {
     },
     {
       name: "publishResult",
-      description: "交付本版唯一可直接采用的成果：单个数值填 value，其余填 content。确认后结束本轮。",
+      description: "交付本版唯一可直接采用的成果：单个数值填 value，其余填 content。保存成功后，再在对话框里给用户留一段简短总结。",
       parameters: obj({
         node_id: { ...str, description: "本工单尚未使用的节点 ID。" },
         value: { type: "number", description: "用户只问单个确定数值时填写，宿主直接交付。" },
