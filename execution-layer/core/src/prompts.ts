@@ -15,7 +15,7 @@ const SHARED_FILES = ["world.md", "protocol.md", "style.md"] as const
 export type TurnKind =
   | "route" | "route-review" | "route-finish"
   | "package" | "attach" | "supplement" | "feedback"
-  | "resume" | "recover" | "merge" | "download" | "notification" | "native" | "worker-finish"
+  | "resume" | "recover" | "merge" | "download" | "notification" | "native" | "worker-finish" | "worker-delivered"
 
 const TURN_PATHS: Record<TurnKind, string> = {
   route: "router/route.md",
@@ -32,6 +32,7 @@ const TURN_PATHS: Record<TurnKind, string> = {
   notification: "worker/notification.md",
   native: "worker/native.md",
   "worker-finish": "worker/finish.md",
+  "worker-delivered": "worker/delivered.md",
 }
 
 const read = async (path: string): Promise<string> => {

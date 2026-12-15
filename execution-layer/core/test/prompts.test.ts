@@ -83,7 +83,8 @@ test("各输入按需取说明，Note 使用单独模板", async t => {
   assert.match(note, /Dreamer/)
   assert.match(note, /user_words/)
   for (const kind of ["route", "route-review", "route-finish", "package", "attach", "supplement", "feedback",
-    "resume", "recover", "merge", "download", "notification", "native", "worker-finish"] as const) {
+    "resume", "recover", "merge", "download", "notification", "native", "worker-finish", "worker-delivered"] as const) {
     assert.ok((await loadTurnGuidance(kind)).length > 0, `turn guidance ${kind} should be non-empty`)
   }
+  assert.match(await loadTurnGuidance("worker-delivered"), /不会写入工单/)
 })

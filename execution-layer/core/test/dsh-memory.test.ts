@@ -259,17 +259,21 @@ for (const cause of ["user", "disposed"] as const) test(
     [{ kind: "aborted", reason: { kind: cause } }, { kind: "completed" }])
 })
 
-test("DSH 直接采用已交付回执并结束当前回合", async t => {
+test("DSH 在 publishResult 后追加总结引导，由模型输出对话框总结并保留文件卡", async t => {
   class DeliveryAdapter extends InHistoryAdapter {
     async *stream(request: GenerateOptions): AsyncIterable<StreamChunk> {
-      if (this.requests.length >= results.length) { yield* super.stream(request); return }
-      this.requests.push(request)
-      const id = ToolCallId("record-" + this.requests.length)
-      const name = "publishResult"
-      yield { type: "block-start", index: 0, blockType: "tool-call" }
-      yield { type: "tool-call-delta", index: 0, id, name, argumentsDelta: "{}" }
-      yield { type: "block-end", index: 0, block: { type: "tool-call", id, name, arguments: "{}" } }
-      yield { type: "finish", reason: { kind: "tool-calls" } }
+      if (this.requests.length % 2 === 0 && this.requests.length / 2 < results.length) {
+        this.requests.push(request)
+        const idx = (this.requests.length + 1) / 2
+        const id = ToolCallId("record-" + idx)
+        const name = "publishResult"
+        yield { type: "block-start", index: 0, blockType: "tool-call" }
+        yield { type: "tool-call-delta", index: 0, id, name, argumentsDelta: "{}" }
+        yield { type: "block-end", index: 0, block: { type: "tool-call", id, name, arguments: "{}" } }
+        yield { type: "finish", reason: { kind: "tool-calls" } }
+        return
+      }
+      yield* super.stream(request)
     }
   }
   const adapter = new DeliveryAdapter()
@@ -279,33 +283,35 @@ test("DSH 直接采用已交付回执并结束当前回合", async t => {
   await writeFile(published, "本次交付的版本")
   const results = [
     { delivery: "45150" },
-    { delivery: "在工单中查看《任务》。", content: "答案是 42。" },
-    { delivery: "登记须知", content: "请携带学生证到图书馆一楼办理登记。".repeat(5) },
     { delivery: "新版活动通知", content: "这里是本次成果的完整说明。".repeat(8), files: [{ path: published }] },
   ]
-  const expected = ["45150", "答案是 42。", results[2].content, "plan.txt：新版活动通知"]
   const agent = await loop.create({ sessionId: "worker-finish", role: "worker", cwd: dot, prompt: "处理工单",
     tools: [{ name: "publishResult", description: "发布成果", parameters: {}, execute: async () => ({
-      code: "OK", ...results[adapter.requests.length - 1],
+      code: "OK", ...results[Math.floor((adapter.requests.length - 1) / 2)],
     }) }],
   })
   try {
     for (const i of results.keys()) {
       await agent.send("result-" + i, "提交成果", "queue")
-      assert.deepEqual(await agent.idle(), { ok: true, text: expected[i] })
-      assert.equal(adapter.requests.length, i + 1)
+      assert.deepEqual(await agent.idle(), { ok: true, text: "完成" })
+      assert.equal(adapter.requests.length, (i + 1) * 2)
     }
+    const [firstCall, firstSummary, secondCall, secondSummary] = adapter.requests
+    assertAppendOnly(firstCall, firstSummary)
+    assertAppendOnly(firstSummary, secondCall)
+    assertAppendOnly(secondCall, secondSummary)
+    assert.ok(firstSummary.messages.slice(firstCall.messages.length).some(message =>
+      message.role === "tool" && messageText(message).includes("不会写入工单")))
     await using history = await ctx.sessionPersistence.open("worker-finish", "read")
     const { events } = await history.read(0, 256)
-    const replies = events.filter(event => event.type === "assistant/message").filter(event => event.data.message.source.model === "publishResult")
-    assert.deepEqual(replies.map(event => messageText(event.data.message)), expected)
+    const synthetic = events.filter(event => event.type === "assistant/message" && event.data.message.source.model === "publishResult")
+    assert.equal(synthetic.length, 0)
     const cards = events.filter(event => event.type === "deliverables/presented")
     assert.equal(cards.length, 1)
-    assert.equal(cards[0].seq, replies.at(-1)!.seq + 1)
     assert.equal(await readFile(cards[0].data.files[0].path, "utf8"), "本次交付的版本")
     await agent.send("new-input", "新的材料", "queue")
     assert.deepEqual(await agent.idle(), { ok: true, text: "完成" })
-    assert.equal(adapter.requests.length, results.length + 1)
+    assert.equal(adapter.requests.length, results.length * 2 + 1)
   } finally { await agent.dispose() }
 })
 
