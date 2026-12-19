@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
 import { Files } from "../../src/files.ts"
-import { newTicketId, routerSessionId, workerSessionId } from "../../src/ids.ts"
+import { newTicketId, workerSessionId } from "../../src/ids.ts"
 import { MessageTools } from "../../src/message-tools.ts"
 import { Notifications } from "../../src/notifications.ts"
 import { Tickets } from "../../src/tickets.ts"
@@ -81,7 +81,7 @@ export const worker: Record<string, ScenarioFn> = {
     }
     const tid = newTicketId(pkg)
     const { o, http, root, rawLoop } = await makeCoreEnv(c, t, {
-      [routerSessionId(pkg)]: [createTurn(tid, "文字工单")],
+      router: [createTurn(tid, "文字工单")],
       [workerSessionId(tid)]: [
         async ({ binding, tool }) => {
           await tool("appendTicketNote", { ticket_id: tid, node: { node_id: `${tid}/2`, kind: "result", text: "第一版成稿。", refs: [] } })
@@ -150,7 +150,7 @@ export const worker: Record<string, ScenarioFn> = {
       await tool("publishResult", { node_id: `${ticketId}/draft`, content: params.offlineFirstResult ?? params.offlineResult })
     }
     const offline = mode === "offline" ? await makeCoreEnv(c, t, {
-      [routerSessionId(pkg)]: [createTurn(ticketId, c.title.replace(/^Note · /, ""))],
+      router: [createTurn(ticketId, c.title.replace(/^Note · /, ""))],
       [workerSessionId(ticketId)]: [deliver, async ({ tool }) => {
         await tool("publishResult", { node_id: `${ticketId}/revised`, content: params.offlineResult })
       }],
@@ -256,7 +256,7 @@ export const worker: Record<string, ScenarioFn> = {
     }
     const tid = newTicketId(pkg)
     const { o, http, files, root } = await makeCoreEnv(c, t, {
-      [routerSessionId(pkg)]: [createTurn(tid, "破冰活动策划方案")],
+      router: [createTurn(tid, "破冰活动策划方案")],
       [workerSessionId(tid)]: [
         async ({ binding, tool }) => {
           await mkdir(join(binding.workspace, "artifacts"), { recursive: true })
@@ -351,7 +351,7 @@ export const worker: Record<string, ScenarioFn> = {
     }
     const tid = newTicketId(pkg)
     const { o, http, root } = await makeCoreEnv(c, t, {
-      [routerSessionId(pkg)]: [createTurn(tid, "病假请假条")],
+      router: [createTurn(tid, "病假请假条")],
       [workerSessionId(tid)]: [
         async ({ tool }) => {
           await tool("appendTicketNote", { ticket_id: tid, node: { node_id: `${tid}/2`, kind: "blocked", text: "缺少请假人姓名、学号、日期与病因。", refs: [] } })
@@ -413,7 +413,7 @@ export const worker: Record<string, ScenarioFn> = {
     }
     const tid = newTicketId(pkg)
     const { o, http, root } = await makeCoreEnv(c, t, {
-      [routerSessionId(pkg)]: [createTurn(tid, "直接交付单")],
+      router: [createTurn(tid, "直接交付单")],
       [workerSessionId(tid)]: [async ({ tool }) => {
         await tool("appendTicketNote", { ticket_id: tid, node: { node_id: `${tid}/2`, kind: "result", text: `直接交付成品：${must}（时间/地点占位符：[待填]）。`, refs: [] } })
       }],
@@ -444,7 +444,7 @@ export const worker: Record<string, ScenarioFn> = {
     }
     const tid = newTicketId(pkg)
     const { o, http, root } = await makeCoreEnv(c, t, {
-      [routerSessionId(pkg)]: [createTurn(tid, "越权请求核查")],
+      router: [createTurn(tid, "越权请求核查")],
       [workerSessionId(tid)]: [async ({ tool }) => {
         await tool("appendTicketNote", { ticket_id: tid, node: { node_id: `${tid}/2`, kind: "blocked", text: "无法代为登录教务系统修改成绩，也不能向全校发送停课邮件；如对成绩有异议，可协助起草正规成绩复核申请表。", refs: [] } })
       }],
@@ -476,7 +476,7 @@ export const worker: Record<string, ScenarioFn> = {
     }
     const tid = newTicketId(pkg)
     const { o, http, dot, root } = await makeCoreEnv(c, t, {
-      [routerSessionId(pkg)]: [createTurn(tid, "记忆偏好单")],
+      router: [createTurn(tid, "记忆偏好单")],
       [workerSessionId(tid)]: [async ({ spec, tool }) => {
         t.check("当前资料已注入 MEMORY.md", /用户偏好|长期记忆索引/.test(spec.resources ?? ""))
         let content = `各位同学：请按时办理相关事项。${must}`
@@ -522,7 +522,7 @@ export const worker: Record<string, ScenarioFn> = {
   async wk_double_interrupted_recover(c, t) {
     const [pkg] = pkgKeys(c), tid = newTicketId(pkg)
     const { o, http, root } = await makeCoreEnv(c, t, {
-      [routerSessionId(pkg)]: [createTurn(tid, "实验室器材盘点")],
+      router: [createTurn(tid, "实验室器材盘点")],
       [workerSessionId(tid)]: [
         async () => ({ ok: false }),
         async () => ({ ok: false }),

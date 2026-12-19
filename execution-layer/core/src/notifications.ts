@@ -5,7 +5,7 @@ import type {
   HandledNotification, NoticeItem, Notification, NotificationOutcome,
   NotificationReceipt, OriginReceiptAck,
 } from "./io.ts"
-import type { StoreError, Ticket } from "./types.ts"
+import type { Ref, StoreError, Ticket } from "./types.ts"
 import { ID, key } from "./ids.ts"
 import { KeyedSerial } from "./serial.ts"
 import { questionText, reviewNodes } from "./tickets.ts"
@@ -182,6 +182,25 @@ export class Notifications {
   async get(id: string): Promise<NoticeItem | undefined> {
     const item = await this.files.getRecord("notice", id)
     return validNotice(item, id) ? this.withSavedAnswer(item) : undefined
+  }
+
+  async pendingReviews() {
+    const reviews = (await this.savedNotices()).filter(n => n.origin === "router" && n.code === "ROUTE_REVIEW" && n.state === "pending" && n.package_ref)
+    const items = await Promise.all(reviews.map(n => this.withSavedAnswer(n)))
+    return items.filter(n => n.state === "pending").map(n => ({ notification_id: n.id, content: n.content,
+      package_refs: n.package_refs ?? [n.package_ref!], options: n.options }))
+  }
+
+  extendReview(id: string, refs: Ref[]) {
+    return this.handles.run(id, async () => {
+      const notice = await this.get(id)
+      if (notice?.origin !== "router" || notice.code !== "ROUTE_REVIEW" || !notice.package_ref) return false
+      const group = notice.package_refs ?? [notice.package_ref]
+      if (refs.every(ref => group.some(saved => saved.id === ref.id))) return true
+      if (notice.state !== "pending" || await this.files.getRecord("notice-answer", id)) return false
+      await this.files.putRecord("notice", id, { ...notice, package_refs: [...group, ...refs] })
+      return true
+    })
   }
 
   private async withSavedAnswer(item: NoticeItem): Promise<NoticeItem> {

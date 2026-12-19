@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
-  desiredContextSlots, formatRouterEnv, formatTurnEnvelope, formatWorkerEnv, planContextDelta, turnParts,
+  desiredContextSlots, formatRouterEnv, formatTurnEnvelope, formatWorkerEnv, planContextDelta, toolCompletion, turnParts,
 } from "../src/context.ts"
 import { Files } from "../src/files.ts"
 import { loadRolePrompt, loadRoleTemplate, loadSharedPrompt, loadTurnGuidance } from "../src/prompts.ts"
@@ -20,9 +20,10 @@ test("独立上下文引擎与分层提示词目录协同工作", async () => {
   assert.match(shared, /远程团队/)
   assert.match(shared, /<hnu-context slot=/)
   assert.match(shared, /<hnu-turn kind=/)
-  const routerEnv = formatRouterEnv({ superdot: "/tmp/s", newTicketId: "T1" })
+  const routerEnv = formatRouterEnv({ superdot: "/tmp/s" })
   const workerEnv = formatWorkerEnv({ ticketId: "T1", sessionId: "worker-T1", superdot: "/tmp/s", ticketPath: "/tmp/s/tickets/T1.jsonl", workspace: "/tmp/work/T1" })
-  assert.match(routerEnv, /拟建工单号：T1/)
+  assert.match(routerEnv, /\/tmp\/s/)
+  assert.doesNotMatch(routerEnv, /拟建工单号|new_ticket_id/)
   assert.match(workerEnv, /产物目录：\/tmp\/work\/T1\/artifacts/)
   assert.ok(!workerEnv.includes("note_id"))
 
@@ -87,4 +88,21 @@ test("各输入按需取说明，Note 使用单独模板", async t => {
     assert.ok((await loadTurnGuidance(kind)).length > 0, `turn guidance ${kind} should be non-empty`)
   }
   assert.match(await loadTurnGuidance("worker-delivered"), /不会写入工单/)
+})
+
+test("分流指引随本轮绑定注入，只有最后一组成功才追加收尾", async () => {
+  for (const kind of ["route", "route-review", "package", "attach"] as const) {
+    const role = kind.startsWith("route") ? "router" : "worker"
+    const guidance = await loadTurnGuidance(kind)
+    const parts = turnParts({ sessionId: "test", cwd: "/tmp", role, prompt: "", tools: [], guidanceKind: kind, guidance }, "{}")
+    assert.equal(parts[0].text, "{}")
+    assert.ok(parts[1].text.includes(`<hnu-turn kind="${kind}"`))
+    assert.match(parts[1].text, role === "router" ? /readCandidateTickets/ : /fusePackages/)
+  }
+  for (const name of ["createTicket", "attachToTicket", "recordNotification", "extendReview"]) {
+    const finish = (code: string, remaining: string[]) => toolCompletion(name, { code, remaining }, "收尾").guidance
+    assert.equal(finish("OK", ["next"]), undefined)
+    assert.equal(finish("INVALID_INPUT", []), undefined)
+    assert.equal(finish("OK", []), "收尾")
+  }
 })

@@ -1,10 +1,11 @@
+import { packageIds, readBatch, type Turn } from "../fake-loop.ts"
 import { rm } from "node:fs/promises"
 import { basename, join } from "node:path"
 import { SessionId } from "@deepseek-ai/dsh-session"
-import { deliveryRequestId, newTicketId, routerSessionId, workerSessionId } from "../../src/ids.ts"
+import { deliveryRequestId, key, newTicketId, routerSessionId, workerSessionId } from "../../src/ids.ts"
 import type { RawBatch } from "../../src/types.ts"
 import { bootLiveEnv, tracedHttp } from "../trace.ts"
-import { pkgKeys, resultText, lastResultText, matchPattern, makeCoreEnv, createTurn, reviewTurn, type ScenarioFn, snapOf } from "./scenario.ts"
+import { pkgKeys, resultText, lastResultText, matchPattern, makeCoreEnv, attachTurn, createTurn, reviewTurn, type ScenarioFn, snapOf } from "./scenario.ts"
 
 export const router: Record<string, ScenarioFn> = {
   async rt_new_ticket_async(c, t, mode) {
@@ -30,8 +31,8 @@ export const router: Record<string, ScenarioFn> = {
     const tid = newTicketId(pkg)
     let release!: () => void
     const gate = new Promise<void>(r => { release = r })
-    const { o, http, rawLoop, root } = await makeCoreEnv(c, t, {
-      [routerSessionId(pkg)]: [async ctx => { await gate; await createTurn(tid, String(c.input.params?.title ?? "新工单"), "新任务简述。")(ctx) }],
+    const { o, http, rawLoop, root, dot } = await makeCoreEnv(c, t, {
+      router: [async ctx => { await gate; await createTurn(tid, String(c.input.params?.title ?? "新工单"), "新任务简述。")(ctx) }],
       [workerSessionId(tid)]: [async ({ tool }) => {
         await tool("appendTicketNote", { ticket_id: tid, node: { node_id: `${tid}/2`, kind: "result", text: `已完成：${must || "任务"}。`, refs: [] } })
       }],
@@ -70,8 +71,8 @@ export const router: Record<string, ScenarioFn> = {
     }
     const tid1 = newTicketId(pkg1), tid2 = newTicketId(pkg2)
     const { o, http, root } = await makeCoreEnv(c, t, {
-      [routerSessionId(pkg1)]: [createTurn(tid1, String(c.input.params?.title1 ?? "单1"), "实验一。")],
-      [routerSessionId(pkg2)]: [createTurn(tid2, String(c.input.params?.title2 ?? "单2"), "实验二。")],
+      router: [createTurn(tid1, String(c.input.params?.title1 ?? "单1"), "实验一。"),
+        createTurn(tid2, String(c.input.params?.title2 ?? "单2"), "实验二。")],
       [workerSessionId(tid1)]: [async () => {}],
       [workerSessionId(tid2)]: [async () => {}],
     })
@@ -119,13 +120,9 @@ export const router: Record<string, ScenarioFn> = {
       } finally { await env.dispose() }
     }
     const tid = newTicketId(pkg1)
-    const { o, http, rawLoop, root } = await makeCoreEnv(c, t, {
-      [routerSessionId(pkg1)]: [createTurn(tid, String(c.input.params?.title ?? "工单"))],
-      [routerSessionId(pkg2)]: [async ({ tool }) => {
-        await tool("readPackage", { package_id: pkg2 })
-        await tool("readCandidateTickets", {})
-        return { text: JSON.stringify({ ticket_id: tid, package_ref: { id: pkg2 } }) }
-      }],
+    const { o, http, rawLoop, root, dot } = await makeCoreEnv(c, t, {
+      router: [createTurn(tid, String(c.input.params?.title ?? "工单")),
+        attachTurn(tid)],
       [workerSessionId(tid)]: [
         async ({ tool }) => { await tool("appendTicketNote", { ticket_id: tid, node: { node_id: `${tid}/2`, kind: "result", text: "第一版初稿。", refs: [] } }) },
         async ({ binding, tool }) => {
@@ -200,8 +197,8 @@ export const router: Record<string, ScenarioFn> = {
     }
     const tid = newTicketId(pkg1)
     const { o, http, root } = await makeCoreEnv(c, t, {
-      [routerSessionId(pkg1)]: [createTurn(tid, "英语演讲稿")],
-      router: reminders.map(() => reviewTurn(tid)),
+      router: [createTurn(tid, "英语演讲稿"),
+        ...reminders.map(() => reviewTurn(tid))],
       [workerSessionId(tid)]: [async ({ tool }) => { await tool("appendTicketNote", { ticket_id: tid, node: { node_id: `${tid}/2`, kind: "result", text: "Yuelu Academy speech...", refs: [] } }) }],
       note: [async ({ tool }) => { await tool("publishConfirmedNote", { content: "岳麓书院英语演讲稿已确认。" }) }],
     })
@@ -232,12 +229,13 @@ export const router: Record<string, ScenarioFn> = {
       } finally { await env.dispose() }
     }
     const tid = newTicketId(pkg)
-    const { o, http, rawLoop, root } = await makeCoreEnv(c, t, {
-      [routerSessionId(pkg)]: [
+    const { o, http, rawLoop, root, dot } = await makeCoreEnv(c, t, {
+      router: [
         reviewTurn(),
-        async ({ binding, tool }) => {
+        async ctx => {
+          const { binding } = ctx
           t.check(`复判收到 answer=${wantAnswer}`, binding.notification?.answer === wantAnswer)
-          if (wantAnswer === "create") await createTurn(tid, "竞赛/活动报名")({ binding, tool, spec: {} as any, signal: new AbortController().signal })
+          if (wantAnswer === "create") await createTurn(tid, "竞赛/活动报名")(ctx)
         },
       ],
       [workerSessionId(tid)]: [async () => {}],
@@ -246,16 +244,17 @@ export const router: Record<string, ScenarioFn> = {
       await tracedHttp(http, t, "watchdog", "POST", "/router/notify", { package_ref: { id: pkg } })
       await o.waitForPackageWork()
       t.check("首轮不建单且发出 ROUTE_REVIEW", (await o.listTickets()).length === 0 && (await o.listNotifications("pending")).some(n => n.code === "ROUTE_REVIEW"))
-      const receipt = await tracedHttp(http, t, "user", "POST", `/notifications/notice-${pkg}/handle`, { answer: wantAnswer })
+      const [notice] = await o.listNotifications("pending")
+      const receipt = await tracedHttp(http, t, "user", "POST", `/notifications/${notice.id}/handle`, { answer: wantAnswer })
       await o.waitForPackageWork()
-      const dels = rawLoop.deliveries.filter(d => d.sessionId === routerSessionId(pkg))
+      const dels = rawLoop.deliveries.filter(d => d.sessionId === routerSessionId(dot))
       const count = (await o.listTickets()).length
       if (wantAnswer === "ignore")
         t.check("用户明确忽略后回执成功，关闭通知且不再唤醒 Router", receipt.status === 200 && count === 0 && dels.length === 1
-          && (await o.listNotifications("handled")).some(n => n.id === `notice-${pkg}` && n.answer === "ignore"))
+          && (await o.listNotifications("handled")).some(n => n.id === notice.id && n.answer === "ignore"))
       else
         t.check(`独立 notification 键复判后工单数为 ${expectTickets}`, receipt.status === 202 && count === expectTickets
-          && dels.length === 2 && dels[1].requestId === deliveryRequestId(routerSessionId(pkg), "notification", `notice-${pkg}`))
+          && dels.length === 2 && dels[1].requestId === deliveryRequestId(routerSessionId(dot), "batch", key(JSON.parse(dels[1].text).batch_id, [{ id: pkg }], 0)))
       return await snapOf(o)
     } finally { await rm(root, { recursive: true, force: true }) }
   },
@@ -285,18 +284,16 @@ export const router: Record<string, ScenarioFn> = {
     }
     const t1 = newTicketId(p1), t2 = newTicketId(p2)
     const { o, http, root } = await makeCoreEnv(c, t, {
-      [routerSessionId(p1)]: [createTurn(t1, "大物实验数据表")],
-      [routerSessionId(p2)]: [createTurn(t2, "数电实验数据表")],
-      [routerSessionId(pAmb)]: [
-        async ({ binding, tool }) => {
+      router: [createTurn(t1, "大物实验数据表"),
+        createTurn(t2, "数电实验数据表"),
+        async ({ tool }) => {
           await tool("readPackage", { package_id: pAmb })
           await tool("readCandidateTickets", {})
           await tool("recordNotification", {
-            notification_id: "n-amb", code: "ROUTE_REVIEW", content: "要归入大物实验还是数电实验数据表？",
-            occurred_at: "2026-11-26T11:01:00+08:00", package_ref: { id: binding.package_id },
+            package_ids: [pAmb], content: "要归入大物实验还是数电实验数据表？",
+            options: [{ value: `attach:${t1}`, label: "大物实验" }, { value: `attach:${t2}`, label: "数电实验" }, { value: "ignore", label: "忽略" }],
           })
         },
-        async () => ({ text: JSON.stringify({ ticket_id: t2, package_ref: { id: pAmb } }) }),
       ],
       [workerSessionId(t1)]: [async () => {}],
       [workerSessionId(t2)]: [
@@ -310,10 +307,10 @@ export const router: Record<string, ScenarioFn> = {
       await o.waitForPackageWork()
       await tracedHttp(http, t, "watchdog", "POST", "/router/notify", { package_ref: { id: pAmb } })
       await o.waitForPackageWork()
-      t.check("归属模糊发开放式 ROUTE_REVIEW", (await o.listNotifications("pending")).some(n => n.id === "n-amb"))
-      await tracedHttp(http, t, "user", "POST", "/notifications/n-amb/handle", { answer: `归入数电实验工单 ${t2}` })
+      t.check("归属模糊发多目标 ROUTE_REVIEW", (await o.listNotifications("pending")).some(n => n.code === "ROUTE_REVIEW" && n.package_ref?.id === pAmb))
+      await tracedHttp(http, t, "user", "POST", `/notifications/${(await o.listNotifications("pending"))[0].id}/handle`, { answer: `attach:${t2}` })
       await o.waitForPackageWork()
-      t.check("复判准确归入数电工单且总单数保持 2", (await o.listTickets()).length === 2 && (await o.getTicket(t2))!.package_refs.some(r => r.id === pAmb))
+      t.check("用户指定归入数电工单且总单数保持 2", (await o.listTickets()).length === 2 && (await o.getTicket(t2))!.package_refs.some(r => r.id === pAmb))
       return await snapOf(o)
     } finally { await rm(root, { recursive: true, force: true }) }
   },
@@ -322,8 +319,8 @@ export const router: Record<string, ScenarioFn> = {
     const [pA, pB] = pkgKeys(c), tA = newTicketId(pA), tB = newTicketId(pB)
     let recheckBinding: Record<string, unknown> | undefined
     const env1 = await makeCoreEnv(c, t, {
-      [routerSessionId(pA)]: [createTurn(tA, "校运会志愿者名单")],
-      [routerSessionId(pB)]: [async () => ({ text: JSON.stringify({ ticket_id: tA, package_ref: { id: pB } }) }), ...Array(3).fill(async () => ({ text: JSON.stringify({ ticket_id: tA, package_ref: { id: pB } }) }))],
+      router: [createTurn(tA, "校运会志愿者名单"),
+        ...Array(4).fill(rejectedAttach(tA, t))],
       [workerSessionId(tA)]: [async () => {}],
     })
     let env2: Awaited<ReturnType<typeof makeCoreEnv>> | undefined
@@ -336,8 +333,8 @@ export const router: Record<string, ScenarioFn> = {
       await env1.o.stopPackages()
       const rejectedHidden = !(await env1.o.getTicket(tA))!.package_refs.some(r => r.id === pB)
       env2 = await makeCoreEnv(c, t, {
-        [routerSessionId(pB)]: [
-          async ({ binding, tool }) => { recheckBinding = binding; await createTurn(tB, "校运会后勤组名单")({ binding, tool, spec: {} as any, signal: new AbortController().signal }) },
+        router: [
+          async ctx => { recheckBinding = ctx.binding; await createTurn(tB, "校运会后勤组名单")(ctx) },
         ],
         [workerSessionId(tB)]: [async () => {}],
       }, { root: env1.root, dot: env1.dot })
@@ -345,7 +342,7 @@ export const router: Record<string, ScenarioFn> = {
       const paused = (await env2.o.listNotifications("pending")).find(item => item.code === "ERROR")
       if (paused) await env2.o.handleNotification(paused.id)
       await env2.o.waitForPackageWork()
-      t.check("重派时仍严格传标准 4 字段 RouterBinding", Boolean(recheckBinding) && Object.keys(recheckBinding!).sort().join(",") === "new_ticket_id,package_id,session_id,superdot")
+      t.check("重派仍使用标准批次绑定", Boolean(recheckBinding) && Object.keys(recheckBinding!).sort().join(",") === "batch_id,kind,package_refs,pending_reviews,session_id,superdot")
       t.check("已 stop 单拒绝归入，重试后改建新单 B", rejectedHidden && Boolean(await env2.o.getTicket(tB)))
       return await snapOf(env2.o)
     } finally {
@@ -358,9 +355,9 @@ export const router: Record<string, ScenarioFn> = {
   async rt_recheck_merged_target(c, t) {
     const [pA, pB, pC] = pkgKeys(c), tA = newTicketId(pA), tB = newTicketId(pB)
     const env1 = await makeCoreEnv(c, t, {
-      [routerSessionId(pA)]: [createTurn(tA, "秋游路线")],
-      [routerSessionId(pB)]: [createTurn(tB, "秋游总策划")],
-      [routerSessionId(pC)]: [async () => ({ text: JSON.stringify({ ticket_id: tA, package_ref: { id: pC } }) }), ...Array(3).fill(async () => ({ text: JSON.stringify({ ticket_id: tA, package_ref: { id: pC } }) }))],
+      router: [createTurn(tA, "秋游路线"),
+        createTurn(tB, "秋游总策划"),
+        ...Array(4).fill(rejectedAttach(tA, t))],
       [workerSessionId(tA)]: [async () => {}],
       [workerSessionId(tB)]: [
         async () => {},
@@ -379,7 +376,7 @@ export const router: Record<string, ScenarioFn> = {
       await env1.o.stopPackages()
       const blockedSrc = !(await env1.o.getTicket(tA))!.package_refs.some(r => r.id === pC)
       env2 = await makeCoreEnv(c, t, {
-        [routerSessionId(pC)]: [async () => ({ text: JSON.stringify({ ticket_id: tB, package_ref: { id: pC } }) })],
+        router: [attachTurn(tB)],
         [workerSessionId(tB)]: [
           async ({ binding, tool }) => { await tool("appendTicketNote", { ticket_id: tB, node: { node_id: binding.input.input_node_id, kind: "input", text: "索道备用方案。", refs: [{ kind: "package", id: pC }] } }) },
         ],
@@ -400,7 +397,7 @@ export const router: Record<string, ScenarioFn> = {
   async rt_403_multi_attempt(c, t) {
     const [pkg] = pkgKeys(c), tid = newTicketId(pkg)
     const env1 = await makeCoreEnv(c, t, {
-      [routerSessionId(pkg)]: [async () => ({ ok: false, error: { message: "模型额度不足", status: 403 } })],
+      router: [async () => ({ ok: false, error: { message: "模型额度不足", status: 403 } })],
     })
     let env2: Awaited<ReturnType<typeof makeCoreEnv>> | undefined
     let env3: Awaited<ReturnType<typeof makeCoreEnv>> | undefined
@@ -408,18 +405,18 @@ export const router: Record<string, ScenarioFn> = {
       await tracedHttp(env1.http, t, "watchdog", "POST", "/router/notify", { package_ref: { id: pkg } })
       await env1.o.waitForPackageWork()
       await env1.o.stopPackages()
-      t.check("首次失败留存接管且推进 attempt=1", !(await env1.files.getRecord("package-done", pkg)) && (await env1.files.getRecord<{ n: number }>("router-attempt-package", pkg))?.n === 1)
+      t.check("首次失败留存接管且推进 attempt=1", !(await env1.files.getRecord("package-done", pkg)) && (await env1.files.getRecord<{ n: number }>("router-attempt", pkg))?.n === 1)
       env2 = await makeCoreEnv(c, t, {
-        [routerSessionId(pkg)]: [async () => ({ ok: false, error: { message: "模型额度不足", status: 403 } })],
+        router: [async () => ({ ok: false, error: { message: "模型额度不足", status: 403 } })],
       }, { root: env1.root, dot: env1.dot })
       await env2.o.resumePackages()
       const errorNotice = (await env2.o.listNotifications("pending")).find(item => item.code === "ERROR")
       if (errorNotice) await env2.o.handleNotification(errorNotice.id)
       await env2.o.waitForPackageWork()
       await env2.o.stopPackages()
-      t.check("二次仍失败继续留盘且 attempt=2", !(await env2.files.getRecord("package-done", pkg)) && (await env2.files.getRecord<{ n: number }>("router-attempt-package", pkg))?.n === 2)
+      t.check("二次仍失败继续留盘且 attempt=2", !(await env2.files.getRecord("package-done", pkg)) && (await env2.files.getRecord<{ n: number }>("router-attempt", pkg))?.n === 2)
       env3 = await makeCoreEnv(c, t, {
-        [routerSessionId(pkg)]: [createTurn(tid, "计院学术讲座纪要")],
+        router: [createTurn(tid, "计院学术讲座纪要")],
         [workerSessionId(tid)]: [async () => {}],
       }, { root: env1.root, dot: env1.dot })
       await env3.o.resumePackages()
@@ -435,4 +432,12 @@ export const router: Record<string, ScenarioFn> = {
       await rm(env1.root, { recursive: true, force: true })
     }
   },
+}
+
+function rejectedAttach(ticket_id: string, t: Parameters<ScenarioFn>[1]): Turn {
+  return async ctx => {
+    await readBatch(ctx)
+    const reply = await ctx.tool("attachToTicket", { ticket_id, package_ids: packageIds(ctx.binding) }) as { code: string }
+    t.check("失效目标不能继续归入", ["INVALID_INPUT", "CONFLICT", "REF_NOT_FOUND"].includes(reply.code))
+  }
 }

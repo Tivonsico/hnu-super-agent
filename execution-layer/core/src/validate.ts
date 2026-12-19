@@ -4,7 +4,7 @@
 import { promises as fs } from "node:fs"
 import { basename, join } from "node:path"
 import { ID, NODE_ID } from "./ids.ts"
-import type { AppendTicketNoteArgs, CreateTicketArgs, MergeTicketsArgs } from "./io.ts"
+import type { AppendTicketNoteArgs, MergeTicketsArgs } from "./io.ts"
 import type { EvidenceRef, Note, StoreError } from "./types.ts"
 
 const REF_KINDS = ["package", "message", "attachment", "artifact", "ticket", "node", "note", "operation"]
@@ -97,14 +97,6 @@ export function isFileName(value: unknown): value is string {
 export function artifactName(ticketId: string, id: string): string | undefined {
   const name = id.startsWith(ticketId + "/") ? id.slice(ticketId.length + 1) : id
   return isFileName(name) ? name : undefined
-}
-
-export type CreateCtx = { packageId: string; ticketId: string; searched: boolean }
-
-// 建单校验：包号与工单号必须是本轮绑定的，且本轮已查过候选。
-export function checkCreate(args: CreateTicketArgs, ctx: CreateCtx): WriteErr | undefined {
-  if (args.package_id !== ctx.packageId || args.ticket_id !== ctx.ticketId || !ctx.searched) return { code: "INVALID_INPUT" }
-  return undefined
 }
 
 // 合并校验：调用方是目标单的 Worker，两单号与已保存的原操作一致。

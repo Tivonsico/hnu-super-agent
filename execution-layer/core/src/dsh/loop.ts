@@ -198,6 +198,7 @@ export class DshAgentLoop implements AgentLoop {
     }
     const downloaded = new Set<string>()
     const candidates = new Set<string>()
+    let candidateSpec = spec
     agentCtx.systemPrompt.suppressRuntimeContext()
     // DSH 默认保留这两项必需上下文，HNU 在自己的会话作用域覆盖。
     for (const name of ["working-directory:current", "subagent:identity"]) {
@@ -268,6 +269,7 @@ export class DshAgentLoop implements AgentLoop {
           const result = active ? await active.execute(args) : { code: "INVALID_INPUT" }
           if (tool.name === "askDownloadFile" && typeof result === "string") downloaded.add(result)
           if (tool.name === "readCandidateTickets" && Array.isArray(result)) {
+            candidateSpec = current.spec
             candidates.clear()
             for (const { ticket_id } of result) {
               if (typeof ticket_id === "string" && ID.test(ticket_id)) candidates.add(join(current.spec.cwd, "tickets", ticket_id + ".jsonl"))
@@ -283,7 +285,7 @@ export class DshAgentLoop implements AgentLoop {
         execute: async args => note?.tools[0]?.execute(args) ?? { code: "INVALID_INPUT" },
       })
     }
-    const native = NATIVE_TOOLS[spec.role].filter(name => agentCtx.tools.get(name, agent) !== undefined)
+    const native: string[] = NATIVE_TOOLS[spec.role].filter(name => agentCtx.tools.get(name, agent) !== undefined)
     agentCtx.tools.restrict({ allow: native })
     const allowed = new Set<string>([...native, ...spec.tools.map(tool => tool.name)])
     const sandbox = agentCtx.get("sandboxPolicy")
@@ -296,6 +298,9 @@ export class DshAgentLoop implements AgentLoop {
       if ((args as { sandbox_permissions?: string } | null)?.sandbox_permissions ||
           (name === "bash" && (!shell?.sandboxMode || sandbox?.resolve({ session: agent.session }).mode !== "workspace-write")))
         return "使用工单工作区内的默认权限执行。"
+      if (current.spec.role === "router" && candidateSpec !== current.spec) candidates.clear()
+      if (current.spec.needsFusion?.() && !["read", "read_image", "glob", "grep"].includes(name) && native.includes(name))
+        return "先读齐本组原包，调用 fusePackages 保存有效要求，再开始办理。"
       const cwd = agentCtx.get("workingDirectory")?.get(agent.session) ?? current.spec.cwd
       return checkNativePath(current.spec, name, args, cwd, spec.role === "router" ? candidates : downloaded)
     })
@@ -388,12 +393,14 @@ function relayRefs(text: string, sessionId: string, noteId: string): EvidenceRef
   try { delivery = JSON.parse(text) }
   catch (error) { if (error instanceof SyntaxError) return []; throw error }
   if (delivery?.session_id !== sessionId) return []
+  if ("package_refs" in delivery && Array.isArray(delivery.package_refs))
+    return delivery.package_refs.map(({ id }) => ({ kind: "package", id }))
   if ("package_id" in delivery && typeof delivery.package_id === "string" && delivery.package_id.trim())
     return [{ kind: "package", id: delivery.package_id }]
   if (!("note_id" in delivery) || delivery.note_id !== noteId) return []
   const input = delivery.input
   if (input?.kind === "package" && typeof input.package_ref?.id === "string" && input.package_ref.id.trim())
-    return [{ kind: "package", id: input.package_ref.id }]
+    return (input.package_refs ?? [input.package_ref]).map(({ id }) => ({ kind: "package", id }))
   if (input?.kind === "operation" && typeof input.operation_id === "string" && input.operation_id.trim())
     return [{ kind: "operation", id: input.operation_id }]
   if (input?.kind === "download" && typeof input.raw_id === "string" && input.raw_id.trim())
@@ -401,7 +408,7 @@ function relayRefs(text: string, sessionId: string, noteId: string): EvidenceRef
   return []
 }
 
-// 末条 assistant 文本：Router 归入时输出的 JSON，或 Worker 的对话框最终回复。
+// 提取本轮最后一条对话框回复。
 function lastAssistantText(events: readonly SessionEvent[]): string {
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i]

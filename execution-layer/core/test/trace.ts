@@ -1,3 +1,5 @@
+import { runTurn, type Fusion, type Delivery, type Turn } from "./fake-loop.ts"
+export type { Delivery, Turn } from "./fake-loop.ts"
 import { Readable } from "node:stream"
 // 无侵入执行流采集器、静态数据集 Store、可控 FakeLoop 与真实 DSH 栈启动器。
 // 仅在 test/ 层通过端口装饰器捕获全程轨迹，不修改 src/ 任何一行代码。
@@ -61,11 +63,14 @@ export class Tracer {
 
 function summarizeTool(name: string, args: any, out: any): string {
   const code = out && typeof out === "object" && "code" in out ? String(out.code) : typeof out === "string" ? "PATH" : Array.isArray(out) ? `${out.length}条` : "OK"
-  if (name === "createTicket") return `建单 ${args?.ticket_id ?? ""}「${args?.title ?? ""}」→ ${code}`
+  if (name === "createTicket") return `分组新建 ${args.package_ids.join("、")} → ${out?.ticket_id ?? code}`
+  if (name === "attachToTicket") return `归入 ${args.ticket_id}：${args.package_ids.join("、")} → ${code}`
+  if (name === "extendReview") return `补充待确认事项 ${args.notification_id}：${args.package_ids.join("、")} → ${code}`
+  if (name === "fusePackages") return `融合${args.title ? `「${args.title}」` : "追加要求"} → ${code}`
   if (name === "publishResult") return `交付成果 ${args?.node_id ?? ""} → ${code}`
   if (name === "appendTicketNote") return `追加 ${args?.node?.kind ?? ""} 节点 ${args?.node?.node_id ?? ""} → ${code}`
   if (name === "mergeTickets") return `合并 ${args?.source_ticket_id ?? ""} → ${args?.target_ticket_id ?? ""} → ${code}`
-  if (name === "recordNotification") return `发通知 ${args?.code ?? ""} (${args?.notification_id ?? ""}) → ${code}`
+  if (name === "recordNotification") return `发通知 ${args?.code ?? ""} (${args?.notification_id ?? out?.notification_id ?? ""}) → ${code}`
   if (name === "readPackage") return `读包 ${args?.package_id ?? ""} → ${out?.records ? `${out.records.length}条原件` : code}`
   if (name === "readRawInBatch") return `批读 ${args?.raw_ids?.length ?? 0} 条 → ${out?.records ? `命中${out.records.length}/缺${out.missing_refs?.length ?? 0}` : code}`
   if (name === "readCandidateTickets") return `查可见候选 → ${Array.isArray(out) ? `${out.length}张工单` : code}`
@@ -79,12 +84,12 @@ function summarizeBinding(role: AgentSpec["role"], text: string): { summary: str
   try {
     const b = JSON.parse(text)
     if (role === "router") {
-      if (b.notification) return { summary: `包 ${b.package_id} 复判（${b.notification.code}${b.notification.answer ? `: ${b.notification.answer}` : ""}）`, parsed: b }
-      return { summary: `包 ${b.package_id} → 拟建单号 ${b.new_ticket_id}`, parsed: b }
+      const batch = `批次 ${b.batch_id}：${b.package_refs.map((ref: { id: string }) => ref.id).join("、")}`
+      return { summary: b.notification ? `${batch} 复判（${b.notification.code}: ${b.notification.answer ?? ""}）` : batch, parsed: b }
     }
     if (role === "note") return { summary: `工单 ${b.ticket_id} 确认成果 ${b.result_node_id}`, parsed: b }
     const inp = b.input ?? {}
-    if (inp.kind === "package") return { summary: `工单 ${b.ticket_id} 收包 ${inp.package_ref?.id}（${inp.input_node_id}）`, parsed: b }
+    if (inp.kind === "package") return { summary: `工单 ${b.ticket_id} 收包 ${(inp.package_refs ?? [inp.package_ref]).map((ref: { id: string }) => ref.id).join("、")}（${inp.input_node_id}）`, parsed: b }
     if (inp.kind === "operation") return { summary: `工单 ${b.ticket_id} 收操作 ${inp.operation_id}`, parsed: b }
     if (inp.kind === "download") return { summary: `工单 ${b.ticket_id} 附件已下载 ${inp.raw_id}`, parsed: b }
     if (inp.kind === "notification") return { summary: `工单 ${b.ticket_id} 收通知回执 ${inp.notification?.code} (${inp.notification?.answer ?? "无答复"})`, parsed: b }
@@ -336,19 +341,12 @@ export async function buildDatasetStore(c: BenchCase, rootDir: string): Promise<
 }
 
 // —— 可控确定性 FakeLoop（用于离线核心与时机冲突场景） ——
-export type Delivery = { sessionId: string; requestId: string; text: string; mode: "queue" | "steer"; parts: ReturnType<typeof turnParts> }
-export type Turn = (ctx: {
-  binding: any
-  tool: (name: string, args: unknown) => Promise<unknown>
-  spec: AgentSpec
-  signal: AbortSignal
-}) => Promise<Partial<RunEnd> | void>
-
 export class FakeLoop implements LoopPort {
   deliveries: Delivery[] = []
   sessions = new Set<string>()
   cancelled: string[] = []
   resumes = 0
+  private drafts = new Map<string, Fusion>()
   private script: Record<string, Turn[]>
   private seen: Record<string, number> = {}
   private live = new Map<string, AbortController>()
@@ -388,8 +386,7 @@ export class FakeLoop implements LoopPort {
           const n = loop.seen[scriptKey] ?? 0
           loop.seen[scriptKey] = n + 1
           const turn = turns[n]
-          const binding = JSON.parse(item.parts[0].text)
-          const out = turn ? await turn({ binding, tool, spec, signal: ac.signal }) : undefined
+          const out = await runTurn(spec, item, turn, tool, loop.drafts, ac.signal)
           lastEnd = {
             ok: out?.ok ?? !ac.signal.aborted,
             text: out?.text ?? "",

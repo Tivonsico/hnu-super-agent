@@ -2,12 +2,12 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Files } from "../../src/files.ts"
-import { newTicketId, routerSessionId, workerSessionId } from "../../src/ids.ts"
+import { newTicketId, workerSessionId } from "../../src/ids.ts"
 import { MessageTools, orderBatch } from "../../src/message-tools.ts"
 import { Notifications } from "../../src/notifications.ts"
 import { loadRolePrompt } from "../../src/prompts.ts"
 import { Tickets } from "../../src/tickets.ts"
-import { NATIVE_TOOLS, routerTools, workerTools } from "../../src/tools.ts"
+import { NATIVE_TOOLS, workerTools } from "../../src/tools.ts"
 import type { RawRecord } from "../../src/types.ts"
 import { bootLiveEnv, buildDatasetStore, seedSuperdot, tracedHttp, traceStore, traceTools } from "../trace.ts"
 import { byName, pkgKeys, resultText, matchPattern, makeCoreEnv, createTurn, reviewTurn, type ScenarioFn, snapOf } from "./scenario.ts"
@@ -46,7 +46,7 @@ export const boundaries: Record<string, ScenarioFn> = {
         return await snapOf(env.o)
       } finally { await env.dispose() }
     }
-    const { o, http, root } = await makeCoreEnv(c, t, { [routerSessionId(pkg)]: [reviewTurn()] })
+    const { o, http, root } = await makeCoreEnv(c, t, { router: [reviewTurn()] })
     try {
       await tracedHttp(http, t, "watchdog", "POST", "/router/notify", { package_ref: { id: pkg } })
       await o.waitForPackageWork()
@@ -75,7 +75,7 @@ export const boundaries: Record<string, ScenarioFn> = {
     await seedSuperdot(c, dot)
     const mt = new MessageTools(traceStore(await buildDatasetStore(c, root), t))
     const { o, http } = await makeCoreEnv(c, t, {
-      [routerSessionId(pkg)]: [createTurn(tid, "报名人数统计")],
+      router: [createTurn(tid, "报名人数统计")],
       [workerSessionId(tid)]: [async ({ tool }) => {
         const p = await mt.askDownloadFile({ raw_id: "raw-ind-csv" }) as string
         const count = (await readFile(p, "utf8")).trim().split("\n").length - 1
@@ -149,26 +149,29 @@ export const boundaries: Record<string, ScenarioFn> = {
     } finally { await rm(root, { recursive: true, force: true }) }
   },
 
-  async bd_create_ticket_gates(_c, t) {
-    const root = await mkdtemp(join(tmpdir(), "hnu-bench-"))
+  async bd_create_ticket_gates(c, t) {
+    const id = "pkg-1", tid = newTicketId(id)
+    const { o, root } = await makeCoreEnv(c, t, { router: [async ({ tool, spec }) => {
+      const args = { package_ids: [id] }
+      const create = async (input = {}) => (await tool("createTicket", { ...args, ...input }) as any).code
+      await tool("readPackage", { package_id: id })
+      t.check("未查候选禁止建单", await create() === "INVALID_INPUT")
+      await tool("readCandidateTickets", {})
+      const schema = byName(spec.tools, "createTicket").parameters
+      t.check("工具参数只接受本组包号，不能指定工单号", schema.additionalProperties === false && Object.keys(schema.properties as object).join() === "package_ids")
+      t.check("缺失包 readPackage 回 REF_NOT_FOUND", (await tool("readPackage", { package_id: "pkg-404" }) as any).code === "REF_NOT_FOUND")
+      t.check("合法分组 OK，重复决定被拒绝", await create() === "OK" && await create() === "INVALID_INPUT")
+    }] }, { store: {
+      readPackage: async key => key === "pkg-404" ? { code: "REF_NOT_FOUND" } : { code: "OK", records: [], missing_refs: [] },
+      readRawInBatch: async () => ({ code: "OK", records: [], missing_refs: [] }), download: async key => `/dl/${key}`,
+    } })
     try {
-      const files = new Files(root)
-      const tickets = new Tickets(files, () => "2026-11-26T10:30:00+08:00")
-      const notices = new Notifications(files, { router: async () => ({ code: "OK" }) })
-      const msg = new MessageTools({ readPackage: async id => id === "pkg-404" ? { code: "REF_NOT_FOUND" } : { code: "OK", records: [], missing_refs: [] }, readRawInBatch: async () => ({ code: "OK", records: [], missing_refs: [] }), download: async id => `/dl/${id}` })
-      const mk = (pkg: string) => traceTools("router", routerTools({ msg, tickets, notices, packageId: pkg, routerSessionId: "r-1", newTicketId: "B", searched: { value: false } }), t)
-      const rTools = mk("pkg-1")
-      const args = { package_id: "pkg-1", ticket_id: "B", title: "标题", description: "简述。", requirement: "要求。" }
-      t.check("未查候选禁止建单", (await byName(rTools, "createTicket").execute(args) as any).code === "INVALID_INPUT")
-      await byName(rTools, "readCandidateTickets").execute({})
-      t.check("篡改 ticket_id 禁止建单", (await byName(rTools, "createTicket").execute({ ...args, ticket_id: "X" }) as any).code === "INVALID_INPUT")
-      t.check("合法 OK、重放 REPLAYED、异参 CONFLICT",
-        (await byName(rTools, "createTicket").execute(args) as any).code === "OK"
-        && (await byName(rTools, "createTicket").execute(args) as any).code === "REPLAYED"
-        && (await byName(rTools, "createTicket").execute({ ...args, title: "改名" }) as any).code === "CONFLICT")
-      t.check("缺失包 readPackage 回 REF_NOT_FOUND", (await msg.readPackage({ package_id: "pkg-404" }) as any).code === "REF_NOT_FOUND")
-      return { tickets: await tickets.all(), notifications: [] }
-    } finally { await rm(root, { recursive: true, force: true }) }
+      await o.notify({ id })
+      await o.waitForPackageWork()
+      t.check("接管同包重放 REPLAYED", (await o.notify({ id })).code === "REPLAYED")
+      t.check("首包派生工单且只有一个需求节点", (await o.getTicket(tid))?.nodes.filter(n => n.kind === "requirement").length === 1)
+      return await snapOf(o)
+    } finally { await o.stopPackages(); await rm(root, { recursive: true, force: true }) }
   },
 
   async bd_timezone_message_batch(c, t) {
@@ -219,7 +222,7 @@ export const boundaries: Record<string, ScenarioFn> = {
       let seenWs = ""
       const tid = newTicketId(pkg)
       const { o } = await makeCoreEnv(c, t, {
-        [routerSessionId(pkg)]: [createTurn(tid, "工作区单")],
+        router: [createTurn(tid, "工作区单")],
         [workerSessionId(tid)]: [async ({ binding }) => { seenWs = binding.workspace }],
       }, { root, dot })
       await o.notify({ id: pkg })

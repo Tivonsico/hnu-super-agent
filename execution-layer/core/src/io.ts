@@ -10,16 +10,18 @@ export type NotificationReplyInput = {
   node_id?: string
 }
 
-export type RouterBinding = {
-  package_id: string
+export type PackageBatch = { batch_id: string; package_refs: Ref[] }
+export type PendingReview = { notification_id: string; package_refs: Ref[]; content: string; options?: NotificationOption[] }
+export type RouterBinding = PackageBatch & {
+  kind: "package_batch"
   session_id: string
   superdot: string
-  new_ticket_id: string
+  pending_reviews: PendingReview[]
   notification?: NotificationReplyInput
 }
 
 export type WorkerInput =
-  | { kind: "package"; package_ref: Ref; input_node_id: string }
+  | { kind: "package"; package_ref: Ref; package_refs?: Ref[]; input_node_id: string }
   | { kind: "operation"; operation_id: string; input_node_id?: string }
   | { kind: "notification"; notification: NotificationReplyInput }
   | {
@@ -42,9 +44,6 @@ export type WorkerBinding = {
   input: WorkerInput
 }
 
-// Router 归入已有工单时，最终回复输出的单个 JSON 对象
-export type RouterPackageDelivery = { ticket_id: string; package_ref: Ref }
-
 // —— 前端工单操作 ——
 export type SteerRequest =
   | { operation: "supplement"; operation_id: string; ticket_id: string; text?: string; attachment_refs?: Ref[] }
@@ -55,8 +54,8 @@ export type SteerRequest =
   | { operation: "merge"; operation_id: string; source_ticket_id: string; target_ticket_id: string }
 export type ConfirmRequest = { operation: "confirm"; operation_id: string; ticket_id: string; node_id: string }
 
-export type NotifyRequest = { package_ref: Ref }
-export type NotifyReceipt = { code: "OK" | "REPLAYED"; package_ref: Ref }
+export type NotifyRequest = { package_ref: Ref } | PackageBatch
+export type NotifyReceipt = { code: "OK" | "REPLAYED" } & NotifyRequest
 export type ActionReceipt = { code: "ACCEPTED" | "REPLAYED"; operation_id: string; ticket_id: string }
 export type ConfirmReceipt = { code: "OK" | "REPLAYED"; operation_id: string; ticket_id: string; node_id: string }
 
@@ -64,7 +63,7 @@ export type ConfirmReceipt = { code: "OK" | "REPLAYED"; operation_id: string; ti
 export type TicketWriteReceipt = { code: "OK" | "REPLAYED"; ticket_id: string }
 export type CommitAck = { code: "OK" } | { code: "REPLAYED"; node_id?: string }
 
-export type CreateTicketArgs = { package_id: string; ticket_id: string; title: string; description: string; requirement: string }
+export type CreateTicketArgs = { package_id: string; package_refs?: Ref[]; ticket_id: string; title: string; description: string; requirement: string }
 export type WorkerTicketNode = {
   node_id: string
   kind: "input" | "result" | "blocked" | "unblocked" | "note"
@@ -85,6 +84,7 @@ export type Notification = {
   occurred_at: string
   options?: NotificationOption[]
   package_ref?: Ref
+  package_refs?: Ref[]
   ticket_id?: string
   session_id?: string
   node_id?: string
@@ -99,6 +99,7 @@ export type NoticeItem = {
   state: "pending" | "handled"
   options?: NotificationOption[]
   package_ref?: Ref
+  package_refs?: Ref[]
   ticket_id?: string
   session_id?: string
   node_id?: string

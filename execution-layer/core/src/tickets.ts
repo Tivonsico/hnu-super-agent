@@ -1,6 +1,6 @@
 // 工单写入与读取工具的核心逻辑。节点 ID 由调用方给定，宿主补 created_at 并发布引用文件。
 import { Conflict, type Files } from "./files.ts"
-import type { AppendTicketNoteArgs, CommitAck, CreateTicketArgs, MergeTicketsArgs, TicketWriteReceipt, WorkerInput } from "./io.ts"
+import type { AppendTicketNoteArgs, CommitAck, CreateTicketArgs, MergeTicketsArgs, TicketWriteReceipt } from "./io.ts"
 import type { Candidate, MessageRef, Node, StoreError, Ticket, TicketHeader } from "./types.ts"
 import { ID } from "./ids.ts"
 
@@ -44,7 +44,7 @@ export class Tickets {
   private clock: () => string
   constructor(files: Files, clock: () => string) { this.files = files; this.clock = clock }
 
-  // Router 建单：写工单头与首个 requirement 节点（宿主固定 <ticket>/1）。按包 ID 去重。
+  // Worker 融合后建单：写工单头与首个 requirement 节点（宿主固定 <ticket>/1）。按包 ID 去重。
   async create(args: CreateTicketArgs, routerSessionId: string, originals: MessageRef[] = []): Promise<TicketWriteReceipt | WriteErr> {
     if (![args.package_id, args.title, args.description, args.requirement].every(nonEmpty) || !ID.test(args.ticket_id))
       return { code: "INVALID_INPUT" }
@@ -54,31 +54,10 @@ export class Tickets {
     }
     const first: Node = {
       node_id: `${args.ticket_id}/1`, created_at: header.created_at, kind: "requirement", text: args.requirement,
-      refs: [{ kind: "package", id: args.package_id }, { kind: "session", id: routerSessionId, role: "router" }, ...originals],
+      refs: [...(args.package_refs ?? [{ id: args.package_id }]).map(({ id }) => ({ kind: "package" as const, id })),
+        { kind: "session", id: routerSessionId, role: "router" }, ...originals],
     }
-    const record = await this.files.createTicketRecord({ header, first_node: first })
-    if (!("ticket_id" in record)) return record
-    try {
-      const dispatch = await this.saveFirstInput(args.ticket_id, args.package_id, first.node_id)
-      return { code: dispatch.fresh ? "OK" : "REPLAYED", ticket_id: args.ticket_id }
-    } catch (e) { return mapError(e) }
-  }
-
-  private async saveFirstInput(ticketId: string, packageId: string, nodeId: string) {
-    const input = { kind: "package", package_ref: { id: packageId }, input_node_id: nodeId } as const
-    const saved = await this.files.saveRecord("first-worker-input", ticketId, input)
-    if (saved.state === "conflict") throw new Conflict()
-    return { input, fresh: saved.state === "fresh" }
-  }
-
-  async firstInput(ticketId: string, packageId: string) {
-    type PackageInput = Extract<WorkerInput, { kind: "package" }>
-    const saved = await this.files.getRecord<PackageInput>("first-worker-input", ticketId)
-    if (saved) return saved
-    // 旧工单或中断在固定头发布之后：从首节点恢复原派工输入。
-    const first = (await this.files.ticket(ticketId))?.nodes[0]
-    if (first?.kind !== "requirement" || !first.refs.some(r => r.kind === "package" && r.id === packageId)) return
-    return (await this.saveFirstInput(ticketId, packageId, first.node_id)).input
+    return this.files.createTicketRecord({ header, first_node: first })
   }
 
   // 在追加节点之前发布其引用的工作区成果。

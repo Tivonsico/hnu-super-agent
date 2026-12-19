@@ -27,6 +27,12 @@ export class Http {
 
   // POST /api/router/notify
   async notify(body: unknown): Promise<Reply> {
+    if (inputObject(body, ["batch_id", "package_refs"]) && nonBlank(body.batch_id) &&
+        Array.isArray(body.package_refs) && body.package_refs.length && body.package_refs.every(isRef) &&
+        new Set(body.package_refs.map(ref => ref.id)).size === body.package_refs.length) {
+      const r = await this.orchestrator.notifyBatch({ batch_id: body.batch_id, package_refs: body.package_refs })
+      return isErr(r) ? err(r) : { status: 200, body: r }
+    }
     if (!inputObject(body, ["package_ref"]) || !isRef(body.package_ref)) return invalid()
     const r = await this.orchestrator.notify(body.package_ref)
     return isErr(r) ? err(r) : { status: 200, body: r }

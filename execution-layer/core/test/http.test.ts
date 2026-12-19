@@ -10,8 +10,8 @@ import { MessageTools } from "../src/message-tools.ts"
 import { Orchestrator } from "../src/orchestrator.ts"
 import { Http, route } from "../src/http.ts"
 import { serveExecutionApi } from "../src/dsh/web-api.ts"
-import { key, newTicketId, routerSessionId, workerSessionId } from "../src/ids.ts"
-import { FakeLoop, type Turn } from "./fake-loop.ts"
+import { key, newTicketId, workerSessionId } from "../src/ids.ts"
+import { FakeLoop, createTurn, type Turn } from "./fake-loop.ts"
 import type { MessageStore } from "../src/ports.ts"
 
 const store: MessageStore = {
@@ -26,11 +26,8 @@ const setup = async (t: TestContext, followup: Turn = async () => {}) => {
   const dot = join(root, "superdot")
   await mkdir(dot)
   const pkg = "pkg-017", tid = newTicketId(pkg)
-  const create: Turn = async ({ binding, tool }) => {
-    await tool("readCandidateTickets", {})
-    await tool("createTicket", { package_id: binding.package_id, ticket_id: tid, title: "标题", description: "简述。", requirement: "要求。" })
-  }
-  const loop = new FakeLoop({ [routerSessionId(pkg)]: [create], [workerSessionId(tid)]: [async () => {}, followup] })
+  const create = createTurn(tid, "标题", "简述。", "要求。")
+  const loop = new FakeLoop({ router: [create], [workerSessionId(tid)]: [async () => {}, followup] })
   const files = new Files(dot)
   const o = new Orchestrator({ superdot: dot, files, loop, store: new MessageTools(store), prompts: { router: "R", worker: "W" }, clock: () => `2026-11-17T20:30:${String(tick++).padStart(2, "0")}+08:00` })
   t.after(async () => {

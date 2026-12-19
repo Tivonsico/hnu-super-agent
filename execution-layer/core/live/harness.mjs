@@ -36,7 +36,7 @@ export class FakeStore {
 }
 
 // 建一套完整执行层：返回 { o, root, superdot, ctx, dispose }。
-export async function makeOrchestrator(store) {
+export async function makeOrchestrator(store, wrap = loop => loop) {
   const root = await mkdtemp(join(tmpdir(), "hnu-live-"))
   const superdot = join(root, "superdot")
   await mkdir(superdot, { recursive: true })
@@ -48,7 +48,7 @@ export async function makeOrchestrator(store) {
 
   const loop = new DshAgentLoop(ctx, { provider: "deepseek-official", model: MODEL })
   const files = new Files(superdot)
-  const o = new Orchestrator({ superdot, files, loop, store: new MessageTools(store) })
+  const o = new Orchestrator({ superdot, files, loop: wrap(loop), store: new MessageTools(store) })
   return { o, root, superdot, files, ctx, dispose: async () => {
     await o.stopPackages()
     await o.stopConfirmedNotes()

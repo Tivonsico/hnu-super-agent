@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Files } from "../../src/files.ts"
-import { newTicketId, routerSessionId, workerSessionId } from "../../src/ids.ts"
+import { newTicketId, workerSessionId } from "../../src/ids.ts"
 import { MessageTools } from "../../src/message-tools.ts"
 import { Notifications } from "../../src/notifications.ts"
 import { Tickets } from "../../src/tickets.ts"
@@ -34,7 +34,7 @@ export const notices: Record<string, ScenarioFn> = {
     }
     const tid = newTicketId(pkg)
     const { o, http, files, root } = await makeCoreEnv(c, t, {
-      [routerSessionId(pkg)]: [createTurn(tid, "活动报名统计")],
+      router: [createTurn(tid, "活动报名统计")],
       [workerSessionId(tid)]: [
         async ({ tool }) => {
           t.check("未授权调用 askDownloadFile 回 AUTHORIZATION_REQUIRED", (await tool("askDownloadFile", { raw_id: "raw-dl-csv" }) as any).code === "AUTHORIZATION_REQUIRED")
@@ -80,7 +80,7 @@ export const notices: Record<string, ScenarioFn> = {
     const root = await mkdtemp(join(tmpdir(), "hnu-bench-"))
     try {
       const { o, http } = await makeCoreEnv(c, t, {
-        [routerSessionId(pkg)]: [createTurn(tid, "值班人数统计")],
+        router: [createTurn(tid, "值班人数统计")],
         [workerSessionId(tid)]: [async ({ tool }) => {
           const path = await tool("askDownloadFile", { raw_id: "raw-ok-csv" })
           t.check("无需授权直接取得已下载文件路径", typeof path === "string")
@@ -113,7 +113,7 @@ export const notices: Record<string, ScenarioFn> = {
     }
     const tid = newTicketId(pkg)
     const { o, http, root } = await makeCoreEnv(c, t, {
-      [routerSessionId(pkg)]: [createTurn(tid, "期中成绩均分")],
+      router: [createTurn(tid, "期中成绩均分")],
       [workerSessionId(tid)]: [async ({ tool }) => {
         await tool("appendTicketNote", { ticket_id: tid, node: { node_id: `${tid}/2`, kind: "blocked", text: "文件已过期无法下载。", refs: [{ kind: "attachment", id: "raw-exp-file" }] } })
         await tool("recordNotification", { notification_id: "n-exp", code: "INPUT_NEEDED", content: "群里的《期中成绩单.csv》已过期，请重新发一份。", occurred_at: "2026-11-26T10:05:00+08:00", ticket_id: tid, node_id: `${tid}/2` })
@@ -159,7 +159,7 @@ export const notices: Record<string, ScenarioFn> = {
     await seedSuperdot(c, dot)
     const mt = new MessageTools(traceStore(await buildDatasetStore(c, root), t))
     const { o, http } = await makeCoreEnv(c, t, {
-      [routerSessionId(pkg)]: [createTurn(tid, "晚会主题与人数汇总")],
+      router: [createTurn(tid, "晚会主题与人数汇总")],
       [workerSessionId(tid)]: [
         async ({ tool }) => {
           const p1 = await mt.askDownloadFile({ raw_id: "raw-m-f1" }) as string
@@ -205,7 +205,7 @@ export const notices: Record<string, ScenarioFn> = {
     const tid = newTicketId(pkg)
     let gotDecline = false
     const { o, http, root } = await makeCoreEnv(c, t, {
-      [routerSessionId(pkg)]: [createTurn(tid, "经费预算核对")],
+      router: [createTurn(tid, "经费预算核对")],
       [workerSessionId(tid)]: [
         async ({ tool }) => {
           await tool("appendTicketNote", { ticket_id: tid, node: { node_id: `${tid}/2`, kind: "blocked", text: "需下载预算表。", refs: [{ kind: "attachment", id: "raw-dec-file" }] } })
@@ -245,7 +245,7 @@ export const notices: Record<string, ScenarioFn> = {
     const tid = newTicketId(pkg)
     let forwarded = false
     const { o, http, root } = await makeCoreEnv(c, t, {
-      [routerSessionId(pkg)]: [createTurn(tid, "招新群规")],
+      router: [createTurn(tid, "招新群规")],
       [workerSessionId(tid)]: [
         async ({ tool }) => {
           await tool("appendTicketNote", { ticket_id: tid, node: { node_id: `${tid}/2`, kind: "blocked", text: "确认是否加入禁发广告条款。", refs: [] } })
@@ -321,7 +321,7 @@ export const notices: Record<string, ScenarioFn> = {
     }
     const tid = newTicketId(pkg)
     const { o, http, files, root } = await makeCoreEnv(c, t, {
-      [routerSessionId(pkg)]: [createTurn(tid, "撤回名单统计")],
+      router: [createTurn(tid, "撤回名单统计")],
       [workerSessionId(tid)]: [
         async ({ tool }) => {
           await tool("appendTicketNote", { ticket_id: tid, node: { node_id: `${tid}/2`, kind: "blocked", text: "缺文件。", refs: [{ kind: "attachment", id: "raw-p" }] } })
@@ -346,7 +346,7 @@ export const notices: Record<string, ScenarioFn> = {
   async nd_download_transient_retry(c, t) {
     const [pkg] = pkgKeys(c), tid = newTicketId(pkg)
     const { o, http, files, root } = await makeCoreEnv(c, t, {
-      [routerSessionId(pkg)]: [createTurn(tid, "波动文件单")],
+      router: [createTurn(tid, "波动文件单")],
       [workerSessionId(tid)]: [
         async ({ tool }) => {
           await tool("appendTicketNote", { ticket_id: tid, node: { node_id: `${tid}/2`, kind: "blocked", text: "缺波动文件。", refs: [{ kind: "attachment", id: "raw-t" }] } })
