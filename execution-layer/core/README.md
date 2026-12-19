@@ -1,21 +1,35 @@
 # HNU Super Agent 执行层
 
-看门狗提交消息包编号。Router 对每个包决定新建、归入或请用户确认。用户本人发送的消息同样受理，只有用户可以选择忽略整个消息包。每张工单由固定 Worker 会话处理。用户确认成果后，原 Worker 可以留下 Note，存储层负责后续整理。
+每个数据目录复用一个 Router 会话。看门狗一次交来的包构成一批，Router 在批内判断哪些包对应同一件事。每组由一位 Worker 读原文、融合要求并办理；需要询问时，Router 发卡后继续处理其他组，不等用户回复。只有用户能选择忽略。确认成果后，原 Worker 仍可按需留下 Note。
 
 | 位置 | 内容 |
 | --- | --- |
-| `src/orchestrator.ts`、`src/tickets.ts` | 工单流转、派工、终止和恢复 |
+| `src/orchestrator.ts`、`src/router.ts`、`src/tools.ts`、`src/tickets.ts` | 批次接管、分组判断、融合落单和工单流转 |
 | `src/files.ts`、`src/durable-queue.ts`、`src/notifications.ts` | 文件存储、持久待办和通知回执 |
 | `src/context.ts`、`src/prompts.ts`、`prompts/` | 共用提示、角色规则、回合信封和资料差分 |
 | `src/dsh/` | DSH 会话适配、角色预设、原生工具权限和 HTTP 入口 |
 | `test/scenarios/`、`test/dataset.json` | 按职责组织的 Benchmark 场景与样本 |
 | `live/` | 真实模型冒烟脚本 |
 
+## 看门狗如何提交
+
+向 `POST /api/router/notify` 发送一次检查得到的有序引用，沿用执行令牌，空队列不发。例如：
+
+```json
+{"batch_id":"watch-041","package_refs":[{"id":"A"},{"id":"B"},{"id":"C"}]}
+```
+
+收到 `200` 且 `code` 为 `OK` 或 `REPLAYED`，批号和全部引用与请求一致时，才可出队。回执仅表示已接管。未收到回执时原样重试；同号换包或换序返回 `409`。批次之间有重叠时只分流未接管的包。旧请求 `{"package_ref":{"id":"A"}}` 仍按单包回执。消息层目前每 5 秒检查、逐包调用；发送方改用整批请求后，同次检查的消息才能一起进入 Router。执行层没有另设计时器。
+
+宿主在 Router 空闲时立即唤醒，忙时把每批独立排队。A、B 若是同一份通知及其更正，就一起交给一个 Worker；C 可以另开工单，也可以先问用户。若后续 D 补充的是 C，Router 可把它加入原卡。用户对该卡的选择覆盖 C、D，不影响 A、B。完整字段与错误语义见[对外接口文档](../PRD初稿_2026-11-16/流程图/执行模块对外接口文档.md)。
+
 ## 提示词怎么维护
 
 [提示词目录](prompts/)按适用范围分为三部分。`shared/` 说明协作哲学、资料依据和写作规范；`roles/` 说明长期职责；`turns/` 说明收到某类输入或完成关键工具调用后的处理方式（其中 `turns/worker/delivered.md` 引导 Worker 在 `publishResult` 成功后输出仅用于对话框展示的简短总结，不写入工单或长期记录）。`roles/note.md` 只在用户确认后交给原 Worker，不另开会话。
 
-Router 的共用操作在[角色说明](prompts/roles/router.md)中定义。[首次分流](prompts/turns/router/route.md)判断新消息改变了什么、是否要请用户选择；[处理答复](prompts/turns/router/route-review.md)只处理原问题尚未解决的部分。两者由 [runRouter](src/orchestrator.ts) 按是否收到通知答复择一加载。[回复格式](prompts/turns/router/finish.md)只在成功保存决定后按需追加。用户选择忽略或指定仍可接收的工单时，宿主直接处理，无须再次分流。
+Router 的共用操作在[角色说明](prompts/roles/router.md)中定义。[首次分流](prompts/turns/router/route.md)判断新消息改变了什么、是否要请用户选择；[处理答复](prompts/turns/router/route-review.md)只处理原问题尚未解决的部分。两者由 [runRouter](src/orchestrator.ts) 按是否收到通知答复择一加载。[回复格式](prompts/turns/router/finish.md)只在本轮最后一组成功且 `remaining` 为空时追加。用户选择忽略或指定仍可接收的工单时，宿主直接处理，无须再次分流。
+
+Worker 首组使用[首次派工](prompts/turns/worker/package.md)，追加使用[归入续办](prompts/turns/worker/attach.md)。新单 `fusePackages` 写标题、简述及首条要求；归入只写一条变化。工具的包引用、目标与节点由宿主绑定。两条路径都通过 `loadRolePrompt` 加载常驻规则、`loadTurnGuidance` 选择本轮说明，由 `turnParts` 随绑定投递。资料变化沿用 `<hnu-context>` 差分，回合指引沿用 `<hnu-turn>`，收尾由 `toolCompletion` 注入，不需在看门狗或派工代码里再拼一段提示词。
 
 以 [Worker](prompts/roles/worker.md) 为参照，按操作指南的方式编写。开头说明目的和职责，正文用短标题区分判断依据、操作顺序和交付标准。遇到相近的情形，说明区别及其对下一步的影响。只有在选用工具、区分来源或判断执行结果时才列出必要字段。使用自然的书面语，不以对话、连续设问或特定样本代替规则。
 
@@ -36,7 +50,9 @@ npm test
 `npm test` 包含完整离线回归。按需用 `npm run bench -- --list` 查看场景。真实模型使用当前环境中的 DeepSeek 配置或上一级目录的 `API_KEY.txt`。
 
 ```sh
-# 同一组 12 条样本，省略 --live 可离线检查流程
+# 同一会话连续办理 12 个场景；真实模型，原件为虚构数据
+node --experimental-strip-types live/router.mjs
+# 通用基准样本，省略 --live 可离线检查流程
 npm run bench -- --live --id RT-06,RT-09,RT-10,RT-12,WK-01,WK-02,WK-04,WK-11,WK-18,AC-08,ND-04,DSH-07 --json sample.json
 # 从已保存的抽测结果导出，不再请求模型
 npm run bench:ui -- --report sample.json --export report.html

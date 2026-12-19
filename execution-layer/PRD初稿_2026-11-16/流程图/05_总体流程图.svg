@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <svg xmlns="http://www.w3.org/2000/svg" id="hnu-superagent-flow" version="1.1" width="5500" height="3280" viewBox="350 0 5500 3280" role="img" aria-labelledby="chart-title chart-desc" data-graph-schema="hnu-flow-graph/1">
   <title id="chart-title">05 HNU Super Agent 总体流程图</title>
-  <desc id="chart-desc">全局新任务经模板打包和消息队列进入监听和取任务，队列输出使用橙色。指定合并、恢复已终止工单、恢复异常中断工单与反馈、终止均接工单补充／反馈入口；Router的归入已有工单连接此入口。Router、Worker、Dreamer向前端通知控件发送提示。右侧记忆和Note合并显示，用户编辑和Note写入保留，Dreamer改为整个模块的一条统一连接；删除操作日志图形。前端与Router内的同色线有白色描边。对象、独立端口、单向路径与跨线均在代码中明确。</desc>
+  <desc id="chart-desc">看门狗按轮整批交付；宿主串行唤醒长期 Router。Router 读包、分组、查证候选并决定去向，按组异步询问。固定 Worker 先融合再写单办理。手动合并、成果反馈和恢复沿用原工单入口。</desc>
   <metadata id="hnu-graph">{
   "schema": "hnu-flow-graph/1",
   "coordinateSystem": "SVG根坐标，无外部变换",
@@ -44,7 +44,7 @@
     },
     {
       "id": "node-router",
-      "label": "Router（本质是 Agent）",
+      "label": "Router（长期会话）",
       "type": "module",
       "members": [
         "node-router",
@@ -375,7 +375,7 @@
     },
     {
       "id": "node-message-queue",
-      "label": "消息包队列",
+      "label": "看门狗 · 每 5 秒一批",
       "type": "step",
       "members": [
         "node-message-queue",
@@ -392,7 +392,7 @@
     },
     {
       "id": "node-router-listen",
-      "label": "监听和取任务",
+      "label": "整批排队",
       "type": "step",
       "members": [
         "node-router-listen",
@@ -407,7 +407,7 @@
     },
     {
       "id": "node-router-identify",
-      "label": "识别任务",
+      "label": "读包分组查证",
       "type": "step",
       "members": [
         "node-router-identify",
@@ -420,7 +420,7 @@
     },
     {
       "id": "node-router-ignore",
-      "label": "请用户确认",
+      "label": "异步确认／扩卡",
       "type": "step",
       "members": [
         "node-router-ignore",
@@ -448,7 +448,7 @@
     },
     {
       "id": "node-router-dispatch",
-      "label": "分派 Worker",
+      "label": "按组派 Worker",
       "type": "step",
       "members": [
         "node-router-dispatch",
@@ -463,7 +463,7 @@
     },
     {
       "id": "node-router-create-ticket",
-      "label": "新建初始工单",
+      "label": "预定新单 ID",
       "type": "step",
       "members": [
         "node-router-create-ticket",
@@ -1434,7 +1434,7 @@
       "sourcePort": "edge-queue-router-out",
       "targetPort": "edge-queue-router-in",
       "directed": true,
-      "relation": "消息包队列交给监听和取任务功能；线身和箭头沿用筛选／打包层橙色。全局新任务也由此进入后续Router判断。",
+      "relation": "消息层看门狗后续每 5 秒主动提交整批。宿主保存后回执，按批 queue 进入同一会话；旧单包兼容，不另设定时器。",
       "marker": "arrow-role-packaging",
       "boundary": "external",
       "colorRole": "packaging"
@@ -1470,7 +1470,7 @@
       "sourcePort": "edge-contexts-router-out",
       "targetPort": "edge-contexts-router-in",
       "directed": true,
-      "relation": "向Router按需提供已保存的实际模型上下文与追加轨迹；复用DSH原生Session事件，消息及工具往返可回读。",
+      "relation": "按 superdot 恢复长期 Router Session，使用 DSH 原生压缩。每批仍重新读包、查候选。",
       "marker": "arrow-role-router",
       "boundary": "internal",
       "colorRole": "router"
@@ -1530,7 +1530,7 @@
       "sourcePort": "edge-dispatch-worker-out",
       "targetPort": "edge-dispatch-worker-in",
       "directed": true,
-      "relation": "分派 Worker（以 A 为例）",
+      "relation": "每组投递一次有序 package_refs，首包同时作为 package_ref；Worker 逐一核实并融合。",
       "marker": "arrow-role-router",
       "boundary": "internal",
       "colorRole": "router"
@@ -1542,7 +1542,7 @@
       "sourcePort": "edge-create-ticket-out",
       "targetPort": "edge-create-ticket-in",
       "directed": true,
-      "relation": "Router调用建单工具，保存初始工单和原始要求；创建时自动设description.visible=1（以A为例）",
+      "relation": "createTicket 仅按首包预定工单 ID、保存关联与派工；此边表示目标标识，不写工单文件。",
       "marker": "arrow-role-router",
       "boundary": "internal",
       "colorRole": "router"
@@ -1554,7 +1554,7 @@
       "sourcePort": "edge-worker-ticket-a-out",
       "targetPort": "edge-worker-ticket-a-in",
       "directed": true,
-      "relation": "Worker仅向工单A追加业务节点：用户输入、补充、卡点、解除和阶段成果",
+      "relation": "Worker 逐包 readPackage，先 fusePackages 再办理；宿主首次建单，后续每组只追加一个 input，旧节点保留。",
       "marker": "arrow-role-worker",
       "boundary": "internal",
       "colorRole": "worker"
@@ -1566,7 +1566,7 @@
       "sourcePort": "edge-worker-ticket-b-out",
       "targetPort": "edge-worker-ticket-b-in",
       "directed": true,
-      "relation": "Worker仅向工单B追加业务节点，原始记录不覆盖",
+      "relation": "Worker 逐包 readPackage，先 fusePackages 再办理；宿主首次建单，后续每组只追加一个 input，旧节点保留。",
       "marker": "arrow-role-worker",
       "boundary": "internal",
       "colorRole": "worker"
@@ -1578,7 +1578,7 @@
       "sourcePort": "edge-worker-ticket-c-out",
       "targetPort": "edge-worker-ticket-c-in",
       "directed": true,
-      "relation": "Worker仅向工单C追加业务节点，原始记录不覆盖",
+      "relation": "Worker 逐包 readPackage，先 fusePackages 再办理；宿主首次建单，后续每组只追加一个 input，旧节点保留。",
       "marker": "arrow-role-worker",
       "boundary": "internal",
       "colorRole": "worker"
@@ -1698,7 +1698,7 @@
       "sourcePort": "edge-router-input-out",
       "targetPort": "edge-router-input-in",
       "directed": true,
-      "relation": "Router 选择归入目标，由宿主登记输入后，通过 steer 交给目标 Worker。",
+      "relation": "attachToTicket 指定整组目标，由宿主经 steer 交付固定 Worker，投递前不写 input。",
       "marker": "arrow-role-router",
       "boundary": "internal",
       "colorRole": "router"
@@ -1710,7 +1710,7 @@
       "sourcePort": "edge-input-worker-out",
       "targetPort": "edge-input-worker-in",
       "directed": true,
-      "relation": "指定合并、两类恢复、补充、成果反馈和终止统一经工单输入入口处理；给对应Worker的新增要求先留节点，终止按已有规则收尾。",
+      "relation": "原有补充、反馈、手动合并、终止和恢复按工单处理；归入包组由 Worker 逐包核实后融合。",
       "marker": "arrow-role-program",
       "boundary": "internal",
       "colorRole": "program"
@@ -1801,7 +1801,7 @@
       "sourcePort": "edge-router-notification-out",
       "targetPort": "edge-router-notification-in",
       "directed": true,
-      "relation": "Router向前端发送需要用户注意的提示通知。",
+      "relation": "分组后异步发出 ROUTE_REVIEW，未决卡可加入同事项新包。宿主按整组处理用户指定的有效目标或忽略选择，必要时排队复判。",
       "marker": "arrow-role-router",
       "boundary": "internal",
       "colorRole": "router"
@@ -1843,7 +1843,7 @@
   },
   "notes": [
     "全局新任务经模板打包与消息队列；指定合并、恢复已终止工单、恢复异常中断工单直接进入steer入口。",
-    "Router 判断新消息属于已有工单后，把包引用交给工单补充／反馈入口。",
+    "Router 先读本批全部新包并分组，再 readCandidateTickets({})。已落盘项按需 read，pending:true 只沿 package_refs 读包。",
     "Router、Worker、Dreamer分别向前端通知框发出提示；三条边分别使用独立端口。",
     "右侧用户记忆、分类记忆／目录与Note合并显示，用户编辑与Worker生成Note的连接保留；Dreamer的两条内部读写线改为从整个外框指向记忆存储的一条统一连接。",
     "右侧操作日志图形及其读出连线已移除；原有其他关系保留，未补回此前刻意删除的连线。",
@@ -1855,7 +1855,9 @@
     "指定合并工单的转折提前至前端下缘外；Dreamer整体左移并避开通知横线，统一记忆连接改为水平直线，通知线仅保留两个弯折。",
     "删除Notice Hub、DSSA参考框；左侧数据库整体右移450。到Router的三条读取路径保持顺序，到Worker的上下文路径改为直线；查看工单和编辑Skills仍沿外侧走线，零业务交叉。",
     "删除工单A、B、C之间的汇总线和汇流点；仅以工单A为例直接连接右侧数据库工单／节点流，保留独立端口和单向箭头。",
-    "Router 上排为监听和取任务、识别任务、请用户确认，下排为分派 Worker、新建初始工单、归入已有工单。下排三条线分别通往 Worker、工单和补充／反馈入口。"
+    "上排整批排队、读包分组查证、异步确认或扩卡；下排按组派工、预定新单 ID、归入已有工单。Worker 先融合后办理。",
+    "批次由看门狗按轮确定。执行层只接管，不调度轮询；单个 superdot 复用一个 session_id = \"r-\" + key(\"router\", superdot)，宿主 queue 串行，DSH 原生压缩。",
+    "createTicket、attachToTicket、recordNotification、extendReview 按组返回 remaining。询问不阻塞。首组 fusePackages 写首需求及全部包和 Router 会话引用；后续每组写一个 input。"
   ]
 }</metadata>
   <defs>
@@ -1905,10 +1907,10 @@
       <rect id="node-filter-box" data-node-id="node-filter" x="1330" y="1160" width="1120" height="140" rx="4" fill="rgb(244,193,143)" stroke="none" stroke-width="0" />
       <text id="node-filter-heading" data-node-id="node-filter" x="1260" y="1230" font-size="36" text-anchor="end" dominant-baseline="central">筛选 / 打包</text>
     </g>
-    <g id="node-router" data-kind="node" data-node-id="node-router" data-node-type="module" data-label="Router（本质是 Agent）">
+    <g id="node-router" data-kind="node" data-node-id="node-router" data-node-type="module" data-label="Router（长期会话）">
       <rect id="node-router-box" data-node-id="node-router" x="1330" y="1370" width="1120" height="220" rx="4" fill="rgb(153,255,153)" stroke="none" stroke-width="0" />
       <text id="node-router-heading" data-node-id="node-router" x="1260" y="1390" font-size="36" text-anchor="end" dominant-baseline="central">Router</text>
-      <text id="node-router-subheading" data-node-id="node-router" x="1260" y="1435" font-size="34" text-anchor="end" dominant-baseline="central">（本质是 Agent）</text>
+      <text id="node-router-subheading" data-node-id="node-router" x="1260" y="1435" font-size="34" text-anchor="end" dominant-baseline="central">（长期会话）</text>
     </g>
     <g id="node-db-left" data-kind="node" data-node-id="node-db-left" data-node-type="storage-view" data-label="数据库（左侧视图）">
       <rect id="node-db-left-box" data-node-id="node-db-left" x="450" y="1400" width="470" height="1680" rx="18" fill="rgb(183,234,235)" stroke="none" stroke-width="0" />
@@ -1944,7 +1946,7 @@
       <path id="edge-context-queue" data-kind="edge" data-source="node-complete-context" data-target="node-message-queue" data-source-port="edge-context-queue-out" data-target-port="edge-context-queue-in" data-directed="true" data-relation="将消息包加入队列" data-boundary="internal" data-color-role="storage" d="M 2040 1225 L 2110 1225" fill="none" stroke="rgb(166,106,48)" stroke-width="5.3" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-storage)" />
     </g>
     <g id="edge-queue-router-drawing">
-      <path id="edge-queue-router" data-kind="edge" data-source="node-message-queue" data-target="node-router-listen" data-source-port="edge-queue-router-out" data-target-port="edge-queue-router-in" data-directed="true" data-relation="消息包队列交给监听和取任务功能；线身和箭头沿用筛选／打包层橙色。全局新任务也由此进入后续Router判断。" data-boundary="external" data-color-role="packaging" d="M 2265 1260 L 2265 1330 L 1530 1330 L 1530 1390" fill="none" stroke="rgb(244,193,143)" stroke-width="5.3" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-packaging)" />
+      <path id="edge-queue-router" data-kind="edge" data-source="node-message-queue" data-target="node-router-listen" data-source-port="edge-queue-router-out" data-target-port="edge-queue-router-in" data-directed="true" data-relation="消息层看门狗后续每 5 秒主动提交整批。宿主保存后回执，按批 queue 进入同一会话；旧单包兼容，不另设定时器。" data-boundary="external" data-color-role="packaging" d="M 2265 1260 L 2265 1330 L 1530 1330 L 1530 1390" fill="none" stroke="rgb(244,193,143)" stroke-width="5.3" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-packaging)" />
     </g>
     <g id="edge-filter-raw-storage-drawing">
       <path id="edge-filter-raw-storage-clearance-0" data-kind="decoration" data-edge-id="edge-filter-raw-storage" d="M 2828 1230 Q 2840 1206 2852 1230" fill="none" stroke="white" stroke-width="13" />
@@ -1960,7 +1962,7 @@
     </g>
     <g id="edge-contexts-router-drawing">
       <path id="edge-contexts-router-module-contrast" data-kind="decoration" data-edge-id="edge-contexts-router" d="M 860 1990 L 1050 1600 L 1330 1530" fill="none" stroke="white" stroke-width="13" stroke-linecap="round" stroke-linejoin="round" clip-path="url(#router-line-contrast-clip)" />
-      <path id="edge-contexts-router" data-kind="edge" data-source="node-contexts-left" data-target="node-router" data-source-port="edge-contexts-router-out" data-target-port="edge-contexts-router-in" data-directed="true" data-relation="向Router按需提供已保存的实际模型上下文与追加轨迹；复用DSH原生Session事件，消息及工具往返可回读。" data-boundary="internal" data-color-role="router" d="M 860 1990 L 1050 1600 L 1330 1530" fill="none" stroke="rgb(153,255,153)" stroke-width="5.3" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-router)" />
+      <path id="edge-contexts-router" data-kind="edge" data-source="node-contexts-left" data-target="node-router" data-source-port="edge-contexts-router-out" data-target-port="edge-contexts-router-in" data-directed="true" data-relation="按 superdot 恢复长期 Router Session，使用 DSH 原生压缩。每批仍重新读包、查候选。" data-boundary="internal" data-color-role="router" d="M 860 1990 L 1050 1600 L 1330 1530" fill="none" stroke="rgb(153,255,153)" stroke-width="5.3" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-router)" />
     </g>
     <g id="edge-memories-router-drawing">
       <path id="edge-memories-router-module-contrast" data-kind="decoration" data-edge-id="edge-memories-router" d="M 860 2830 L 1100 1600 L 1330 1555" fill="none" stroke="white" stroke-width="13" stroke-linecap="round" stroke-linejoin="round" clip-path="url(#router-line-contrast-clip)" />
@@ -1979,21 +1981,21 @@
     </g>
     <g id="edge-dispatch-worker-drawing">
       <path id="edge-dispatch-worker-module-contrast" data-kind="decoration" data-edge-id="edge-dispatch-worker" d="M 1530 1570 L 1792.5 1960" fill="none" stroke="white" stroke-width="13" stroke-linecap="round" stroke-linejoin="round" clip-path="url(#router-line-contrast-clip)" />
-      <path id="edge-dispatch-worker" data-kind="edge" data-source="node-router-dispatch" data-target="node-worker-a" data-source-port="edge-dispatch-worker-out" data-target-port="edge-dispatch-worker-in" data-directed="true" data-relation="分派 Worker（以 A 为例）" data-boundary="internal" data-color-role="router" d="M 1530 1570 L 1792.5 1960" fill="none" stroke="rgb(153,255,153)" stroke-width="5.3" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-router)" />
+      <path id="edge-dispatch-worker" data-kind="edge" data-source="node-router-dispatch" data-target="node-worker-a" data-source-port="edge-dispatch-worker-out" data-target-port="edge-dispatch-worker-in" data-directed="true" data-relation="每组投递一次有序 package_refs，首包同时作为 package_ref；Worker 逐一核实并融合。" data-boundary="internal" data-color-role="router" d="M 1530 1570 L 1792.5 1960" fill="none" stroke="rgb(153,255,153)" stroke-width="5.3" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-router)" />
     </g>
     <g id="edge-create-ticket-drawing">
       <path id="edge-create-ticket-module-contrast" data-kind="decoration" data-edge-id="edge-create-ticket" d="M 1890 1570 L 1890 1788 Q 1890 1800 1902 1800 L 2365.5 1800 Q 2377.5 1800 2377.5 1812 L 2377.5 1960" fill="none" stroke="white" stroke-width="13" stroke-linecap="round" stroke-linejoin="round" clip-path="url(#router-line-contrast-clip)" />
-      <path id="edge-create-ticket" data-kind="edge" data-source="node-router-create-ticket" data-target="node-ticket-a" data-source-port="edge-create-ticket-out" data-target-port="edge-create-ticket-in" data-directed="true" data-relation="Router调用建单工具，保存初始工单和原始要求；创建时自动设description.visible=1（以A为例）" data-boundary="internal" data-color-role="router" d="M 1890 1570 L 1890 1788 Q 1890 1800 1902 1800 L 2365.5 1800 Q 2377.5 1800 2377.5 1812 L 2377.5 1960" fill="none" stroke="rgb(153,255,153)" stroke-width="5.3" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-router)" />
+      <path id="edge-create-ticket" data-kind="edge" data-source="node-router-create-ticket" data-target="node-ticket-a" data-source-port="edge-create-ticket-out" data-target-port="edge-create-ticket-in" data-directed="true" data-relation="createTicket 仅按首包预定工单 ID、保存关联与派工；此边表示目标标识，不写工单文件。" data-boundary="internal" data-color-role="router" d="M 1890 1570 L 1890 1788 Q 1890 1800 1902 1800 L 2365.5 1800 Q 2377.5 1800 2377.5 1812 L 2377.5 1960" fill="none" stroke="rgb(153,255,153)" stroke-width="5.3" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-router)" />
     </g>
     <g id="edge-worker-ticket-a-drawing">
       <path id="edge-worker-ticket-a-clearance-0" data-kind="decoration" data-edge-id="edge-worker-ticket-a" d="M 2048 2055 Q 2060 2031 2072 2055" fill="none" stroke="white" stroke-width="13" />
-      <path id="edge-worker-ticket-a" data-kind="edge" data-source="node-worker-a" data-target="node-ticket-a" data-source-port="edge-worker-ticket-a-out" data-target-port="edge-worker-ticket-a-in" data-directed="true" data-relation="Worker仅向工单A追加业务节点：用户输入、补充、卡点、解除和阶段成果" data-boundary="internal" data-color-role="worker" d="M 1935 2055 L 2048 2055 Q 2060 2031 2072 2055 L 2290 2055" fill="none" stroke="rgb(153,153,255)" stroke-width="5.3" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-worker)" />
+      <path id="edge-worker-ticket-a" data-kind="edge" data-source="node-worker-a" data-target="node-ticket-a" data-source-port="edge-worker-ticket-a-out" data-target-port="edge-worker-ticket-a-in" data-directed="true" data-relation="Worker 逐包 readPackage，先 fusePackages 再办理；宿主首次建单，后续每组只追加一个 input，旧节点保留。" data-boundary="internal" data-color-role="worker" d="M 1935 2055 L 2048 2055 Q 2060 2031 2072 2055 L 2290 2055" fill="none" stroke="rgb(153,153,255)" stroke-width="5.3" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-worker)" />
     </g>
     <g id="edge-worker-ticket-b-drawing">
-      <path id="edge-worker-ticket-b" data-kind="edge" data-source="node-worker-b" data-target="node-ticket-b" data-source-port="edge-worker-ticket-b-out" data-target-port="edge-worker-ticket-b-in" data-directed="true" data-relation="Worker仅向工单B追加业务节点，原始记录不覆盖" data-boundary="internal" data-color-role="worker" d="M 1935 2335 L 2290 2335" fill="none" stroke="rgb(153,153,255)" stroke-width="5.3" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-worker)" />
+      <path id="edge-worker-ticket-b" data-kind="edge" data-source="node-worker-b" data-target="node-ticket-b" data-source-port="edge-worker-ticket-b-out" data-target-port="edge-worker-ticket-b-in" data-directed="true" data-relation="Worker 逐包 readPackage，先 fusePackages 再办理；宿主首次建单，后续每组只追加一个 input，旧节点保留。" data-boundary="internal" data-color-role="worker" d="M 1935 2335 L 2290 2335" fill="none" stroke="rgb(153,153,255)" stroke-width="5.3" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-worker)" />
     </g>
     <g id="edge-worker-ticket-c-drawing">
-      <path id="edge-worker-ticket-c" data-kind="edge" data-source="node-worker-c" data-target="node-ticket-c" data-source-port="edge-worker-ticket-c-out" data-target-port="edge-worker-ticket-c-in" data-directed="true" data-relation="Worker仅向工单C追加业务节点，原始记录不覆盖" data-boundary="internal" data-color-role="worker" d="M 1935 2615 L 2290 2615" fill="none" stroke="rgb(153,153,255)" stroke-width="5.3" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-worker)" />
+      <path id="edge-worker-ticket-c" data-kind="edge" data-source="node-worker-c" data-target="node-ticket-c" data-source-port="edge-worker-ticket-c-out" data-target-port="edge-worker-ticket-c-in" data-directed="true" data-relation="Worker 逐包 readPackage，先 fusePackages 再办理；宿主首次建单，后续每组只追加一个 input，旧节点保留。" data-boundary="internal" data-color-role="worker" d="M 1935 2615 L 2290 2615" fill="none" stroke="rgb(153,153,255)" stroke-width="5.3" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-worker)" />
     </g>
     <g id="edge-worker-finish-note-drawing">
       <path id="edge-worker-finish-note" data-kind="edge" data-source="node-worker-b" data-target="node-worker-note" data-source-port="edge-worker-finish-note-out" data-target-port="edge-worker-finish-note-in" data-directed="true" data-relation="用户确认成果后，宿主从 steer 投递给原工单 Worker。该轮筛选可复用信息，有内容时发布 Note。" data-boundary="internal" data-color-role="worker" d="M 1792.5 2430 L 1792.5 2470 L 2600 2470 L 2600 2995 L 2650 2995" fill="none" stroke="rgb(153,153,255)" stroke-width="5.3" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-worker)" />
@@ -2029,11 +2031,11 @@
     </g>
     <g id="edge-router-input-drawing">
       <path id="edge-router-input-module-contrast" data-kind="decoration" data-edge-id="edge-router-input" d="M 2250 1570 L 2250 1748 Q 2250 1760 2262 1760 L 2780 1760" fill="none" stroke="white" stroke-width="13" stroke-linecap="round" stroke-linejoin="round" clip-path="url(#router-line-contrast-clip)" />
-      <path id="edge-router-input" data-kind="edge" data-source="node-router-merge" data-target="node-input" data-source-port="edge-router-input-out" data-target-port="edge-router-input-in" data-directed="true" data-relation="Router 选择归入目标，由宿主登记输入后，通过 steer 交给目标 Worker。" data-boundary="internal" data-color-role="router" d="M 2250 1570 L 2250 1748 Q 2250 1760 2262 1760 L 2780 1760" fill="none" stroke="rgb(153,255,153)" stroke-width="5.3" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-router)" />
+      <path id="edge-router-input" data-kind="edge" data-source="node-router-merge" data-target="node-input" data-source-port="edge-router-input-out" data-target-port="edge-router-input-in" data-directed="true" data-relation="attachToTicket 指定整组目标，由宿主经 steer 交付固定 Worker，投递前不写 input。" data-boundary="internal" data-color-role="router" d="M 2250 1570 L 2250 1748 Q 2250 1760 2262 1760 L 2780 1760" fill="none" stroke="rgb(153,255,153)" stroke-width="5.3" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-router)" />
     </g>
     <g id="edge-input-worker-drawing">
       <path id="edge-input-worker-clearance-0" data-kind="decoration" data-edge-id="edge-input-worker" d="M 2389.5 1860 Q 2377.5 1836 2365.5 1860" fill="none" stroke="white" stroke-width="13" />
-      <path id="edge-input-worker" data-kind="edge" data-source="node-input" data-target="node-worker-a" data-source-port="edge-input-worker-out" data-target-port="edge-input-worker-in" data-directed="true" data-relation="指定合并、两类恢复、补充、成果反馈和终止统一经工单输入入口处理；给对应Worker的新增要求先留节点，终止按已有规则收尾。" data-boundary="internal" data-color-role="program" d="M 3200 1820 L 3200 1860 L 2389.5 1860 Q 2377.5 1836 2365.5 1860 L 2020 1860 L 2020 2020 L 1935 2020" fill="none" stroke="rgb(85,85,85)" stroke-width="5.3" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-program)" />
+      <path id="edge-input-worker" data-kind="edge" data-source="node-input" data-target="node-worker-a" data-source-port="edge-input-worker-out" data-target-port="edge-input-worker-in" data-directed="true" data-relation="原有补充、反馈、手动合并、终止和恢复按工单处理；归入包组由 Worker 逐包核实后融合。" data-boundary="internal" data-color-role="program" d="M 3200 1820 L 3200 1860 L 2389.5 1860 Q 2377.5 1836 2365.5 1860 L 2020 1860 L 2020 2020 L 1935 2020" fill="none" stroke="rgb(85,85,85)" stroke-width="5.3" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-program)" />
     </g>
     <g id="edge-frontend-skills-drawing">
       <path id="edge-frontend-skills-module-contrast" data-kind="decoration" data-edge-id="edge-frontend-skills" d="M 2265 360 L 2265 190 L 400 190 L 400 2435 L 550 2435" fill="none" stroke="white" stroke-width="13" stroke-linecap="round" stroke-linejoin="round" clip-path="url(#frontend-line-contrast-clip)" />
@@ -2067,7 +2069,7 @@
       <path id="edge-router-notification-clearance-4" data-kind="decoration" data-edge-id="edge-router-notification" d="M 4193.000001 1440 Q 4205.000001 1416 4217.000001 1440" fill="none" stroke="white" stroke-width="13" />
       <path id="edge-router-notification-clearance-5" data-kind="decoration" data-edge-id="edge-router-notification" d="M 4898 1440 Q 4910 1416 4922 1440" fill="none" stroke="white" stroke-width="13" />
       <path id="edge-router-notification-clearance-6" data-kind="decoration" data-edge-id="edge-router-notification" d="M 5012.999999 1440 Q 5024.999999 1416 5036.999999 1440" fill="none" stroke="white" stroke-width="13" />
-      <path id="edge-router-notification" data-kind="edge" data-source="node-router" data-target="node-agent-notifications" data-source-port="edge-router-notification-out" data-target-port="edge-router-notification-in" data-directed="true" data-relation="Router向前端发送需要用户注意的提示通知。" data-boundary="internal" data-color-role="router" d="M 2450 1440 L 2828.000001 1440 Q 2840.000001 1416 2852.000001 1440 L 3083 1440 Q 3095 1416 3107 1440 L 3453 1440 Q 3465 1416 3477 1440 L 3823 1440 Q 3835 1416 3847 1440 L 4193.000001 1440 Q 4205.000001 1416 4217.000001 1440 L 4898 1440 Q 4910 1416 4922 1440 L 5012.999999 1440 Q 5024.999999 1416 5036.999999 1440 L 5350 1440 L 5350 375 L 5200 375" fill="none" stroke="rgb(153,255,153)" stroke-width="5.3" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-router)" />
+      <path id="edge-router-notification" data-kind="edge" data-source="node-router" data-target="node-agent-notifications" data-source-port="edge-router-notification-out" data-target-port="edge-router-notification-in" data-directed="true" data-relation="分组后异步发出 ROUTE_REVIEW，未决卡可加入同事项新包。宿主按整组处理用户指定的有效目标或忽略选择，必要时排队复判。" data-boundary="internal" data-color-role="router" d="M 2450 1440 L 2828.000001 1440 Q 2840.000001 1416 2852.000001 1440 L 3083 1440 Q 3095 1416 3107 1440 L 3453 1440 Q 3465 1416 3477 1440 L 3823 1440 Q 3835 1416 3847 1440 L 4193.000001 1440 Q 4205.000001 1416 4217.000001 1440 L 4898 1440 Q 4910 1416 4922 1440 L 5012.999999 1440 Q 5024.999999 1416 5036.999999 1440 L 5350 1440 L 5350 375 L 5200 375" fill="none" stroke="rgb(153,255,153)" stroke-width="5.3" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-router)" />
     </g>
     <g id="edge-worker-notification-drawing">
       <path id="edge-worker-notification-clearance-0" data-kind="decoration" data-edge-id="edge-worker-notification" d="M 2365.5 1900 Q 2377.5 1876 2389.5 1900" fill="none" stroke="white" stroke-width="13" />
@@ -2156,41 +2158,41 @@
       <rect id="node-complete-context-box" data-node-id="node-complete-context" x="1690" y="1190" width="350" height="70" rx="4" fill="white" stroke="#111" stroke-width="2.2" />
       <text id="node-complete-context-label" data-node-id="node-complete-context" x="1865.0" y="1225.0" font-size="33" text-anchor="middle" dominant-baseline="central">追溯和补齐上下文</text>
     </g>
-    <g id="node-message-queue" data-kind="node" data-node-id="node-message-queue" data-node-type="step" data-label="消息包队列" data-parent="node-filter">
+    <g id="node-message-queue" data-kind="node" data-node-id="node-message-queue" data-node-type="step" data-label="看门狗 · 每 5 秒一批" data-parent="node-filter">
       <rect id="node-message-queue-box" data-node-id="node-message-queue" x="2110" y="1190" width="310" height="70" rx="4" fill="white" stroke="#111" stroke-width="2.2" />
-      <text id="node-message-queue-label" data-node-id="node-message-queue" x="2265.0" y="1225.0" font-size="34" text-anchor="middle" dominant-baseline="central">消息包队列</text>
+      <text id="node-message-queue-label" data-node-id="node-message-queue" x="2265.0" y="1225.0" font-size="26" text-anchor="middle" dominant-baseline="central">看门狗 · 每 5 秒一批</text>
     </g>
-    <g id="node-router-listen" data-kind="node" data-node-id="node-router-listen" data-node-type="step" data-label="监听和取任务" data-parent="node-router">
+    <g id="node-router-listen" data-kind="node" data-node-id="node-router-listen" data-node-type="step" data-label="整批排队" data-parent="node-router">
       <rect id="node-router-listen-box" data-node-id="node-router-listen" x="1370" y="1390" width="320" height="70" rx="4" fill="white" stroke="#111" stroke-width="2.2" />
-      <text id="node-router-listen-label" data-node-id="node-router-listen" x="1530" y="1425" font-size="33" text-anchor="middle" dominant-baseline="central">监听和取任务</text>
+      <text id="node-router-listen-label" data-node-id="node-router-listen" x="1530" y="1425" font-size="33" text-anchor="middle" dominant-baseline="central">整批排队</text>
     </g>
-    <g id="node-router-identify" data-kind="node" data-node-id="node-router-identify" data-node-type="step" data-label="识别任务" data-parent="node-router">
+    <g id="node-router-identify" data-kind="node" data-node-id="node-router-identify" data-node-type="step" data-label="读包分组查证" data-parent="node-router">
       <rect id="node-router-identify-box" data-node-id="node-router-identify" x="1730" y="1390" width="320" height="70" rx="4" fill="white" stroke="#111" stroke-width="2.2" />
-      <text id="node-router-identify-label" data-node-id="node-router-identify" x="1890" y="1425" font-size="33" text-anchor="middle" dominant-baseline="central">识别任务</text>
+      <text id="node-router-identify-label" data-node-id="node-router-identify" x="1890" y="1425" font-size="26" text-anchor="middle" dominant-baseline="central">读包分组查证</text>
     </g>
-    <g id="node-router-ignore" data-kind="node" data-node-id="node-router-ignore" data-node-type="step" data-label="请用户确认" data-parent="node-router">
+    <g id="node-router-ignore" data-kind="node" data-node-id="node-router-ignore" data-node-type="step" data-label="异步确认／扩卡" data-parent="node-router">
       <rect id="node-router-ignore-box" data-node-id="node-router-ignore" x="2090" y="1390" width="320" height="70" rx="4" fill="white" stroke="#111" stroke-width="2.2" />
-      <text id="node-router-ignore-label" data-node-id="node-router-ignore" x="2250" y="1425" font-size="33" text-anchor="middle" dominant-baseline="central">请用户确认</text>
+      <text id="node-router-ignore-label" data-node-id="node-router-ignore" x="2250" y="1425" font-size="26" text-anchor="middle" dominant-baseline="central">异步确认／扩卡</text>
     </g>
     <g id="node-router-merge" data-kind="node" data-node-id="node-router-merge" data-node-type="step" data-label="归入已有工单" data-parent="node-router">
       <rect id="node-router-merge-box" data-node-id="node-router-merge" x="2090" y="1500" width="320" height="70" rx="4" fill="white" stroke="#111" stroke-width="2.2" />
       <text id="node-router-merge-label" data-node-id="node-router-merge" x="2250" y="1535" font-size="33" text-anchor="middle" dominant-baseline="central">归入已有工单</text>
     </g>
-    <g id="node-router-dispatch" data-kind="node" data-node-id="node-router-dispatch" data-node-type="step" data-label="分派 Worker" data-parent="node-router">
+    <g id="node-router-dispatch" data-kind="node" data-node-id="node-router-dispatch" data-node-type="step" data-label="按组派 Worker" data-parent="node-router">
       <rect id="node-router-dispatch-box" data-node-id="node-router-dispatch" x="1370" y="1500" width="320" height="70" rx="4" fill="white" stroke="#111" stroke-width="2.2" />
-      <text id="node-router-dispatch-label" data-node-id="node-router-dispatch" x="1530" y="1535" font-size="33" text-anchor="middle" dominant-baseline="central">分派 Worker</text>
+      <text id="node-router-dispatch-label" data-node-id="node-router-dispatch" x="1530" y="1535" font-size="26" text-anchor="middle" dominant-baseline="central">按组派 Worker</text>
     </g>
-    <g id="node-router-create-ticket" data-kind="node" data-node-id="node-router-create-ticket" data-node-type="step" data-label="新建初始工单" data-parent="node-router">
+    <g id="node-router-create-ticket" data-kind="node" data-node-id="node-router-create-ticket" data-node-type="step" data-label="预定新单 ID" data-parent="node-router">
       <rect id="node-router-create-ticket-box" data-node-id="node-router-create-ticket" x="1730" y="1500" width="320" height="70" rx="4" fill="white" stroke="#111" stroke-width="2.2" />
-      <text id="node-router-create-ticket-label" data-node-id="node-router-create-ticket" x="1890" y="1535" font-size="33" text-anchor="middle" dominant-baseline="central">新建初始工单</text>
+      <text id="node-router-create-ticket-label" data-node-id="node-router-create-ticket" x="1890" y="1535" font-size="33" text-anchor="middle" dominant-baseline="central">预定新单 ID</text>
     </g>
     <g id="node-router-lifecycle" data-kind="node" data-node-id="node-router-lifecycle" data-node-type="annotation" data-label="Router 生命周期说明">
       <rect id="node-router-lifecycle-box" data-node-id="node-router-lifecycle" x="1080" y="1800" width="540" height="270" rx="4" fill="#eee" stroke="#111" stroke-width="2.2" stroke-dasharray="12 9" />
-      <text id="node-router-lifecycle-label" data-node-id="node-router-lifecycle" x="1100" y="1849.44" font-size="31" text-anchor="start" dominant-baseline="central">Router 派工后结束</text>
-      <text id="node-router-lifecycle-label-1" data-node-id="node-router-lifecycle" x="1100" y="1892.22" font-size="31" text-anchor="start" dominant-baseline="central">不等 Worker，不汇总呈报</text>
-      <text id="node-router-lifecycle-label-2" data-node-id="node-router-lifecycle" x="1100" y="1935.0" font-size="31" text-anchor="start" dominant-baseline="central">决定和后续请求先可靠保存</text>
-      <text id="node-router-lifecycle-label-3" data-node-id="node-router-lifecycle" x="1100" y="1977.78" font-size="31" text-anchor="start" dominant-baseline="central">不回查全部聊天历史</text>
-      <text id="node-router-lifecycle-label-4" data-node-id="node-router-lifecycle" x="1100" y="2020.56" font-size="31" text-anchor="start" dominant-baseline="central">缺材料由 Worker 请用户补充</text>
+      <text id="node-router-lifecycle-label" data-node-id="node-router-lifecycle" x="1100" y="1849.44" font-size="31" text-anchor="start" dominant-baseline="central">单会话 · queue 串行</text>
+      <text id="node-router-lifecycle-label-1" data-node-id="node-router-lifecycle" x="1100" y="1892.22" font-size="31" text-anchor="start" dominant-baseline="central">空闲即唤醒，忙时排队</text>
+      <text id="node-router-lifecycle-label-2" data-node-id="node-router-lifecycle" x="1100" y="1935.0" font-size="31" text-anchor="start" dominant-baseline="central">DSH 原生压缩，逐批查证</text>
+      <text id="node-router-lifecycle-label-3" data-node-id="node-router-lifecycle" x="1100" y="1977.78" font-size="31" text-anchor="start" dominant-baseline="central">只判去向，不写需求</text>
+      <text id="node-router-lifecycle-label-4" data-node-id="node-router-lifecycle" x="1100" y="2020.56" font-size="31" text-anchor="start" dominant-baseline="central">询问后继续，不自行忽略</text>
     </g>
     <g id="node-input" data-kind="node" data-node-id="node-input" data-node-type="step" data-label="工单补充／反馈（steer）">
       <rect id="node-input-box" data-node-id="node-input" x="2780" y="1700" width="1530" height="120" rx="4" fill="white" stroke="#111" stroke-width="2.2" />
@@ -2223,18 +2225,18 @@
     </g>
     <g id="node-worker-lifecycle" data-kind="node" data-node-id="node-worker-lifecycle" data-node-type="annotation" data-label="Worker 生命周期说明">
       <rect id="node-worker-lifecycle-box" data-node-id="node-worker-lifecycle" x="1150" y="2680" width="455" height="355" rx="4" fill="#eee" stroke="#111" stroke-width="2.2" stroke-dasharray="12 9" />
-      <text id="node-worker-lifecycle-label" data-node-id="node-worker-lifecycle" x="1170" y="2774.7" font-size="30" text-anchor="start" dominant-baseline="central">每单一个 Worker Session，</text>
-      <text id="node-worker-lifecycle-label-1" data-node-id="node-worker-lifecycle" x="1170" y="2816.1" font-size="30" text-anchor="start" dominant-baseline="central">运行中以 steer 收输入。</text>
-      <text id="node-worker-lifecycle-label-2" data-node-id="node-worker-lifecycle" x="1170" y="2857.5" font-size="30" text-anchor="start" dominant-baseline="central">等待／交付：保存会话后退出。</text>
-      <text id="node-worker-lifecycle-label-3" data-node-id="node-worker-lifecycle" x="1170" y="2898.8999999999996" font-size="30" text-anchor="start" dominant-baseline="central">后续输入续用原 Session。</text>
-      <text id="node-worker-lifecycle-label-4" data-node-id="node-worker-lifecycle" x="1170" y="2940.2999999999997" font-size="30" text-anchor="start" dominant-baseline="central">旧执行退出未明时不另开。</text>
+      <text id="node-worker-lifecycle-label" data-node-id="node-worker-lifecycle" x="1170" y="2774.7" font-size="30" text-anchor="start" dominant-baseline="central">每单一个固定 Worker</text>
+      <text id="node-worker-lifecycle-label-1" data-node-id="node-worker-lifecycle" x="1170" y="2816.1" font-size="30" text-anchor="start" dominant-baseline="central">逐包读原文，先融合再办</text>
+      <text id="node-worker-lifecycle-label-2" data-node-id="node-worker-lifecycle" x="1170" y="2857.5" font-size="30" text-anchor="start" dominant-baseline="central">首组建单，后续组追加</text>
+      <text id="node-worker-lifecycle-label-3" data-node-id="node-worker-lifecycle" x="1170" y="2898.8999999999996" font-size="30" text-anchor="start" dominant-baseline="central">补充经 steer 交付本单</text>
+      <text id="node-worker-lifecycle-label-4" data-node-id="node-worker-lifecycle" x="1170" y="2940.2999999999997" font-size="30" text-anchor="start" dominant-baseline="central">旧执行退出后再接续</text>
     </g>
     <g id="node-ticket-context-note" data-kind="node" data-node-id="node-ticket-context-note" data-node-type="annotation" data-label="工单和上下文说明">
       <rect id="node-ticket-context-note-box" data-node-id="node-ticket-context-note" x="1650" y="2760" width="835" height="280" rx="4" fill="#eee" stroke="#111" stroke-width="2.2" stroke-dasharray="12 9" />
-      <text id="node-ticket-context-note-label" data-node-id="node-ticket-context-note" x="1670" y="2814.44" font-size="31" text-anchor="start" dominant-baseline="central">工单：固定信息＋消息包／Note 索引。</text>
-      <text id="node-ticket-context-note-label-1" data-node-id="node-ticket-context-note" x="1670" y="2857.2200000000003" font-size="31" text-anchor="start" dominant-baseline="central">节点只追加：要求、Session、成果和卡点。</text>
-      <text id="node-ticket-context-note-label-2" data-node-id="node-ticket-context-note" x="1670" y="2900.0" font-size="31" text-anchor="start" dominant-baseline="central">工单补充先写节点，再交付 Worker。</text>
-      <text id="node-ticket-context-note-label-3" data-node-id="node-ticket-context-note" x="1670" y="2942.78" font-size="31" text-anchor="start" dominant-baseline="central">指定合并、两类恢复均进入 steer。</text>
+      <text id="node-ticket-context-note-label" data-node-id="node-ticket-context-note" x="1670" y="2814.44" font-size="31" text-anchor="start" dominant-baseline="central">首需求引用全部包及 Router 会话。</text>
+      <text id="node-ticket-context-note-label-1" data-node-id="node-ticket-context-note" x="1670" y="2857.2200000000003" font-size="31" text-anchor="start" dominant-baseline="central">每次追加只写一个 input，保留全组引用。</text>
+      <text id="node-ticket-context-note-label-2" data-node-id="node-ticket-context-note" x="1670" y="2900.0" font-size="31" text-anchor="start" dominant-baseline="central">用户补充和反馈仍先记节点再交付。</text>
+      <text id="node-ticket-context-note-label-3" data-node-id="node-ticket-context-note" x="1670" y="2942.78" font-size="31" text-anchor="start" dominant-baseline="central">指定合并保留双方节点，恢复续用原会话。</text>
       <text id="node-ticket-context-note-label-4" data-node-id="node-ticket-context-note" x="1670" y="2985.56" font-size="31" text-anchor="start" dominant-baseline="central">节点不改；代码维护 visible：终止0，恢复1。</text>
     </g>
     <g id="node-worker-note" data-kind="node" data-node-id="node-worker-note" data-node-type="step" data-label="成果确认后生成任务笔记（Note）">

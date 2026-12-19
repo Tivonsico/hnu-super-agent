@@ -1,8 +1,9 @@
+import { attachTurn } from "../fake-loop.ts"
 import { mkdtemp, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Conflict, Files, view } from "../../src/files.ts"
-import { newTicketId, routerSessionId, workerSessionId } from "../../src/ids.ts"
+import { newTicketId, workerSessionId } from "../../src/ids.ts"
 import { Tickets } from "../../src/tickets.ts"
 import type { Node, Ticket, TicketHeader } from "../../src/types.ts"
 import { bootLiveEnv, tracedHttp } from "../trace.ts"
@@ -15,7 +16,7 @@ export const timing: Record<string, ScenarioFn> = {
     const pIn = new Promise<void>(r => { entered = r }), pGo = new Promise<void>(r => { release = r })
     const notes: string[] = []
     const { o, http, rawLoop, root } = await makeCoreEnv(c, t, {
-      [routerSessionId(pkg)]: [createTurn(tid, "辩论赛海报")],
+      router: [createTurn(tid, "辩论赛海报")],
       [workerSessionId(tid)]: [
         async ({ binding }) => { notes.push(binding.note_id); entered(); await pGo },
         async ({ binding }) => { notes.push(binding.note_id); t.check("并发 steer 收到补充 u-steer", binding.input.operation_id === "u-steer") },
@@ -40,8 +41,7 @@ export const timing: Record<string, ScenarioFn> = {
     const pIn = new Promise<void>(r => { entered = r }), pGo = new Promise<void>(r => { release = r })
     const seen: string[] = []
     const { o, http, root } = await makeCoreEnv(c, t, {
-      [routerSessionId(p1)]: [createTurn(tid, "社团换届流程")],
-      [routerSessionId(p2)]: [async () => ({ text: JSON.stringify({ ticket_id: tid, package_ref: { id: p2 } }) })],
+      router: [createTurn(tid, "社团换届流程"), attachTurn(tid)],
       [workerSessionId(tid)]: [
         async ({ binding }) => { seen.push(binding.input.kind); entered(); await pGo },
         async ({ binding, tool }) => {
@@ -107,7 +107,7 @@ export const timing: Record<string, ScenarioFn> = {
     let entered!: () => void, release!: () => void
     const pIn = new Promise<void>(r => { entered = r }), pGo = new Promise<void>(r => { release = r })
     const { o, http, root } = await makeCoreEnv(c, t, {
-      [routerSessionId(pkg)]: [createTurn(tid, "社团纳新文案")],
+      router: [createTurn(tid, "社团纳新文案")],
       [workerSessionId(tid)]: [
         async () => { entered(); await pGo },
         async ({ tool }) => { await tool("appendTicketNote", { ticket_id: tid, node: { node_id: `${tid}/2`, kind: "result", text: `纳新文案，${must}。`, refs: [] } }) },
@@ -152,7 +152,7 @@ export const timing: Record<string, ScenarioFn> = {
     let entered!: () => void, aborted = false
     const pIn = new Promise<void>(r => { entered = r })
     const { o, http, rawLoop, root } = await makeCoreEnv(c, t, {
-      [routerSessionId(pkg)]: [createTurn(tid, "低碳出行调研")],
+      router: [createTurn(tid, "低碳出行调研")],
       [workerSessionId(tid)]: [async ({ signal }) => {
         entered()
         await new Promise<void>(r => signal.addEventListener("abort", () => { aborted = true; r() }, { once: true }))
@@ -173,7 +173,7 @@ export const timing: Record<string, ScenarioFn> = {
   async tm_merge_lock_and_early_exit(c, t) {
     const [p1, p2] = pkgKeys(c), a = newTicketId(p1), b = newTicketId(p2)
     const { o, http, root } = await makeCoreEnv(c, t, {
-      [routerSessionId(p1)]: [createTurn(a, "班会物资")], [routerSessionId(p2)]: [createTurn(b, "班会策划")],
+      router: [createTurn(a, "班会物资"), createTurn(b, "班会策划")],
       [workerSessionId(a)]: [async () => {}],
       [workerSessionId(b)]: [
         async () => {},
@@ -214,7 +214,7 @@ export const timing: Record<string, ScenarioFn> = {
     }
     const t1 = newTicketId(p1), t2 = newTicketId(p2)
     const { o, http, root } = await makeCoreEnv(c, t, {
-      [routerSessionId(p1)]: [createTurn(t1, "校车提醒")], [routerSessionId(p2)]: [createTurn(t2, "篮球赛通知")],
+      router: [createTurn(t1, "校车提醒"), createTurn(t2, "篮球赛通知")],
       [workerSessionId(t1)]: [async () => {}], [workerSessionId(t2)]: [async () => {}],
     })
     try {
@@ -253,7 +253,7 @@ export const timing: Record<string, ScenarioFn> = {
   async tm_crash_recover_pending(c, t) {
     const [pkg] = pkgKeys(c), tid = newTicketId(pkg)
     const initial = Promise.withResolvers<void>()
-    const env1 = await makeCoreEnv(c, t, { [routerSessionId(pkg)]: [async () => {
+    const env1 = await makeCoreEnv(c, t, { router: [async () => {
       initial.resolve()
       return { ok: false }
     }] })
@@ -267,7 +267,7 @@ export const timing: Record<string, ScenarioFn> = {
       const mergeOp = { operation: "merge", operation_id: "u-half", source_ticket_id: "SA", target_ticket_id: "TB" }
       await env1.files.saveOperation(mergeOp)
       await env1.files.append("TB", { node_id: "TB/operation-u-half", created_at: "2026-11-26T21:01:00+08:00", kind: "merge_in", text: "已并入工单 SA，原要求和材料见来源工单。", refs: [{ kind: "operation", id: "u-half" }, { kind: "ticket", id: "SA" }] })
-      const env2 = await makeCoreEnv(c, t, { [routerSessionId(pkg)]: [createTurn(tid, "值班表")], [workerSessionId(tid)]: [async () => {}] }, { root: env1.root, dot: env1.dot })
+      const env2 = await makeCoreEnv(c, t, { router: [createTurn(tid, "值班表")], [workerSessionId(tid)]: [async () => {}] }, { root: env1.root, dot: env1.dot })
       await env2.o.resumePackages()
       await env2.o.waitForPackageWork()
       const complete = await tracedHttp(env2.http, t, "user", "POST", "/tickets/actions", mergeOp)
@@ -282,7 +282,7 @@ export const timing: Record<string, ScenarioFn> = {
   async tm_crash_recover_worker_and_receipt(c, t) {
     const [pkg] = pkgKeys(c), tid = newTicketId(pkg)
     const env1 = await makeCoreEnv(c, t, {
-      [routerSessionId(pkg)]: [createTurn(tid, "补投任务")],
+      router: [createTurn(tid, "补投任务")],
       [workerSessionId(tid)]: [async ({ tool }) => {
         await tool("appendTicketNote", { ticket_id: tid, node: { node_id: `${tid}/2`, kind: "blocked", text: "缺附件。", refs: [{ kind: "attachment", id: "raw-rw-f" }] } })
         await tool("recordNotification", { notification_id: "n-rw", code: "INPUT_NEEDED", content: "下载？", occurred_at: "2026-11-26T21:11:00+08:00", ticket_id: tid, node_id: `${tid}/2`, options: [{ value: "allow", label: "允许" }, { value: "decline", label: "否" }] })

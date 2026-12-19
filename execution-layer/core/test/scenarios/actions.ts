@@ -2,7 +2,7 @@ import { rm } from "node:fs/promises"
 import { join } from "node:path"
 import { Files } from "../../src/files.ts"
 import { Http, route } from "../../src/http.ts"
-import { newTicketId, routerSessionId, workerSessionId } from "../../src/ids.ts"
+import { newTicketId, workerSessionId } from "../../src/ids.ts"
 import { Orchestrator } from "../../src/orchestrator.ts"
 import { Tickets } from "../../src/tickets.ts"
 import { bootLiveEnv, tracedHttp } from "../trace.ts"
@@ -34,7 +34,7 @@ export const actions: Record<string, ScenarioFn> = {
     }
     const tid = newTicketId(pkg)
     const { o, http, root } = await makeCoreEnv(c, t, {
-      [routerSessionId(pkg)]: [createTurn(tid, "毕业答辩流程")],
+      router: [createTurn(tid, "毕业答辩流程")],
       [workerSessionId(tid)]: [
         async ({ tool }) => { await tool("appendTicketNote", { ticket_id: tid, node: { node_id: `${tid}/2`, kind: "result", text: "答辩流程 v1。", refs: [] } }) },
         async ({ tool }) => { await tool("appendTicketNote", { ticket_id: tid, node: { node_id: `${tid}/3`, kind: "result", text: "已纳入附件重出答辩流程。", refs: [] } }) },
@@ -88,7 +88,7 @@ export const actions: Record<string, ScenarioFn> = {
     }
     const tid = newTicketId(pkg)
     const { o, http, root } = await makeCoreEnv(c, t, {
-      [routerSessionId(pkg)]: [createTurn(tid, "校庆祝福语")],
+      router: [createTurn(tid, "校庆祝福语")],
       [workerSessionId(tid)]: [
         async ({ tool }) => { await tool("appendTicketNote", { ticket_id: tid, node: { node_id: `${tid}/2`, kind: "result", text: "现代版祝福语 v1。", refs: [] } }) },
         async ({ tool }) => { await tool("appendTicketNote", { ticket_id: tid, node: { node_id: `${tid}/3`, kind: "result", text: "古风版祝福语 v2。", refs: [] } }) },
@@ -134,7 +134,7 @@ export const actions: Record<string, ScenarioFn> = {
     }
     const a = newTicketId(pA), b = newTicketId(pB)
     const { o, http, root } = await makeCoreEnv(c, t, {
-      [routerSessionId(pA)]: [createTurn(a, "安全须知")], [routerSessionId(pB)]: [createTurn(b, "设备借用")],
+      router: [createTurn(a, "安全须知"), createTurn(b, "设备借用")],
       [workerSessionId(a)]: [async () => {}],
       [workerSessionId(b)]: [async () => {}, async ({ binding, tool }) => { await tool("mergeTickets", { source_ticket_id: a, target_ticket_id: b, operation_id: binding.input.operation_id }) }],
     })
@@ -169,7 +169,7 @@ export const actions: Record<string, ScenarioFn> = {
       } finally { await env.dispose() }
     }
     const tid = newTicketId(pkg)
-    const { o, http, root } = await makeCoreEnv(c, t, { [routerSessionId(pkg)]: [createTurn(tid, "徒步清单")], [workerSessionId(tid)]: [async () => {}, async () => {}, async () => {}] })
+    const { o, http, root } = await makeCoreEnv(c, t, { router: [createTurn(tid, "徒步清单")], [workerSessionId(tid)]: [async () => {}, async () => {}, async () => {}] })
     try {
       await tracedHttp(http, t, "watchdog", "POST", "/router/notify", { package_ref: { id: pkg } })
       await o.waitForPackageWork()
@@ -201,7 +201,7 @@ export const actions: Record<string, ScenarioFn> = {
       } finally { await env.dispose() }
     }
     const tid = newTicketId(pkg)
-    const { o, http, root } = await makeCoreEnv(c, t, { [routerSessionId(pkg)]: [createTurn(tid, "断电通知")], [workerSessionId(tid)]: [async () => {}, async () => {}, async () => {}] })
+    const { o, http, root } = await makeCoreEnv(c, t, { router: [createTurn(tid, "断电通知")], [workerSessionId(tid)]: [async () => {}, async () => {}, async () => {}] })
     try {
       await tracedHttp(http, t, "watchdog", "POST", "/router/notify", { package_ref: { id: pkg } })
       await o.waitForPackageWork()
@@ -231,7 +231,7 @@ export const actions: Record<string, ScenarioFn> = {
       } finally { await env.dispose() }
     }
     const t1 = newTicketId(p1), t2 = newTicketId(p2)
-    const { o, http, root } = await makeCoreEnv(c, t, { [routerSessionId(p1)]: [createTurn(t1, "单1")], [routerSessionId(p2)]: [createTurn(t2, "单2")], [workerSessionId(t1)]: [async () => {}], [workerSessionId(t2)]: [async () => {}] })
+    const { o, http, root } = await makeCoreEnv(c, t, { router: [createTurn(t1, "单1"), createTurn(t2, "单2")], [workerSessionId(t1)]: [async () => {}], [workerSessionId(t2)]: [async () => {}] })
     try {
       await tracedHttp(http, t, "watchdog", "POST", "/router/notify", { package_ref: { id: p1 } })
       await tracedHttp(http, t, "watchdog", "POST", "/router/notify", { package_ref: { id: p2 } })
@@ -263,7 +263,7 @@ export const actions: Record<string, ScenarioFn> = {
     }
     const a = newTicketId(pA), b = newTicketId(pB)
     const { o, http, files, root } = await makeCoreEnv(c, t, {
-      [routerSessionId(pA)]: [createTurn(a, "秋游路线")], [routerSessionId(pB)]: [createTurn(b, "秋游物资")],
+      router: [createTurn(a, "秋游路线"), createTurn(b, "秋游物资")],
       [workerSessionId(a)]: [async () => {}],
       [workerSessionId(b)]: [
         async () => {},
@@ -312,7 +312,7 @@ export const actions: Record<string, ScenarioFn> = {
     }
     const a = newTicketId(pA), b = newTicketId(pB)
     const { o, http, root } = await makeCoreEnv(c, t, {
-      [routerSessionId(pA)]: [createTurn(a, "秋游交通指引")], [routerSessionId(pB)]: [createTurn(b, "秋游物资清单")],
+      router: [createTurn(a, "秋游交通指引"), createTurn(b, "秋游物资清单")],
       [workerSessionId(a)]: [async () => {}],
       [workerSessionId(b)]: [
         async ({ tool }) => { await tool("appendTicketNote", { ticket_id: b, node: { node_id: `${b}/2`, kind: "result", text: `物资：${mB}。`, refs: [] } }) },
@@ -357,7 +357,7 @@ export const actions: Record<string, ScenarioFn> = {
     }
     const a = newTicketId(p1), b = newTicketId(p2)
     const { o, http, root } = await makeCoreEnv(c, t, {
-      [routerSessionId(p1)]: [createTurn(a, "检录")], [routerSessionId(p2)]: [createTurn(b, "方阵")],
+      router: [createTurn(a, "检录"), createTurn(b, "方阵")],
       [workerSessionId(a)]: [async () => {}],
       [workerSessionId(b)]: [async () => {}, async ({ binding, tool }) => { await tool("mergeTickets", { source_ticket_id: a, target_ticket_id: b, operation_id: binding.input.operation_id }) }],
     })
@@ -372,7 +372,7 @@ export const actions: Record<string, ScenarioFn> = {
 
   async ac_http_strict_schema(c, t) {
     const [pkg] = pkgKeys(c), tid = newTicketId(pkg)
-    const { o, http, root } = await makeCoreEnv(c, t, { [routerSessionId(pkg)]: [createTurn(tid, "软工总结")], [workerSessionId(tid)]: [async () => {}] })
+    const { o, http, root } = await makeCoreEnv(c, t, { router: [createTurn(tid, "软工总结")], [workerSessionId(tid)]: [async () => {}] })
     try {
       const b1 = await tracedHttp(http, t, "watchdog", "POST", "/router/notify", {})
       const b2 = await tracedHttp(http, t, "watchdog", "POST", "/router/notify", { package_ref: { id: "  " } })
@@ -395,7 +395,7 @@ export const actions: Record<string, ScenarioFn> = {
 
   async ac_key_order_replay(c, t) {
     const [pkg] = pkgKeys(c), tid = newTicketId(pkg)
-    const { o, http, files, root } = await makeCoreEnv(c, t, { [routerSessionId(pkg)]: [createTurn(tid, "奖学金材料")], [workerSessionId(tid)]: [async () => {}, async () => {}] })
+    const { o, http, files, root } = await makeCoreEnv(c, t, { router: [createTurn(tid, "奖学金材料")], [workerSessionId(tid)]: [async () => {}, async () => {}] })
     try {
       await tracedHttp(http, t, "watchdog", "POST", "/router/notify", { package_ref: { id: pkg } })
       await o.waitForPackageWork()

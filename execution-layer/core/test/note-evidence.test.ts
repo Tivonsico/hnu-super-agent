@@ -12,7 +12,7 @@ import { MessageTools } from "../src/message-tools.ts"
 import { Orchestrator } from "../src/orchestrator.ts"
 import { Tickets } from "../src/tickets.ts"
 import type { Note, RawRecord } from "../src/types.ts"
-import { FakeLoop } from "./fake-loop.ts"
+import { FakeLoop, createTurn } from "./fake-loop.ts"
 
 test("确认筛选时，成果直接引用的历史消息不因原件批读而成为本次证据", async t => {
   const root = await mkdtemp(join(tmpdir(), "hnu-note-history-"))
@@ -61,16 +61,13 @@ test("新 Worker 能从另一工单的正式 Note 回查用户原话", async t =
   const ticket_id = newTicketId(package_id)
   const replies: unknown[] = []
   const loop = new FakeLoop({
-    router: [async ({ tool }) => {
-      await tool("readCandidateTickets", {})
-      await tool("createTicket", { package_id, ticket_id, title: "课堂汇报 PPT", description: "制作课件", requirement: "做一份课堂汇报 PPT" })
-    }],
+    router: [createTurn(ticket_id, "课堂汇报 PPT", "制作课件", "做一份课堂汇报 PPT")],
     worker: [async ({ tool }) => {
       for (const note_id of [draft.note_id, "missing", "../n-A"]) replies.push(await tool("readNoteWithEvidence", { note_id }))
     }],
   })
   const host = new Orchestrator({ superdot: dot, files, clock, loop, store: new MessageTools({
-    readPackage: async () => ({ code: "REF_NOT_FOUND" }),
+    readPackage: async id => id === package_id ? { code: "OK", records: [], missing_refs: [] } : { code: "REF_NOT_FOUND" },
     readRawInBatch: async ids => ({ code: "OK", records: ids.includes(record.ref.id) ? [record] : [], missing_refs: [] }),
     download: async () => ({ code: "REF_NOT_FOUND" }),
   }) })

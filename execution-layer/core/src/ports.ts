@@ -31,6 +31,7 @@ export type AgentSpec = {
   guidance?: string
   tools: Tool[]
   paths?: { readFiles?: string[]; readDirectories?: string[] }
+  needsFusion?: () => boolean
   worker?: AgentSpec
 }
 

@@ -7,7 +7,10 @@ import { Files } from "../src/files.ts"
 import { Tickets } from "../src/tickets.ts"
 import { Notifications } from "../src/notifications.ts"
 import { MessageTools } from "../src/message-tools.ts"
-import { registerWorkerInput, routerTools, workerTools, NATIVE_TOOLS } from "../src/tools.ts"
+import { newTicketId, routerSessionId } from "../src/ids.ts"
+import { Orchestrator } from "../src/orchestrator.ts"
+import { FakeLoop, attachTurn, createTurn, readBatch, type Turn } from "./fake-loop.ts"
+import { workerTools, NATIVE_TOOLS } from "../src/tools.ts"
 import { loadSkillIndex, skillTool } from "../src/skills.ts"
 import type { MessageStore, Tool } from "../src/ports.ts"
 import type { RawBatch, RawRecord } from "../src/types.ts"
@@ -31,37 +34,71 @@ const setup = async (context?: TestContext) => {
   return { files, tickets, notices, msg: new MessageTools(store), workspace: join(root, "work", "B") }
 }
 type S = Awaited<ReturnType<typeof setup>>
-const router = (s: S) => routerTools({ ...s, packageId: "pkg-017", routerSessionId: "r-017", newTicketId: "B", searched: { value: false } })
 const worker = (s: S, workspace = s.workspace, allow = true) =>
   workerTools({ ...s, ticketId: "B", workspace, superdot: s.files.superdot, noteId: "n-017", sessionId: "worker-B",
     authorizeDownload: () => allow, readNoteWithEvidence: async () => ({ code: "REF_NOT_FOUND" }) })
 const byName = (tools: Tool[], name: string): Tool => tools.find(t => t.name === name)!
 const make = (s: S) => s.tickets.create({ package_id: "pkg-017", ticket_id: "B", title: "标题", description: "简述。", requirement: "要求。" }, "r-017")
 
-test("Router 工具集与 06 contract.agentTools 一致（HNU 自有工具）", async () => {
-  assert.deepEqual(router(await setup()).map(t => t.name), ["readPackage", "readRawInBatch", "readCandidateTickets", "createTicket", "attachToTicket", "recordNotification"])
+// 使用实际宿主生成每轮工具；工具断言如果抛出，被宿主转为重试后仍需让单测失败。
+async function exercise(t: TestContext, s: S, router: Turn, work?: Turn, id = "pkg-017") {
+  const failures: unknown[] = []
+  const checked = (turn: Turn): Turn => async ctx => {
+    try { return await turn(ctx) } catch (error) { failures.push(error); throw error }
+  }
+  const loop = new FakeLoop({ router: [checked(router)], worker: work ? [checked(work)] : [] }, { autoFuse: !work })
+  const o = new Orchestrator({ superdot: s.files.superdot, files: s.files, loop, store: s.msg, prompts: { router: "R", worker: "W" } })
+  t.after(() => o.stopPackages())
+  await o.notify({ id })
+  await o.waitForPackageWork()
+  if (failures.length) throw failures[0]
+  assert.equal(loop.deliveries.length, 2)
+  return o
+}
+
+const pkg = "pkg-017", tid = newTicketId(pkg)
+test("Router 和 Worker 仅暴露各自的业务工具，融合只在 Worker 执行", async t => {
+  const s = await setup(t)
+  const names = (tools: Tool[]) => tools.map(tool => tool.name).filter(name => name !== "skill").sort()
+  await exercise(t, s, async ctx => {
+    assert.deepEqual(names(ctx.spec.tools), ["readPackage", "readRawInBatch", "readCandidateTickets", "createTicket", "attachToTicket", "recordNotification", "extendReview"].sort())
+    await createTurn(tid)(ctx)
+  }, async ({ spec, tool }) => {
+    assert.deepEqual(names(spec.tools), ["readPackage", "readRawInBatch", "readNoteWithEvidence", "askDownloadFile", "appendTicketNote", "publishResult", "mergeTickets", "recordNotification", "fusePackages"].sort())
+    assert.equal(await s.tickets.ticket(tid), undefined)
+    await tool("readPackage", { package_id: pkg })
+    assert.equal((await tool("fusePackages", { title: "标题", description: "简述", requirement: "要求" }) as any).code, "OK")
+  })
 })
 
 test("Router 可从相近候选回查上一条消息包并核对发送人、时间与原文", async t => {
   const s = await setup(t)
   await make(s)
-  const result = await byName(router(s), "readCandidateTickets").execute({})
-  assert.deepEqual((result as { latest_package_ref: unknown }[])[0].latest_package_ref, { id: "pkg-017" })
+  const raw = chaoxing("old", "实验一报告")
+  s.msg = new MessageTools({ ...store, readPackage: async id => ({ code: "OK", records: id === pkg ? [raw] : [], missing_refs: [] }) })
+  await exercise(t, s, async ctx => {
+    const [candidate] = await readBatch(ctx)
+    assert.deepEqual(candidate.latest_package_ref, { id: pkg })
+    assert.deepEqual((await ctx.tool("readPackage", { package_id: pkg }) as RawBatch).records, [raw])
+    await attachTurn("B")(ctx)
+  }, undefined, "next")
 })
 
-test("Worker 工具集与 06 contract.agentTools 一致（HNU 自有工具）", async () => {
-  assert.deepEqual(worker(await setup()).map(t => t.name), ["readPackage", "readRawInBatch", "readNoteWithEvidence", "askDownloadFile", "appendTicketNote", "publishResult", "mergeTickets", "recordNotification"])
-})
-
-test("createTicket：先查候选再建单，带 Router Session 引用；未查候选或号不符回 INVALID_INPUT", async () => {
-  const s = await setup()
-  const tools = router(s)
-  const args = { package_id: "pkg-017", ticket_id: "B", title: "标题", description: "简述。", requirement: "要求。" }
-  assert.deepEqual(await byName(tools, "createTicket").execute(args), { code: "INVALID_INPUT", detail: "先调用 readCandidateTickets，再用本轮绑定新建工单。" })
-  await byName(tools, "readCandidateTickets").execute({})
-  assert.deepEqual(await byName(tools, "createTicket").execute({ ...args, ticket_id: "X" }), { code: "INVALID_INPUT", detail: "package_id 和 ticket_id 须原样使用本轮的 package_id 和 new_ticket_id。" })
-  assert.deepEqual(await byName(tools, "createTicket").execute(args), { code: "OK", ticket_id: "B" })
-  assert.ok((await s.tickets.ticket("B"))!.nodes[0].refs.some(r => r.kind === "session" && r.id === "r-017"))
+test("createTicket：先读包查候选，禁止越批和指定工单号；Worker 首需求保存 Router 会话", async t => {
+  const s = await setup(t)
+  await exercise(t, s, async ({ spec, tool }) => {
+    const create = async (package_ids: string[], extra = {}) => (await tool("createTicket", { package_ids, ...extra }) as any).code
+    await tool("readPackage", { package_id: pkg })
+    assert.equal(await create([pkg]), "INVALID_INPUT")
+    await tool("readCandidateTickets", {})
+    for (const ids of [[], ["other"], [pkg, pkg]]) assert.equal(await create(ids), "INVALID_INPUT")
+    const schema = byName(spec.tools, "createTicket").parameters
+    assert.deepEqual(Object.keys(schema.properties as object), ["package_ids"])
+    assert.equal(schema.additionalProperties, false)
+    assert.equal(await create([pkg]), "OK")
+  })
+  const ticket = await s.tickets.ticket(tid)
+  assert.ok(ticket?.nodes[0].refs.some(r => r.kind === "session" && r.id === routerSessionId(s.files.superdot)))
 })
 
 const chaoxing = (id: string, content: string): RawRecord => ({ ref: { id }, type: "text", source: "chaoxing", account_id: "a",
@@ -75,42 +112,44 @@ test("学习通正文不全时保留原件引用，Router 和 Worker 可按同�
   let current = partial
   s.msg = new MessageTools({ ...store, readPackage: async id => id === "pkg-017" ? current : complete,
     readRawInBatch: async ids => { assert.deepEqual(ids, [raw.ref.id]); return current } })
-  const route = router(s)
-  const args = { package_id: "pkg-017", ticket_id: "B", title: "实验报告", description: "提交实验报告", requirement: "提交实验报告" }
-  assert.deepEqual(await byName(route, "readPackage").execute({ package_id: args.package_id }), partial)
-  await byName(route, "readCandidateTickets").execute({})
-  await byName(route, "readPackage").execute({ package_id: "previous" })
-  const create = byName(route, "createTicket")
-  assert.equal((await create.execute({ ...args, requirement: raw.content }) as { code: string }).code, "INVALID_INPUT")
-  assert.deepEqual(await create.execute(args), { code: "OK", ticket_id: "B" })
-  const requirement = (await s.tickets.ticket("B"))!.nodes[0]
+  const query = { raw_ids: [raw.ref.id] }
+  const args = { title: "实验报告", description: "提交实验报告", requirement: "提交实验报告" }
+  await exercise(t, s, async ctx => {
+    assert.deepEqual(await ctx.tool("readPackage", { package_id: pkg }), partial)
+    assert.deepEqual(await ctx.tool("readRawInBatch", query), partial)
+    current = complete
+    assert.deepEqual(await ctx.tool("readRawInBatch", query), complete)
+    current = partial
+    await createTurn(tid)(ctx)
+  }, async ({ tool }) => {
+    assert.deepEqual(await tool("readPackage", { package_id: pkg }), partial)
+    assert.equal((await tool("fusePackages", { ...args, requirement: raw.content }) as any).code, "INVALID_INPUT")
+    assert.equal((await tool("fusePackages", args) as any).code, "OK")
+    assert.deepEqual(await tool("readRawInBatch", query), partial)
+    current = complete
+    assert.deepEqual(await tool("readRawInBatch", query), complete)
+  })
+  const requirement = (await s.tickets.ticket(tid))!.nodes[0]
   assert.equal(requirement.text, args.requirement)
   assert.ok(requirement.refs.some(ref => ref.kind === "message" && ref.id === raw.ref.id))
-  const work = worker(s)
-  assert.deepEqual(await byName(work, "readPackage").execute({ package_id: args.package_id }), partial)
-  const query = { raw_ids: [raw.ref.id] }
-  assert.deepEqual(await byName(work, "readRawInBatch").execute(query), partial)
-  current = complete
-  for (const tools of [route, work]) assert.deepEqual(await byName(tools, "readRawInBatch").execute(query), complete)
 })
 
-test("建单前重读同一包补齐正文，旧占位提示仍不能写入需求", async t => {
+test("Worker 融合前重读同一包补齐正文，旧占位提示仍不能写入需求", async t => {
   const s = await setup(t)
   const raw = chaoxing("raw-1", "学习通作业正文暂未读取。")
   const full = chaoxing(raw.ref.id, "实验报告需附原始数据。")
   let batch: RawBatch = { code: "OK", records: [raw], missing_refs: [], degraded_refs: [raw.ref] }
-  const tools = router({ ...s, msg: new MessageTools({ ...store, readPackage: async () => batch }) })
-  const read = () => byName(tools, "readPackage").execute({ package_id: "pkg-017" })
-  assert.deepEqual(await read(), batch)
-  batch = { code: "OK", records: [full], missing_refs: [] }
-  assert.deepEqual(await read(), batch)
-  await byName(tools, "readCandidateTickets").execute({})
-  const create = (requirement: string) => byName(tools, "createTicket").execute({
-    package_id: "pkg-017", ticket_id: "B", title: "实验报告", description: "提交实验报告", requirement,
+  s.msg = new MessageTools({ ...store, readPackage: async () => batch })
+  await exercise(t, s, createTurn(tid), async ({ tool }) => {
+    const read = () => tool("readPackage", { package_id: pkg })
+    assert.deepEqual(await read(), batch)
+    batch = { code: "OK", records: [full], missing_refs: [] }
+    assert.deepEqual(await read(), batch)
+    const fuse = async (requirement: string) => (await tool("fusePackages", { title: "实验报告", description: "提交实验报告", requirement }) as any).code
+    assert.equal(await fuse(raw.content), "INVALID_INPUT")
+    assert.equal(await fuse(full.content), "OK")
   })
-  assert.equal((await create(raw.content) as { code: string }).code, "INVALID_INPUT")
-  assert.deepEqual(await create(full.content), { code: "OK", ticket_id: "B" })
-  const requirement = (await s.tickets.ticket("B"))!.nodes[0]
+  const requirement = (await s.tickets.ticket(tid))!.nodes[0]
   assert.equal(requirement.text, full.content)
   assert.deepEqual(requirement.refs.filter(ref => ref.kind === "message"), [{ kind: "message", id: raw.ref.id }])
 })
@@ -118,11 +157,11 @@ test("建单前重读同一包补齐正文，旧占位提示仍不能写入需�
 test("归入工单时只登记完整的新消息，附件正文不全的原件按引用保留", async t => {
   const s = await setup(t)
   await make(s)
-  const msg = new MessageTools({ ...store, readPackage: async () => ({ code: "OK", missing_refs: [],
+  s.msg = new MessageTools({ ...store, readPackage: async () => ({ code: "OK", missing_refs: [],
     records: [{ ...chaoxing("old", "历史消息"), package_role: "history" }, chaoxing("a", "附件正文暂未读取。"), chaoxing("b", "周五前提交。")],
     degraded_refs: [{ id: "old" }, { id: "a" }] }) })
-  await registerWorkerInput(msg, s.tickets, "B", s.workspace, { packageId: "next", nodeId: "B/2" })
-  const input = (await s.tickets.ticket("B"))!.nodes[1]
+  await exercise(t, s, attachTurn("B"), undefined, "next")
+  const input = (await s.tickets.ticket("B"))!.nodes.find(node => node.kind === "input")!
   assert.equal(input.text, "周五前提交。")
   assert.deepEqual(input.refs, [{ kind: "package", id: "next" }, { kind: "message", id: "a" }])
 })

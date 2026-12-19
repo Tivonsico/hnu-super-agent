@@ -8,7 +8,7 @@ import { Http } from "../src/http.ts"
 import { MessageTools } from "../src/message-tools.ts"
 import { Orchestrator } from "../src/orchestrator.ts"
 import { deliveryRequestId, downloadOperationId, key, newTicketId, routerSessionId, workerSessionId } from "../src/ids.ts"
-import { FakeLoop, type Turn } from "./fake-loop.ts"
+import { FakeLoop, attachTurn as attachGroup, createTurn as createGroup, readBatch, reviewTurn, type Turn } from "./fake-loop.ts"
 import type { MessageStore } from "../src/ports.ts"
 
 const store: MessageStore = {
@@ -29,15 +29,11 @@ const setup = (script: Record<string, Turn[]> = {}, messages = store) => {
     return { dot, files, loop, o }
   })
 }
-// Router 脚本：建新单
-const createTurn = (ticketId: string): Turn => async ({ binding, tool }) => {
-  await tool("readCandidateTickets", {})
-  await tool("createTicket", { package_id: binding.package_id, ticket_id: ticketId, title: "志愿活动 PPT", description: "按学校模板。", requirement: "做 PPT。" })
-}
+const createTurn = (ticketId: string) => createGroup(ticketId, "志愿活动 PPT", "按学校模板。", "做 PPT。")
 
 test("notify 新建工单：接管、建单、启动 Worker（session 节点 + package 交付）", async () => {
   const pkg = "pkg-017", ticketId = newTicketId(pkg)
-  const { o, loop } = await setup({ [routerSessionId(pkg)]: [createTurn(ticketId)], [workerSessionId(ticketId)]: [async () => {}] })
+  const { o, loop } = await setup({ router: [createTurn(ticketId)], [workerSessionId(ticketId)]: [async () => {}] })
   assert.deepEqual(await o.notify({ id: pkg }), { code: "OK", package_ref: { id: pkg } })
   await o.waitForPackageWork()
   const t = (await o.getTicket(ticketId))!
@@ -52,16 +48,12 @@ test("notify 新建工单：接管、建单、启动 Worker（session 节点 + p
 test("并发到达的两份同主题消息包归到同一张工单", async t => {
   const first = "same-work", next = "same-work-update"
   const ticketId = newTicketId(first)
-  const route: Turn = async turn => {
-    const { binding, tool } = turn
-    const candidates = await tool("readCandidateTickets", {}) as { ticket_id: string }[]
-    if (candidates.length) {
-      await tool("attachToTicket", { ticket_id: candidates[0].ticket_id })
-    } else {
-      await createTurn(binding.new_ticket_id)(turn)
-    }
+  const route: Turn = async ctx => {
+    const candidates = await readBatch(ctx)
+    if (candidates.length) await attachGroup(candidates[0].ticket_id)(ctx)
+    else await createTurn(ticketId)(ctx)
   }
-  const { o, dot } = await setup({ [routerSessionId(first)]: [route], [routerSessionId(next)]: [route] })
+  const { o, dot } = await setup({ router: [route, route] })
   t.after(async () => { await o.stopPackages(); await rm(dot, { recursive: true, force: true }) })
   await Promise.all([o.notify({ id: first }), o.notify({ id: next })])
   await o.waitForPackageWork()
@@ -74,21 +66,16 @@ test("并发到达的两份同主题消息包归到同一张工单", async t => 
 test("同一宿主新建和恢复 Router、Worker 时都注入刚保存的完整记忆", async () => {
   const original = "memory-original", related = "memory-related", tid = newTicketId(original)
   const prompts: Record<string, string> = {}
-  const ask: Turn = async ({ spec, tool }) => {
-    prompts.originalRouter = spec.resources ?? ""
-    await tool("recordNotification", {
-      notification_id: "clarify-memory", code: "ROUTE_REVIEW", content: "要新建工单吗？",
-      occurred_at: "2026-11-17T20:30:00+08:00", package_ref: { id: original },
-    })
-  }
   const { dot, o } = await setup({
-    [routerSessionId(original)]: [ask, async turn => {
-      prompts.resumedRouter = turn.spec.resources ?? ""
-      await createTurn(tid)(turn)
-    }],
-    [routerSessionId(related)]: [async ({ spec }) => {
-      prompts.newRouter = spec.resources ?? ""
-      return { text: JSON.stringify({ ticket_id: tid, package_ref: { id: related } }) }
+    router: [async ctx => {
+      prompts.originalRouter = ctx.spec.resources ?? ""
+      await reviewTurn()(ctx)
+    }, async ctx => {
+      prompts.resumedRouter = ctx.spec.resources ?? ""
+      await createTurn(tid)(ctx)
+    }, async ctx => {
+      prompts.nextBatch = ctx.spec.resources ?? ""
+      await attachGroup(tid)(ctx)
     }],
     [workerSessionId(tid)]: [async ({ spec }) => { prompts.newWorker = spec.resources ?? "" },
       async ({ spec }) => { prompts.resumedWorker = spec.resources ?? "" }],
@@ -106,12 +93,13 @@ test("同一宿主新建和恢复 Router、Worker 时都注入刚保存的完整
   const http = new Http(o)
   assert.deepEqual(await http.saveMemory({ expected_markdown: legacy, markdown }), { status: 200, body: { code: "OK", markdown } })
 
-  assert.equal((await o.handleNotification("clarify-memory", "新建")).code, "OK")
+  assert.equal((await o.handleNotification((await o.listNotifications("pending"))[0].id, "create")).code, "OK")
+  await o.waitForPackageWork()
   assert.equal((await o.notify({ id: related })).code, "OK")
   await o.waitForPackageWork()
 
   assert.ok(prompts.originalRouter.endsWith(legacy))
-  for (const turn of ["resumedRouter", "newWorker", "newRouter", "resumedWorker"]) {
+  for (const turn of ["resumedRouter", "newWorker", "nextBatch", "resumedWorker"]) {
     const prompt = prompts[turn]
     assert.ok(prompt.includes(memoryDir), `${turn} 的相对链接基于记忆目录`)
     assert.ok(prompt.endsWith(markdown), `${turn} 保留记忆全文`)
@@ -121,7 +109,7 @@ test("同一宿主新建和恢复 Router、Worker 时都注入刚保存的完整
 
 test("notify 去重：同包第二次返回 REPLAYED，不再启动 Router", async () => {
   const pkg = "pkg-017", ticketId = newTicketId(pkg)
-  const { o, loop } = await setup({ [routerSessionId(pkg)]: [createTurn(ticketId)], [workerSessionId(ticketId)]: [async () => {}] })
+  const { o, loop } = await setup({ router: [createTurn(ticketId)], [workerSessionId(ticketId)]: [async () => {}] })
   await o.notify({ id: pkg })
   await o.waitForPackageWork()
   const before = loop.deliveries.length
@@ -132,14 +120,14 @@ test("notify 去重：同包第二次返回 REPLAYED，不再启动 Router", asy
 
 test("notify 归入：Router 选择目标工单，宿主把包以 steer 交付目标 Worker", async () => {
   const pkg1 = "pkg-017", tid = newTicketId(pkg1), pkg2 = "pkg-021"
-  const attachTurn: Turn = async ({ tool }) => {
-    assert.deepEqual(await tool("attachToTicket", { ticket_id: tid }), { code: "INVALID_INPUT" })
-    await tool("readCandidateTickets", {})
-    assert.deepEqual(await tool("attachToTicket", { ticket_id: tid }), { code: "OK" })
+  const attachTurn: Turn = async ctx => {
+    await ctx.tool("readPackage", { package_id: pkg2 })
+    const denied = await ctx.tool("attachToTicket", { package_ids: [pkg2], ticket_id: tid }) as { code: string }
+    assert.equal(denied.code, "INVALID_INPUT")
+    await attachGroup(tid)(ctx)
   }
   const { o, files, loop } = await setup({
-    [routerSessionId(pkg1)]: [createTurn(tid)],
-    [routerSessionId(pkg2)]: [attachTurn],
+    router: [createTurn(tid), attachTurn],
     [workerSessionId(tid)]: [async () => {}, async ({ binding, tool }) => {
       const input = (await files.ticket(tid))?.nodes.find(node => node.node_id === binding.input.input_node_id)
       assert.ok(input?.refs.some(ref => ref.kind === "package" && ref.id === pkg2))
@@ -163,23 +151,16 @@ test("notify 归入：Router 选择目标工单，宿主把包以 steer 交付�
 test("用户选定仍可见的归入目标，宿主直接投递，通知重放不重复登记", async () => {
   const base = "explicit-route-base", pkg = "explicit-route-followup", tid = newTicketId(base)
   const answer = "attach:" + tid
-  const { o, loop } = await setup({
-    [routerSessionId(base)]: [createTurn(tid)],
-    [routerSessionId(pkg)]: [async ({ tool }) => {
-      await tool("recordNotification", {
-        notification_id: "choose-route", code: "ROUTE_REVIEW", content: "归入这份工单吗？",
-        occurred_at: "2026-11-17T20:30:00+08:00", package_ref: { id: pkg }, options: [{ value: answer, label: "归入" }],
-      })
-    }],
-  })
+  const { o, loop, dot } = await setup({ router: [createTurn(tid), reviewTurn(tid)] })
   for (const id of [base, pkg]) {
     await o.notify({ id })
     await o.waitForPackageWork()
   }
-  assert.equal((await o.handleNotification("choose-route", answer)).code, "OK")
-  assert.equal((await o.handleNotification("choose-route", answer)).code, "REPLAYED")
+  const [notice] = await o.listNotifications("pending")
+  assert.equal((await o.handleNotification(notice.id, answer)).code, "OK")
+  assert.equal((await o.handleNotification(notice.id, answer)).code, "REPLAYED")
   await o.waitForPackageWork()
-  assert.equal(loop.deliveries.filter(delivery => delivery.sessionId === routerSessionId(pkg)).length, 1)
+  assert.equal(loop.deliveries.filter(delivery => delivery.sessionId === routerSessionId(dot)).length, 2)
   assert.equal((await o.getTicket(tid))?.nodes.filter(node => node.kind === "input").length, 1)
 })
 
@@ -214,7 +195,7 @@ test("补充在原话和待办落盘后返回 202，同操作重投无需等待 
 
 test("用户 supplement：写 input 节点并 steer 交付；去重返回 REPLAYED", async () => {
   const pkg = "pkg-017", tid = newTicketId(pkg)
-  const { o, loop } = await setup({ [routerSessionId(pkg)]: [createTurn(tid)], [workerSessionId(tid)]: [async () => {}, async () => {}] })
+  const { o, loop } = await setup({ router: [createTurn(tid)], [workerSessionId(tid)]: [async () => {}, async () => {}] })
   await o.notify({ id: pkg })
   await o.waitForPackageWork()
   const r = await o.action({ operation: "supplement", operation_id: "u-019", ticket_id: tid, text: "补一张路线图。" })
@@ -231,7 +212,7 @@ test("原操作号含分隔符时，Worker 收到合法 Note ID，重投不重�
   const sourceId = "class:1/反馈", tid = newTicketId(sourceId)
   const sessionId = workerSessionId(tid)
   const { o, loop } = await setup({
-    [routerSessionId(sourceId)]: [createTurn(tid)],
+    router: [createTurn(tid)],
     [sessionId]: [async () => {}, async () => {}],
   })
   await o.notify({ id: sourceId })
@@ -252,7 +233,7 @@ test("原操作号含分隔符时，Worker 收到合法 Note ID，重投不重�
 
 test("用户 stop：顶层记忆无法读取时仍取消 Worker 并隐藏工单", async () => {
   const pkg = "pkg-017", tid = newTicketId(pkg)
-  const { dot, o, loop } = await setup({ [routerSessionId(pkg)]: [createTurn(tid)], [workerSessionId(tid)]: [async () => {}, async () => {}] })
+  const { dot, o, loop } = await setup({ router: [createTurn(tid)], [workerSessionId(tid)]: [async () => {}, async () => {}] })
   await o.notify({ id: pkg })
   await o.waitForPackageWork()
   await mkdir(join(dot, "memory", "MEMORY.md"), { recursive: true })
@@ -276,7 +257,7 @@ test("确认先保存成果回执，Note 未发布时重启后只补交一份", 
     readRawInBatch: async ids => ({ code: "OK", records: [first, history, later, unverified].filter(record => ids.includes(record.ref.id)), missing_refs: [] }),
   }
   const { o, files, loop, dot } = await setup({
-    [routerSessionId(pkg)]: [createTurn(tid)], [workerSessionId(tid)]: [async () => {}],
+    router: [createTurn(tid)], [workerSessionId(tid)]: [async () => {}],
     note: [async () => ({ ok: false })],
   }, messages)
   t.after(() => o.stopConfirmedNotes())
@@ -364,7 +345,7 @@ test("Note 按时序读取跨渠道原话，无可复用内容时不发布或重
     reply_to_message_id: null, content: next,
   }] }) }
   const { o, files, loop, dot } = await setup({
-    [routerSessionId(pkg)]: [createTurn(tid)],
+    router: [createTurn(tid)],
     note: [async ({ binding, tool }) => {
       assert.deepEqual(binding.user_words.map((word: { text: string }) => word.text), [old, next])
       assert.ok(binding.user_words.every((word: { sent_at: string }) => Number.isFinite(Date.parse(word.sent_at))))
@@ -391,12 +372,9 @@ test("Note 按时序读取跨渠道原话，无可复用内容时不发布或重
 
 test("用户 merge：暂停源单、交目标 Worker 调 mergeTickets，源单移出候选", async () => {
   const pkgA = "pkg-001", a = newTicketId(pkgA), pkgB = "pkg-017", b = newTicketId(pkgB)
-  const create = (tid: string): Turn => async ({ binding, tool }) => {
-    await tool("readCandidateTickets", {})
-    await tool("createTicket", { package_id: binding.package_id, ticket_id: tid, title: "单" + tid, description: "简述。", requirement: "要求。" })
-  }
+  const create = (tid: string) => createGroup(tid, "单" + tid, "简述。", "要求。")
   const { o, loop } = await setup({
-    [routerSessionId(pkgA)]: [create(a)], [routerSessionId(pkgB)]: [create(b)],
+    router: [create(a), create(b)],
     [workerSessionId(a)]: [async () => {}],
     [workerSessionId(b)]: [async () => {}, async ({ binding, tool }) => {
       assert.equal(binding.input.operation_id, "u-024")
@@ -430,7 +408,7 @@ test("下载授权流程：blocked→通知→allow→下载→download 输入�
       await tool("appendTicketNote", { ticket_id: tid, node: { node_id: `${tid}/5`, kind: "unblocked", text: "名单可用。", refs: [{ kind: "node", id: `${tid}/3` }] } })
     },
   ]
-  const { o, loop } = await setup({ [routerSessionId(pkg)]: [createTurn(tid)], [workerSessionId(tid)]: workerTurns }, {
+  const { o, loop } = await setup({ router: [createTurn(tid)], [workerSessionId(tid)]: workerTurns }, {
     ...store,
     readPackage: async () => ({ code: "OK", records: [{
       ref: { id: "raw-020" }, type: "file", download_state: "NOT_DOWNLOADED", source: "qq",
@@ -450,14 +428,15 @@ test("下载授权流程：blocked→通知→allow→下载→download 输入�
 })
 
 test("重启后原归单目标失效，Router 只用新投递键重判一次", async t => {
-  const pkg = "qq-conflict", session = routerSessionId(pkg), tid = newTicketId(pkg)
+  const pkg = "qq-conflict", tid = newTicketId(pkg)
   const { o, files, loop, dot } = await setup({ router: [createTurn(tid)] })
   t.after(async () => { await o.stopPackages(); await rm(dot, { recursive: true, force: true }) })
-  const id = deliveryRequestId(session, "package", pkg)
+  const session = routerSessionId(dot)
+  const id = deliveryRequestId("r-" + key("router", pkg), "package", pkg)
   await files.putRecord("router-decision", id, { ticket_id: "gone" })
   await o.notify({ id: pkg })
   await o.waitForPackageWork()
-  assert.deepEqual(loop.deliveries.filter(d => d.sessionId === session).map(d => d.requestId), [id + "-1"])
+  assert.deepEqual(loop.deliveries.filter(d => d.sessionId === session).map(d => d.requestId), [deliveryRequestId(session, "batch", key(pkg, [{ id: pkg }], 0))])
   assert.deepEqual(await o.packageStatus([pkg]), { [pkg]: "linked" })
 })
 
@@ -489,12 +468,15 @@ test("持久接管立即回执，重复唤醒只派一次，失败后重启继�
 
 test("拒绝归入已隐藏的工单，也拒绝交付与当次唤醒不符的包号", async () => {
   const tid = newTicketId("base")
-  const attach = (pkg: string): Turn => async () => ({ text: JSON.stringify({ ticket_id: tid, package_ref: { id: pkg } }) })
-  const { o, files, loop } = await setup({
-    [routerSessionId("base")]: [createTurn(tid)],
-    [routerSessionId("mismatch")]: Array(4).fill(attach("another-package")),
-    [routerSessionId("hidden")]: Array(4).fill(attach("hidden")),
-  })
+  const rejected = new Set<string>()
+  const attach: Turn = async ctx => {
+    await readBatch(ctx)
+    const id = ctx.binding.package_refs[0].id
+    const package_ids = [id === "mismatch" ? "another-package" : id]
+    const result = await ctx.tool("attachToTicket", { ticket_id: tid, package_ids }) as { code: string }
+    if (["INVALID_INPUT", "CONFLICT", "REF_NOT_FOUND"].includes(result.code)) rejected.add(id)
+  }
+  const { o, files, loop } = await setup({ router: [createTurn(tid), ...Array(8).fill(attach)] })
   await o.notify({ id: "base" })
   await o.waitForPackageWork()
   await o.notify({ id: "mismatch" })
@@ -503,13 +485,14 @@ test("拒绝归入已隐藏的工单，也拒绝交付与当次唤醒不符的�
   await o.notify({ id: "hidden" })
   await o.waitForPackageWork()
   await o.stopPackages()
+  assert.deepEqual(rejected, new Set(["mismatch", "hidden"]))
   assert.equal(await files.getRecord("package-done", "mismatch"), undefined)
   assert.equal(await files.getRecord("package-done", "hidden"), undefined)
   assert.equal(loop.deliveries.filter(d => d.sessionId === workerSessionId(tid)).length, 1)
 })
 
 test("恢复时未完成的旧忽略决定不代替用户答复", async t => {
-  const pkg = "qq-self", session = routerSessionId(pkg)
+  const pkg = "qq-self", session = "r-" + key("router", pkg) // 旧版按包分配的会话
   const { o, files, dot } = await setup({ router: [createTurn(newTicketId(pkg))] })
   t.after(async () => { await o.stopPackages(); await rm(dot, { recursive: true, force: true }) })
   await files.putRecord("router-decision", deliveryRequestId(session, "package", pkg), { ignore: true })
@@ -584,15 +567,10 @@ test("同一工单的归入包依次执行，其他工单可以同时交付", { 
   const release = Promise.withResolvers<void>()
   const finishedOther = Promise.withResolvers<void>()
   const packages = ["extra-a", "extra-b", "extra-c", "extra-d"]
-  const attach: Turn = async ({ binding }) => ({
-    text: JSON.stringify({ ticket_id: tid, package_ref: { id: binding.package_id } }),
-  })
   const { o, files, loop } = await setup({
-    [routerSessionId(original)]: [createTurn(tid)],
-    [routerSessionId(other)]: [createTurn(otherId)],
+    router: [createTurn(tid), ...packages.map(() => attachGroup(tid)), createTurn(otherId)],
     [workerSessionId(tid)]: [async () => { entered.resolve(); await release.promise }],
     [workerSessionId(otherId)]: [async () => { finishedOther.resolve() }],
-    router: [attach],
   })
   await o.notify({ id: original })
   await entered.promise

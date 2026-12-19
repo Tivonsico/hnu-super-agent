@@ -17,14 +17,15 @@ import { readNoteEvidence, readNoteWithEvidence } from "./confirmed-note-evidenc
 import { formatRouterEnv, formatWorkerEnv } from "./context.ts"
 import { loadRolePrompt, loadTurnGuidance } from "./prompts.ts"
 import { skillTool } from "./skills.ts"
-import { registerWorkerInput, routerTools, workerTools, NATIVE_TOOLS } from "./tools.ts"
+import { routerTools, type Route, type RouteCandidate } from "./router.ts"
+import { workerTools, NATIVE_TOOLS, type WorkerCtx } from "./tools.ts"
 import { deliveryRequestId, downloadOperationId, ID, key, newTicketId, routerSessionId, workerSessionId } from "./ids.ts"
 import type { Agent, AgentLoop, AgentSpec, RunEnd, Tool } from "./ports.ts"
 import type {
   ActionReceipt, ConfirmReceipt, ConfirmRequest, Notification, NotificationOutcome, NotificationReplyInput,
-  NotifyReceipt, OriginReceiptAck, RouterBinding, RouterPackageDelivery, SteerRequest, WorkerBinding, WorkerInput,
+  NotifyReceipt, OriginReceiptAck, RouterBinding, PackageBatch, SteerRequest, WorkerBinding, WorkerInput,
 } from "./io.ts"
-import type { EvidenceRef, Node, StoreError, Ticket } from "./types.ts"
+import type { EvidenceRef, Node, StoreError, Ticket, Ref } from "./types.ts"
 
 export type Prompts = { router: string; worker: string }
 export type OrchestratorDeps = {
@@ -38,12 +39,14 @@ export type OrchestratorDeps = {
 }
 type Err = StoreError
 type OperationResult = { replay: boolean } | Err
-type RouterDecision = { ticket_id: string } | { review: Notification }
 type PackageState = "pending" | "failed" | "ignored" | "linked"
 type PackageInput = Extract<WorkerInput, { kind: "package" }>
 type WorkerDelivery = { mode?: "queue" | "steer"; attempt?: number; original?: string }
 type WorkerTurnInput = WorkerInput | { kind: "confirm"; note: NoteSteer; tool: Tool; prompt: string }
-type RouterDispatch = { package_id: string; notification?: NotificationReplyInput; attachTicketId?: string }
+type RouterDispatch = { package_id: string; batch_id?: string; package_refs?: Ref[]; notification?: NotificationReplyInput; attachTicketId?: string }
+const isIntake = (id: string, job: RouterDispatch) => !!job.batch_id || (!job.notification && id === job.package_id)
+const refsOf = (job: RouterDispatch) => job.package_refs ?? [{ id: job.package_id }]
+const inputRefs = (input: PackageInput) => input.package_refs ?? [input.package_ref]
 type WorkerDispatch = { ticket_id: string; input: PackageInput; mode: "queue" | "steer" }
 type OperationDispatch = { ticket_id: string; input: OperationInput }
 type OperationInput = Extract<WorkerInput, { kind: "operation" }> & { input_node_id: string }
@@ -74,6 +77,9 @@ class TurnSlots {
 
 export class Orchestrator {
   private routerTurns = new KeyedSerial()
+  private intake = new KeyedSerial()
+  private owners?: Map<string, string>
+  private opening = new Map<string, Ref[]>()
   private workerSlots = new TurnSlots(4)
   private workerTurns = new KeyedSerial()
   private operationLocks = new KeyedSerial()
@@ -103,21 +109,17 @@ export class Orchestrator {
     this.loop = deps.loop
     this.store = deps.store
     this.prompts = deps.prompts
-    this.packages = new DurableQueue(this.files, "takeover", "package-done", (_, job) => this.routerTurns.run("router", async () => {
-      const reply = job.notification
-      if (job.attachTicketId) {
-        try { return await this.attachPackage(job.attachTicketId, job.package_id) }
-        catch (error) { if (!(error instanceof Conflict)) throw error }
-      }
-      await this.runRouter(job.package_id, reply, true)
-    }), { paused: (id, job, error) => this.reportRouterFailure(id, job.package_id, error instanceof DeferredJob
-      ? "模型鉴权失败或额度不足。修复后处理本通知，即可接续消息包。"
-      : "消息包多次处理失败，处理通知后可重新派工。") })
+    this.packages = new DurableQueue(this.files, "takeover", "package-done",
+      (id, job) => this.routerTurns.run("router", () => this.runRouter(id, job)), {
+        paused: (id, job, error) => this.reportRouterFailure(id, job.package_id, error instanceof DeferredJob
+          ? "模型鉴权失败或额度不足。修复后处理本通知，即可接续消息包。"
+          : "消息包多次处理失败，处理通知后可重新派工。"),
+      })
     this.workerPackages = new DurableQueue(this.files, "worker-package", "worker-package-done", async (id, job) => {
       try { await this.deliverWorker(job.ticket_id, job.input, { mode: job.mode }) }
       catch (error) {
         if (!(error instanceof Conflict) || job.mode !== "steer") throw error
-        await this.packages.accept("reroute-" + id, { package_id: job.input.package_ref.id })
+        await this.packages.accept("reroute-" + id, { package_id: job.input.package_ref.id, package_refs: inputRefs(job.input) })
       }
     }, { paused: (id, job) => this.reportFailure("worker", job.input.input_node_id, "消息包多次派发失败。检查后处理本通知可重新派工。", job.ticket_id, undefined, { id }) })
     this.workerOperations = new DurableQueue(this.files, "worker-operation", "worker-operation-done",
@@ -161,7 +163,10 @@ export class Orchestrator {
       if (!(await this.files.getRecord<{ paused: boolean }>("worker-merge-paused", jobId))?.paused) this.reserveMerge(req)
       return true
     })
-    await this.workerPackages.resume()
+    await this.workerPackages.resume(async job => {
+      if (job.mode === "queue" && !await this.tickets.ticket(job.ticket_id)) this.opening.set(job.ticket_id, inputRefs(job.input))
+      return true
+    })
     await this.workerOperations.resume()
     await this.workerReplies.resume()
     await this.packages.resume()
@@ -187,12 +192,42 @@ export class Orchestrator {
   stopMemory = () => { this.memorySettings.stop(); return this.memory.stop() }
   waitForConfirmedNotes = () => this.confirmedNotes.idle()
 
-  async notify(packageRef: { id: string }): Promise<NotifyReceipt | StoreError<"INVALID_INPUT" | "STORE_UNAVAILABLE">> {
-    const id = packageRef?.id
-    if (typeof id !== "string" || !id.trim()) return { code: "INVALID_INPUT" }
-    try {
-      return { code: await this.packages.accept(id, { package_id: id }), package_ref: { id } }
-    } catch { return { code: "STORE_UNAVAILABLE" } }
+  async notify(packageRef: Ref): Promise<NotifyReceipt | StoreError> {
+    if (typeof packageRef?.id !== "string" || !packageRef.id.trim()) return { code: "INVALID_INPUT" }
+    return this.acceptPackages(packageRef.id, { package_id: packageRef.id }, { package_ref: packageRef })
+  }
+
+  async notifyBatch(batch: PackageBatch): Promise<NotifyReceipt | StoreError> {
+    return this.acceptPackages("batch-" + key(batch.batch_id), { package_id: batch.package_refs[0].id, ...batch }, batch)
+  }
+
+  // 接管记录本身就是批次快照。按首次接管顺序恢复包归属，不把重投的包交给另一批。
+  private async packageOwners() {
+    if (!this.owners) {
+      const owners = new Map<string, string>()
+      for (const id of await this.files.recordIds("takeover", true)) {
+        const job = await this.files.getRecord<RouterDispatch>("takeover", id)
+        if (!job || !isIntake(id, job)) continue
+        for (const ref of refsOf(job)) if (!owners.has(ref.id)) owners.set(ref.id, id)
+      }
+      this.owners = owners
+    }
+    return this.owners
+  }
+
+  private acceptPackages(id: string, job: RouterDispatch, request: PackageBatch | { package_ref: Ref }): Promise<NotifyReceipt | StoreError> {
+    return this.intake.run("accept", async (): Promise<NotifyReceipt | StoreError> => {
+      try {
+        const owners = await this.packageOwners()
+        if (!job.batch_id && owners.has(job.package_id) && owners.get(job.package_id) !== id) return { code: "REPLAYED", ...request }
+        const saved = await this.files.getRecord<RouterDispatch>("takeover", id)
+        if (saved && (saved.batch_id !== job.batch_id || JSON.stringify(refsOf(saved)) !== JSON.stringify(refsOf(job)))) return { code: "CONFLICT" }
+        const fresh = refsOf(job).filter(ref => !owners.has(ref.id))
+        const code = await this.packages.accept(id, job)
+        for (const ref of fresh) owners.set(ref.id, id)
+        return { code: fresh.length ? code : "REPLAYED", ...request }
+      } catch { this.owners = undefined; return { code: "STORE_UNAVAILABLE" } }
+    })
   }
 
   async packageStatus(ids: string[]) {
@@ -204,12 +239,16 @@ export class Orchestrator {
     for (const jobId of await this.files.recordIds("takeover-paused")) {
       if (!(await this.files.getRecord<{ paused: boolean }>("takeover-paused", jobId))?.paused) continue
       const job = await this.files.getRecord<RouterDispatch>("takeover", jobId)
-      failed.add(job?.package_id ?? jobId)
+      if (!job) { failed.add(jobId); continue }
+      const assigned = await this.files.getRecord<Route[]>("router-groups", jobId) ?? []
+      const done = new Set(assigned.flatMap(route => route.refs.map(ref => ref.id)))
+      const owners = await this.intake.run("accept", () => this.packageOwners())
+      for (const { id } of refsOf(job)) if (!done.has(id) && (!isIntake(jobId, job) || owners.get(id) === jobId)) failed.add(id)
     }
     for (const jobId of await this.files.recordIds("worker-package-paused")) {
       if (!(await this.files.getRecord<{ paused: boolean }>("worker-package-paused", jobId))?.paused) continue
       const job = await this.files.getRecord<WorkerDispatch>("worker-package", jobId)
-      if (job) failed.add(job.input.package_ref.id)
+      if (job) for (const ref of inputRefs(job.input)) failed.add(ref.id)
     }
     await Promise.all([...states].map(async ([id, state]) => {
       if (state === "linked") return
@@ -219,101 +258,93 @@ export class Orchestrator {
     return Object.fromEntries(states)
   }
 
-  private async runRouter(packageId: string, notification?: NotificationReplyInput, allowRecheck = false): Promise<void> {
-    const sessionId = routerSessionId(packageId)
-    const ticketId = newTicketId(packageId)
-    const pending = await this.tickets.firstInput(ticketId, packageId)
-    if (pending) return this.launchPackage(ticketId, pending)
-    const binding: RouterBinding = { package_id: packageId, session_id: sessionId, superdot: this.superdot, new_ticket_id: ticketId, ...(notification ? { notification } : {}) }
-    const attemptKey = notification ? notification.notification_id : packageId
-    const deliveryKind = notification ? "notification" : "package"
-    const attempts = "router-attempt-" + deliveryKind
-    const attempt = (await this.files.getRecord<{ n: number }>(attempts, attemptKey))?.n ?? 0
-    const requestId = deliveryRequestId(sessionId, deliveryKind, attemptKey)
-    const decisionId = attempt ? requestId + "-" + attempt : requestId
-    const saveDecision = async (decision: RouterDecision) => {
-      try {
-        const saved = await this.files.saveRecord("router-decision", decisionId, decision)
-        return { code: ({ fresh: "OK", replay: "REPLAYED", conflict: "CONFLICT" } as const)[saved.state] }
-      } catch { return { code: "STORE_UNAVAILABLE" as const } }
-    }
-    const dispatch = async (decision: RouterDecision) => {
-      if ("ticket_id" in decision) {
-        try { await this.attachPackage(decision.ticket_id, packageId) }
-        catch (error) {
-          if (error instanceof Conflict) await this.files.putRecord(attempts, attemptKey, { n: attempt + 1 })
-          throw error
+  private async runRouter(jobId: string, job: RouterDispatch) {
+    const owners = await this.intake.run("accept", () => this.packageOwners())
+    const refs = isIntake(jobId, job) ? refsOf(job).filter(ref => owners.get(ref.id) === jobId) : refsOf(job)
+    if (!refs.length) return
+    const sessionId = routerSessionId(this.superdot)
+    const saved = await this.files.getRecord<Route[]>("router-groups", jobId) ?? []
+    const routes: Route[] = []
+    const assigned = new Set<string>()
+    const commit = async (route: Route, replay = false) => {
+      if (route.kind === "attach" && !(replay && await this.files.getRecord("worker-package", key(route.ticket_id, route.refs[0].id))) &&
+          !await this.canAttach(route.ticket_id)) return false
+      routes.push(route)
+      if (!replay) await this.files.putRecord("router-groups", jobId, routes)
+      if (route.kind === "extend") {
+        if (!await this.notices.extendReview(route.notification_id, route.refs)) {
+          routes.pop()
+          if (!replay) await this.files.putRecord("router-groups", jobId, routes)
+          return false
         }
+      } else if (route.kind === "review") {
+        const existing = await this.notices.get(route.notice.notification_id)
+        if (!existing && !ok(await this.notices.record(route.notice))) throw new Error("分流通知未保存")
       } else {
-        // 分流决定先落盘；通知尚未发布时按原编号补发。
-        const ack = await this.notices.record(decision.review)
-        if (isErrCode(ack.code)) throw new Error(ack.code)
+        await this.dispatchGroup(route.ticket_id, route.refs, route.kind === "create")
       }
+      for (const ref of route.refs) assigned.add(ref.id)
+      return true
     }
-    const saved = await this.files.getRecord<RouterDecision | { ignore: true }>("router-decision", decisionId)
-    if (saved && "ignore" in saved) {
-      await this.files.putRecord(attempts, attemptKey, { n: attempt + 1 })
-      return this.runRouter(packageId, notification, allowRecheck)
+    for (const route of saved) await commit(route, true)
+    if (saved.length !== routes.length) await this.files.putRecord("router-groups", jobId, routes)
+    const pending = refs.filter(ref => !assigned.has(ref.id))
+    if (!pending.length) return
+    if (job.attachTicketId && await commit({ kind: "attach", ticket_id: job.attachTicketId, refs: pending })) return
+    if (!job.batch_id && !job.notification && !saved.length && jobId === job.package_id) {
+      const legacy = await this.files.getRecord<PackageInput>("first-worker-input", newTicketId(job.package_id))
+      if (legacy) return this.workerPackages.accept(key(newTicketId(job.package_id), job.package_id), {
+        ticket_id: newTicketId(job.package_id), input: legacy, mode: "queue",
+      }).then(() => {})
+      const oldId = deliveryRequestId(routerSessionId(job.package_id), "package", job.package_id)
+      const prior = await this.files.getRecord<{ ticket_id?: string; review?: Notification }>("router-decision", oldId)
+      if (prior?.review) { await commit({ kind: "review", notice: prior.review, refs: pending }); return }
+      if (prior?.ticket_id && await commit({ kind: "attach", ticket_id: prior.ticket_id, refs: pending })) return
     }
-    if (saved) {
-      try { return await dispatch(saved) }
-      catch (error) {
-        if (!(error instanceof Conflict) || !allowRecheck) throw error
-        return this.runRouter(packageId, notification, false)
+    const binding: RouterBinding = {
+      kind: "package_batch", batch_id: job.batch_id ?? jobId, session_id: sessionId, superdot: this.superdot,
+      package_refs: pending, ...(job.notification && { notification: job.notification }),
+      pending_reviews: await this.notices.pendingReviews(),
+    }
+    const tools = routerTools({ binding, msg: this.store, clock: this.clock, commit, candidates: async () => {
+      const opening = [...this.opening]
+      const list: RouteCandidate[] = await this.tickets.candidates()
+      for (const [ticket_id, package_refs] of opening) {
+        if (list.some(t => t.ticket_id === ticket_id) || await this.tickets.ticket(ticket_id)) this.opening.delete(ticket_id)
+        else list.push({ ticket_id, pending: true, package_refs })
       }
-    }
-    const tools = routerTools({
-      attach: id => saveDecision({ ticket_id: id }),
-      review: notice => saveDecision({ review: notice }), msg: this.store, tickets: this.tickets, notices: this.notices,
-      packageId, routerSessionId: sessionId, newTicketId: ticketId, searched: { value: false },
-    })
-    const guidanceKind = notification ? "route-review" : "route"
+      return list
+    } })
+    const guidanceKind = job.notification ? "route-review" : "route"
     const role = await this.rolePrompt("router")
-    const env = formatRouterEnv({ superdot: this.superdot, newTicketId: ticketId })
-    const agent = await this.spawn({
-      sessionId, role: "router", cwd: this.superdot, ...role,
+    const agent = await this.spawn({ sessionId, role: "router", cwd: this.superdot, ...role,
       paths: { readDirectories: [join(this.superdot, "resources")] },
-      context: { env, ...role.context },
+      context: { env: formatRouterEnv({ superdot: this.superdot }), ...role.context },
       guidanceKind, guidance: await loadTurnGuidance(guidanceKind), tools: [...tools, skillTool(this.superdot)],
     })
-    let end: RunEnd
+    const attempt = (await this.files.getRecord<{ n: number }>("router-attempt", jobId))?.n ?? 0
+    const requestId = deliveryRequestId(sessionId, "batch", key(jobId, pending, attempt))
     try {
-      await agent.send(decisionId, JSON.stringify(binding), "queue")
-      end = await agent.idle()
+      await agent.send(requestId, JSON.stringify(binding), "queue")
+      const end = await agent.idle()
+      if (assigned.size === refs.length) return
+      await this.files.putRecord("router-attempt", jobId, { n: attempt + 1 })
+      if (modelAccessFailure(end)) throw new DeferredJob()
+      throw new Error("本批仍有未分流的消息包")
     } finally { await agent.dispose() }
-    // 新建：Router 用 createTicket 落盘后，宿主启动 Worker。
-    const input = await this.tickets.firstInput(ticketId, packageId)
-    if (input) return this.launchPackage(ticketId, input)
-    const decision = await this.files.getRecord<RouterDecision>("router-decision", decisionId)
-    if (decision) return dispatch(decision)
-    const attach = end.ok ? parseDelivery(end.text) : undefined
-    if (attach && ID.test(attach.ticket_id) && attach.package_ref.id === packageId) {
-      const legacyDecision = { ticket_id: attach.ticket_id }
-      const ack = await saveDecision(legacyDecision)
-      if (isErrCode(ack.code)) throw new Error(ack.code)
-      return dispatch(legacyDecision)
-    }
-    await this.files.putRecord(attempts, attemptKey, { n: attempt + 1 })
-    if (modelAccessFailure(end)) throw new DeferredJob()
-    throw new Error(end.error ? "Router failed: " + end.error.code : "Router did not commit a decision")
   }
 
-  private async launchPackage(ticketId: string, input: PackageInput): Promise<void> {
-    await this.workerPackages.accept(key(ticketId, input.package_ref.id), { ticket_id: ticketId, input, mode: "queue" })
+  private async canAttach(id: string) {
+    const ticket = await this.tickets.ticket(id)
+    return ticket ? Boolean(ticket.description.visible) : this.opening.has(id)
   }
 
-  private async attachPackage(ticketId: string, packageId: string): Promise<void> {
-    const ticket = await this.tickets.ticket(ticketId)
-    if (!ticket?.description.visible) throw new Conflict("Worker ticket is unavailable")
-    const firstPackage = ticket.nodes[0]?.refs.find(ref => ref.kind === "package")?.id
-    if (firstPackage && !ticket.nodes.some(node => node.kind === "session")) {
-      const first = await this.tickets.firstInput(ticketId, firstPackage)
-      if (first) await this.launchPackage(ticketId, first)
-    }
-    const suffix = ID.test(packageId) ? "package-" + packageId
-      : "delivery-" + deliveryRequestId(workerSessionId(ticketId), "package", packageId)
-    const input = { kind: "package", package_ref: { id: packageId }, input_node_id: ticketId + "/" + suffix } as const
-    await this.workerPackages.accept(key(ticketId, packageId), { ticket_id: ticketId, input, mode: "steer" })
+  private async dispatchGroup(ticketId: string, refs: Ref[], create: boolean) {
+    const first = refs[0]
+    const suffix = ID.test(first.id) ? "package-" + first.id : "delivery-" + deliveryRequestId(workerSessionId(ticketId), "package", first.id)
+    const input: PackageInput = { kind: "package", package_ref: first, package_refs: refs, input_node_id: ticketId + "/" + (create ? "1" : suffix) }
+    if (create && !await this.tickets.ticket(ticketId)) this.opening.set(ticketId, refs)
+    await this.workerPackages.accept(key(ticketId, first.id), { ticket_id: ticketId, input, mode: create ? "queue" : "steer" })
   }
 
   // —— 用户对已有工单的操作 ——
@@ -546,12 +577,13 @@ export class Orchestrator {
       if (job) await this.packages.retry(job.id)
     }
     if (notice?.code === "ROUTE_REVIEW" && notice.package_ref) {
+      const group = notice.package_refs ?? [notice.package_ref]
       if (outcome.answer === "ignore") {
-        await this.files.saveRecord("package-ignored", notice.package_ref.id, { ignored: true })
+        for (const ref of group) await this.files.saveRecord("package-ignored", ref.id, { ignored: true })
         return { code: "OK" }
       }
       const selected = notice.options?.find(option => option.value === outcome.answer)?.value
-      await this.packages.accept("receipt-" + key(notice.id), { package_id: notice.package_ref.id,
+      await this.packages.accept("receipt-" + key(notice.id), { package_id: notice.package_ref.id, package_refs: group,
         ...(selected?.startsWith("attach:") ? { attachTicketId: selected.slice("attach:".length) } : {}),
         notification: { notification_id: notice.id, code: notice.code, content: notice.content,
           ...(outcome.answer ? { answer: outcome.answer } : {}) } })
@@ -660,14 +692,17 @@ export class Orchestrator {
   private async runWorker(ticketId: string, input: WorkerTurnInput, options: WorkerDelivery): Promise<void> {
     const { mode = "steer", attempt = 0 } = options
     const ticket = await this.tickets.ticket(ticketId)
-    if (input.kind !== "confirm" && !ticket?.description.visible) {
-      if (input.kind === "package" && mode === "steer" && !ticket?.nodes.some(node => node.node_id === input.input_node_id))
+    const creating = !ticket && input.kind === "package" && mode === "queue"
+    if (!creating && input.kind !== "confirm" && !ticket?.description.visible) {
+      if (input.kind === "package" && mode === "steer" && !ticket?.nodes.some(node => node.node_id === input.input_node_id)) {
+        if (this.opening.has(ticketId)) throw new Error("等待首组融合")
         throw new Conflict("Worker ticket is unavailable")
+      }
       return
     }
     if (this.merging.has(ticketId) && !(input.kind === "operation" && this.merging.get(ticketId) === input.operation_id))
       throw new Error("工单暂缓派发")
-    if (input.kind === "package" && mode === "queue") await this.appendHostNode(ticketId, {
+    if (input.kind === "package" && mode === "queue" && ticket && !ticket.nodes.some(n => n.kind === "session")) await this.appendHostNode(ticketId, {
       node_id: `${ticketId}/session`, kind: "session", text: "Worker 开始处理。",
       refs: [{ kind: "session", id: workerSessionId(ticketId), role: "worker" }],
     })
@@ -703,23 +738,12 @@ export class Orchestrator {
       // 包号和操作号可以含路径分隔符，此时用本轮投递键命名 Note。
       note_id: ID.test(noteId) ? noteId : `n-${requestId}`, input,
     }
-    const followup = input.kind === "package" && input.input_node_id !== ticketId + "/1"
-      ? { packageId: input.package_ref.id, nodeId: input.input_node_id } : undefined
-    if (input.kind === "package") {
-      const ticket = await this.tickets.ticket(ticketId)
-      const registered = followup && ticket?.nodes.some(node => node.kind === "input" && node.node_id === followup.nodeId &&
-        node.refs.some(ref => ref.kind === "package" && ref.id === followup.packageId))
-      if (!ticket?.description.visible) {
-        if (followup && !registered) throw new Conflict("Worker ticket is unavailable")
-        return
-      }
-      if (followup && !registered) {
-        const saved = await registerWorkerInput(this.store, this.tickets, ticketId, binding.workspace, followup)
-        if (saved.code === "CONFLICT" || saved.code === "REF_NOT_FOUND") throw new Conflict(saved.code)
-        if (!ok(saved)) throw new Error(saved.code)
-      }
-    }
-    const spec = await this.workerSpec(ticketId, binding.note_id)
+    const followup = input.kind === "package" && mode === "steer"
+    const group = input.kind === "package" ? { ...input, package_refs: inputRefs(input) } : undefined
+    if (group) binding.input = group
+    const fused = !!group && ticket?.nodes.some(node => node.node_id === group.input_node_id &&
+      group.package_refs.every(ref => node.refs.some(saved => saved.kind === "package" && saved.id === ref.id)))
+    const spec = await this.workerSpec(ticketId, binding.note_id, group, fused)
     if (input.kind === "operation") {
       const saved = await this.files.operation(input.operation_id)
       const operation = saved?.operation
@@ -740,17 +764,27 @@ export class Orchestrator {
     const agent = await this.spawn(spec)
     const active = { agent, cancelled: false }
     this.activeWorkers.set(ticketId, active)
-    const delivery = attempt ? requestId + "-" + attempt : requestId
+    const retry = group ? (await this.files.getRecord<{ n: number }>("fusion-attempt", requestId))?.n ?? 0 : attempt
+    const delivery = retry ? requestId + "-" + retry : requestId
     try {
       const current = await this.tickets.ticket(ticketId)
-      if (!current?.description.visible || (operationNode && !canDeliverOperation(current, operationNode))) return
+      if (!creating && !current?.description.visible && group && !fused) throw new Conflict("Worker ticket is unavailable")
+      if (!creating && (!current?.description.visible || (operationNode && !canDeliverOperation(current, operationNode)))) return
       if (this.merging.has(ticketId) && (input.kind !== "operation" || this.merging.get(ticketId) !== input.operation_id))
         throw new Error("工单暂缓派发")
       if (operationNode) await this.files.saveRecord("started-operation-turn", original, { request_id: requestId })
+      if (active.cancelled && group && !fused) throw new Conflict("Worker ticket is unavailable")
       if (active.cancelled) return
       await agent.send(delivery, JSON.stringify(binding), mode)
       if (active.cancelled) agent.cancel()
       const end = await agent.idle()
+      if (group && spec.needsFusion?.()) {
+        if (active.cancelled) throw new Conflict("Worker ticket is unavailable")
+        await this.files.putRecord("fusion-attempt", requestId, { n: retry + 1 })
+        if (modelAccessFailure(end)) throw new DeferredJob()
+        throw new Error("Worker 未保存本组要求")
+      }
+      if (creating) this.opening.delete(ticketId)
       if (!end.ok && !active.cancelled) {
         await this.recordInterrupted(ticketId, delivery, input.kind === "operation" ? input.operation_id : undefined)
         if (modelAccessFailure(end)) await this.reportFailure("worker", delivery, "模型鉴权失败或额度不足。修复后可在工单接续执行。", ticketId)
@@ -768,19 +802,20 @@ export class Orchestrator {
 
   private readNoteWithEvidence = (noteId: string) => readNoteWithEvidence(noteId, this.files, this.store, this.loop)
 
-  private async workerSpec(ticketId: string, boundNoteId: string): Promise<AgentSpec> {
+  private async workerSpec(ticketId: string, boundNoteId: string, group?: PackageInput, fused = false): Promise<AgentSpec> {
     const sessionId = workerSessionId(ticketId)
     const workspace = this.workspace(ticketId)
-    const tools = workerTools({
+    const worker: WorkerCtx = { group, fused,
       msg: this.store, tickets: this.tickets, notices: this.notices, ticketId,
       workspace, superdot: this.superdot, noteId: boundNoteId, sessionId,
       authorizeDownload: async raw => Boolean(await this.files.getRecord("download-approval", key(ticketId, raw))),
       readNoteWithEvidence: this.readNoteWithEvidence,
-    })
+    }
+    const tools = workerTools(worker)
     const role = await this.rolePrompt("worker")
     const env = formatWorkerEnv({ ticketId, sessionId, superdot: this.superdot, ticketPath: this.files.ticketPath(ticketId), workspace })
     return {
-      sessionId, role: "worker", cwd: workspace, ...role,
+      sessionId, role: "worker", cwd: workspace, ...role, needsFusion: () => Boolean(group && !worker.fused),
       paths: {
         readFiles: [this.files.ticketPath(ticketId), join(this.superdot, "MEMORY.md")],
         readDirectories: [join(this.superdot, "resources"), join(this.superdot, "memory", "abilities")],
@@ -867,13 +902,6 @@ const supplementText = (req: Extract<SteerRequest, { operation: "supplement" }>)
   req.text ?? ((req.attachment_refs ?? []).map(r => r.id).join("、") || "（见附件）")
 const opRefs = (op: string, attachments?: { id: string }[]): EvidenceRef[] =>
   [{ kind: "operation", id: op }, ...(attachments ?? []).map(r => ({ kind: "attachment", id: r.id } as EvidenceRef))]
-
-function parseDelivery(text: string): RouterPackageDelivery | undefined {
-  try {
-    const v = JSON.parse(text.trim())
-    if (v && typeof v.ticket_id === "string" && v.package_ref && typeof v.package_ref.id === "string") return v
-  } catch { return undefined }
-}
 
 const operationNodeId = (ticketId: string, operationId: string): string => `${ticketId}/operation-${operationId}`
 

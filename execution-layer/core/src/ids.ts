@@ -9,7 +9,7 @@ export const key = (...values: unknown[]): string =>
   createHash("sha256").update(JSON.stringify(values)).digest("hex").slice(0, 32)
 
 // 06 与对外接口文档约定的派生 ID
-export const routerSessionId = (packageId: string): string => "r-" + key("router", packageId)
+export const routerSessionId = (superdot: string): string => "r-" + key("router", superdot)
 export const newTicketId = (packageId: string): string => key("ticket", packageId)
 export const workerSessionId = (ticketId: string): string => "worker-" + ticketId
 export const downloadOperationId = (notificationId: string): string => key("download", notificationId)

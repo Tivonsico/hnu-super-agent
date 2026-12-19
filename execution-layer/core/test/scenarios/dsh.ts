@@ -14,17 +14,31 @@ import * as HnuPlugin from "../../src/dsh/plugin.ts"
 import { bootLiveEnv, bootMockDsh, buildDatasetStore, createFakeWebServer, seedSuperdot, textReply, toolReply, tracedHttp, traceLoop, traceStore } from "../trace.ts"
 import { currentResources, pkgKeys, resultText, lastResultText, matchPattern, type ScenarioFn, snapOf } from "./scenario.ts"
 
+// 真实 DSH 测试栈只替换模型输出。读包、分组、融合全部经注册工具执行。
+function routeStep(step: number, pkg: string) {
+  if (step === 1) return toolReply(`read-${pkg}`, "readPackage", { package_id: pkg })
+  if (step === 2) return toolReply(`candidates-${pkg}`, "readCandidateTickets", {})
+  if (step === 3) return toolReply(`create-${pkg}`, "createTicket", { package_ids: [pkg] })
+  return textReply("已分组")
+}
+function fusionStep(step: number, pkg: string, title: string, description: string, requirement: string) {
+  if (step === 1) return toolReply(`worker-read-${pkg}`, "readPackage", { package_id: pkg })
+  return toolReply(`fuse-${pkg}`, "fusePackages", { title, description, requirement })
+}
+
 export const dsh: Record<string, ScenarioFn> = {
   async dsh_plugin_mount_and_guards(c, t) {
     const [pkg] = pkgKeys(c), tid = newTicketId(pkg)
-    let step = 0
+    let step = 0, workerStep = 0
     const workerStarted = Promise.withResolvers<AbortSignal>()
     let workerAborted = false
     const { root, superdot, ctx, dispose } = await bootMockDsh(async function* (opts) {
-      if (String(opts.sessionId ?? "") === routerSessionId(pkg)) {
+      if (String(opts.sessionId ?? "") === routerSessionId(superdot)) {
         step++
-        if (step === 1) { yield* toolReply("c1", "readCandidateTickets", {}); return }
-        if (step === 2) { yield* toolReply("c2", "createTicket", { package_id: pkg, ticket_id: tid, title: "迎新节目单", description: "简述。", requirement: "做一份迎新晚会节目单。" }); return }
+        yield* routeStep(step, pkg); return
+      }
+      if (opts.sessionId === workerSessionId(tid) && ++workerStep <= 2) {
+        yield* fusionStep(workerStep, pkg, "迎新节目单", "简述。", "做一份迎新晚会节目单。"); return
       }
       if (opts.sessionId === workerSessionId(tid) && opts.signal) {
         workerStarted.resolve(opts.signal)
@@ -66,7 +80,7 @@ export const dsh: Record<string, ScenarioFn> = {
       const signal = await Promise.race([workerStarted.promise, sleep(3000, undefined, { ref: false })])
       const listed = JSON.parse((await send("user", "GET", "/api/tickets")).body).items ?? []
       t.check("建单、持久化 Worker 会话与目录挂载全部成功",
-        okRes.status === 200 && !!signal && listed.some(({ ticket }) => ticket.ticket_id === tid) && folder.sessionIds.includes(routerSessionId(pkg))
+        okRes.status === 200 && !!signal && listed.some(({ ticket }) => ticket.ticket_id === tid) && folder.sessionIds.includes(routerSessionId(superdot))
         && Boolean(await ctx.sessionPersistence.stat(SessionId(workerSessionId(tid)))))
       let reviews: string[] = []
       for (let i = 0; i < 80 && !reviews.length; i++) {
@@ -99,13 +113,15 @@ export const dsh: Record<string, ScenarioFn> = {
       } finally { await env.dispose() }
     }
     const tid = newTicketId(pkg)
-    let rStep = 0, wStep = 0, indexed = false
+    let rStep = 0, wStep = 0, workerStep = 0, indexed = false
     const { root, superdot, ctx, dispose } = await bootMockDsh(async function* (opts) {
       const sid = String(opts.sessionId ?? "")
-      if (sid === routerSessionId(pkg)) {
+      if (sid === routerSessionId(superdot)) {
         rStep++
-        if (rStep === 1) { yield* toolReply("s1", "readCandidateTickets", {}); return }
-        if (rStep === 2) { yield* toolReply("s2", "createTicket", { package_id: pkg, ticket_id: tid, title: "公文通知", description: "按规范。", requirement: "按 hnu-notice 写通知。" }); return }
+        yield* routeStep(rStep, pkg); return
+      }
+      if (opts.sessionId === workerSessionId(tid) && ++workerStep <= 2) {
+        yield* fusionStep(workerStep, pkg, "公文通知", "按规范。", "按 hnu-notice 写通知。"); return
       }
       if (sid === workerSessionId(tid)) {
         if (currentResources(opts).includes("hnu-notice")) indexed = true
@@ -134,15 +150,14 @@ export const dsh: Record<string, ScenarioFn> = {
     const { root, superdot, ctx, dispose } = await bootMockDsh(async function* (opts) {
       const sid = String(opts.sessionId ?? ""), n = (steps.get(sid) ?? 0) + 1
       steps.set(sid, n)
-      if (sid === routerSessionId(p1)) {
-        if (n === 1) { yield* toolReply("r1", "readCandidateTickets", {}); return }
-        if (n === 2) { yield* toolReply("r2", "createTicket", { package_id: p1, ticket_id: t1, title: "正常单", description: "简述。", requirement: "需求。" }); return }
+      if (sid === routerSessionId(superdot)) {
+        yield* routeStep(n <= 4 ? n : n - 4, n <= 4 ? p1 : p2); return
+      }
+      if (n <= 2 && (sid === workerSessionId(t1) || sid === workerSessionId(t2))) {
+        const normal = sid === workerSessionId(t1)
+        yield* fusionStep(n, normal ? p1 : p2, normal ? "正常单" : "403单", "简述。", "需求。"); return
       }
       if (sid === workerSessionId(t1)) { yield* textReply("ok"); return }
-      if (sid === routerSessionId(p2)) {
-        if (n === 1) { yield* toolReply("r3", "readCandidateTickets", {}); return }
-        if (n === 2) { yield* toolReply("r4", "createTicket", { package_id: p2, ticket_id: t2, title: "403单", description: "简述。", requirement: "需求。" }); return }
-      }
       if (sid === workerSessionId(t2)) throw new LlmError("insufficient balance", "AUTH", { status: 403 })
       yield* textReply("ok")
     })
@@ -162,13 +177,15 @@ export const dsh: Record<string, ScenarioFn> = {
 
   async dsh_router_403_wake_dedup(c, t) {
     const [pkg] = pkgKeys(c), tid = newTicketId(pkg)
-    let calls = 0
+    let calls = 0, workerStep = 0
     const { root, superdot, ctx, dispose } = await bootMockDsh(async function* (opts) {
-      if (String(opts.sessionId ?? "") === routerSessionId(pkg)) {
+      if (String(opts.sessionId ?? "") === routerSessionId(superdot)) {
         calls++
         if (calls === 1) throw new LlmError("insufficient balance", "AUTH", { status: 403 })
-        if (calls === 2) { yield* toolReply("q1", "readCandidateTickets", {}); return }
-        if (calls === 3) { yield* toolReply("q2", "createTicket", { package_id: pkg, ticket_id: tid, title: "续跑单", description: "简述。", requirement: "要求。" }); return }
+        yield* routeStep(calls - 1, pkg); return
+      }
+      if (opts.sessionId === workerSessionId(tid) && ++workerStep <= 2) {
+        yield* fusionStep(workerStep, pkg, "续跑单", "简述。", "要求。"); return
       }
       yield* textReply("done")
     })
@@ -183,7 +200,7 @@ export const dsh: Record<string, ScenarioFn> = {
       await o.waitForPackageWork()
       await o.stopPackages()
       t.check("真实 DSH 首轮 403 未关闭 package-done 并记录 attempt",
-        !(await files.getRecord("package-done", pkg)) && (await files.getRecord<{ n: number }>("router-attempt-package", pkg))?.n === 1)
+        !(await files.getRecord("package-done", pkg)) && (await files.getRecord<{ n: number }>("router-attempt", pkg))?.n === 1)
       o2 = new Orchestrator({ superdot, files, loop, store, prompts: { router: "R", worker: "W" } })
       await o2.resumePackages()
       await o2.waitForPackageWork()
@@ -203,26 +220,29 @@ export const dsh: Record<string, ScenarioFn> = {
     const [pkg] = pkgKeys(c), tid = newTicketId(pkg)
     let inFlight!: () => void, release!: () => void
     const pIn = new Promise<void>(r => { inFlight = r }), pGo = new Promise<void>(r => { release = r })
-    let rCalls = 0, wCalls = 0, bashDenied = false
+    let rCalls = 0, wCalls = 0, workerStep = 0, bashDenied = false
     const { root, superdot, ctx, dispose } = await bootMockDsh(async function* (opts) {
       const sid = String(opts.sessionId ?? "")
-      if (sid === routerSessionId(pkg)) {
+      if (sid === routerSessionId(superdot)) {
         rCalls++
-        if (rCalls === 1) { yield* toolReply("rr1", "recordNotification", { notification_id: "n-rr-dsh", code: "ROUTE_REVIEW", content: "建单？", occurred_at: "2026-11-28T10:00:00+08:00", package_ref: { id: pkg }, options: [{ value: "create", label: "建单" }, { value: "ignore", label: "忽略" }] }); return }
-        if (rCalls === 2) { yield* textReply("waiting"); return }
-        if (rCalls === 3) {
+        if (rCalls <= 2) { yield* routeStep(rCalls, pkg); return }
+        if (rCalls === 3) { yield* toolReply("rr1", "recordNotification", { package_ids: [pkg], content: "建单？", options: [{ value: "create", label: "建单" }, { value: "ignore", label: "忽略" }] }); return }
+        if (rCalls === 4) { yield* textReply("waiting"); return }
+        if (rCalls === 5) {
           const exposed = new Set((opts.tools ?? []).map(tool => tool.name))
           if (["bash", "write", "edit", "glob", "grep", "present"].some(name => exposed.has(name))) return
           yield* toolReply("rr2", "write", { file_path: join(superdot, "tickets", "x.txt"), content: "x" }); return
         }
-        if (rCalls === 4) {
+        if (rCalls === 6) {
           const last = opts.messages.at(-1)
           if (last?.role === "tool" && last.isError === true) bashDenied = true
-          yield* toolReply("rr3", "readCandidateTickets", {}); return
+          yield* toolReply("rr-read", "readPackage", { package_id: pkg }); return
         }
-        if (rCalls === 5) { yield* toolReply("rr4", "createTicket", { package_id: pkg, ticket_id: tid, title: "并发单", description: "简述。", requirement: "要求。" }); return }
+        if (rCalls === 7) { yield* toolReply("rr3", "readCandidateTickets", {}); return }
+        if (rCalls === 8) { yield* toolReply("rr4", "createTicket", { package_ids: [pkg] }); return }
       }
       if (sid === workerSessionId(tid)) {
+        if (++workerStep <= 2) { yield* fusionStep(workerStep, pkg, "并发单", "简述。", "要求。"); return }
         wCalls++
         if (wCalls === 1) { inFlight(); await pGo; yield* textReply("t1"); return }
       }
@@ -234,7 +254,7 @@ export const dsh: Record<string, ScenarioFn> = {
       const http = new Http(o)
       await tracedHttp(http, t, "watchdog", "POST", "/router/notify", { package_ref: { id: pkg } })
       await o.waitForPackageWork()
-      const handleP = tracedHttp(http, t, "user", "POST", "/notifications/n-rr-dsh/handle", { answer: "create" })
+      const handleP = tracedHttp(http, t, "user", "POST", `/notifications/${(await o.listNotifications("pending"))[0].id}/handle`, { answer: "create" })
       await pIn
       const actP = tracedHttp(http, t, "user", "POST", "/tickets/actions", { operation: "supplement", operation_id: "u-live-steer", ticket_id: tid, text: "中途加一条。" })
       await new Promise(r => setTimeout(r, 30))
@@ -250,14 +270,16 @@ export const dsh: Record<string, ScenarioFn> = {
     const [pkg] = pkgKeys(c), tid = newTicketId(pkg)
     let entered!: () => void
     const pIn = new Promise<void>(r => { entered = r })
-    let rStep = 0, wStep = 0
+    let rStep = 0, wStep = 0, workerStep = 0
     const promptsSeen: string[] = []
     const { root, superdot, ctx, dispose } = await bootMockDsh(async function* (opts) {
       const sid = String(opts.sessionId ?? "")
-      if (sid === routerSessionId(pkg)) {
+      if (sid === routerSessionId(superdot)) {
         rStep++
-        if (rStep === 1) { yield* toolReply("s1", "readCandidateTickets", {}); return }
-        if (rStep === 2) { yield* toolReply("s2", "createTicket", { package_id: pkg, ticket_id: tid, title: "强停单", description: "简述。", requirement: "要求。" }); return }
+        yield* routeStep(rStep, pkg); return
+      }
+      if (opts.sessionId === workerSessionId(tid) && ++workerStep <= 2) {
+        yield* fusionStep(workerStep, pkg, "强停单", "简述。", "要求。"); return
       }
       if (sid === workerSessionId(tid)) {
         promptsSeen.push(currentResources(opts))
@@ -308,13 +330,15 @@ export const dsh: Record<string, ScenarioFn> = {
       } finally { await env.dispose() }
     }
     const tid = newTicketId(pkg)
-    let rStep = 0, wStep = 0, remembered = false
+    let rStep = 0, wStep = 0, workerStep = 0, remembered = false
     const { root, superdot, ctx, dispose } = await bootMockDsh(async function* (opts) {
       const sid = String(opts.sessionId ?? "")
-      if (sid === routerSessionId(pkg)) {
+      if (sid === routerSessionId(superdot)) {
         rStep++
-        if (rStep === 1) { yield* toolReply("c1", "readCandidateTickets", {}); return }
-        if (rStep === 2) { yield* toolReply("c2", "createTicket", { package_id: pkg, ticket_id: tid, title: "科创备忘", description: "简述。", requirement: `项目代号${must}` }); return }
+        yield* routeStep(rStep, pkg); return
+      }
+      if (opts.sessionId === workerSessionId(tid) && ++workerStep <= 2) {
+        yield* fusionStep(workerStep, pkg, "科创备忘", "简述。", `项目代号${must}`); return
       }
       if (sid === workerSessionId(tid)) {
         wStep++
@@ -366,11 +390,15 @@ export const dsh: Record<string, ScenarioFn> = {
     const { root, superdot, ctx, dispose } = await bootMockDsh(async function* (opts) {
       const sid = String(opts.sessionId ?? ""), n = (steps.get(sid) ?? 0) + 1
       steps.set(sid, n)
-      if (sid === routerSessionId(p1)) { if (n === 1) { yield* toolReply("a1", "readCandidateTickets", {}); return } if (n === 2) { yield* toolReply("a2", "createTicket", { package_id: p1, ticket_id: t1, title: "自习提醒", description: "简述。", requirement: "自习提醒" }); return } }
-      if (sid === routerSessionId(p2)) { if (n === 1) { yield* toolReply("b1", "readCandidateTickets", {}); return } if (n === 2) { yield* toolReply("b2", "createTicket", { package_id: p2, ticket_id: t2, title: "团建提醒", description: "简述。", requirement: "团建提醒" }); return } }
+      if (sid === routerSessionId(superdot)) {
+        yield* routeStep(n <= 4 ? n : n - 4, n <= 4 ? p1 : p2); return
+      }
       if (sid === workerSessionId(t1) || sid === workerSessionId(t2)) {
+        const first = sid === workerSessionId(t1)
+        const label = first ? "自习提醒" : "团建提醒"
+        if (n <= 2) { yield* fusionStep(n, first ? p1 : p2, label, "简述。", label); return }
         const resources = currentResources(opts)
-        if (n === 1) { yield* toolReply("w" + sid, "appendTicketNote", { ticket_id: sid.slice(7), node: { node_id: `${sid.slice(7)}/2`, kind: "result", text: resources.includes(v2) ? v2 : v1, refs: [] } }); return }
+        if (n === 3) { yield* toolReply("w" + sid, "appendTicketNote", { ticket_id: sid.slice(7), node: { node_id: `${sid.slice(7)}/2`, kind: "result", text: resources.includes(v2) ? v2 : v1, refs: [] } }); return }
       }
       yield* textReply("ok")
     })

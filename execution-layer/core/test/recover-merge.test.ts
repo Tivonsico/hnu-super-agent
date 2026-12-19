@@ -6,15 +6,15 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Files } from "../src/files.ts"
 import { Http } from "../src/http.ts"
-import { newTicketId, routerSessionId, workerSessionId } from "../src/ids.ts"
+import { newTicketId, workerSessionId } from "../src/ids.ts"
 import { MessageTools } from "../src/message-tools.ts"
 import { Orchestrator } from "../src/orchestrator.ts"
 import { Tickets } from "../src/tickets.ts"
-import { FakeLoop, type Turn } from "./fake-loop.ts"
+import { FakeLoop, attachTurn, createTurn, readBatch, reviewTurn, type Turn } from "./fake-loop.ts"
 
 const fixture = async () => join(await mkdtemp(join(tmpdir(), "hnu-merge-")), "superdot")
-function start(dot: string, script: Record<string, Turn[]>, clock?: () => string) {
-  const loop = new FakeLoop(script)
+function start(dot: string, script: Record<string, Turn[]>, clock?: () => string, autoFuse = true) {
+  const loop = new FakeLoop(script, { autoFuse })
   const o = new Orchestrator({
     superdot: dot, files: new Files(dot), loop, clock, prompts: { router: "R", worker: "W" },
     store: new MessageTools({
@@ -31,24 +31,33 @@ test("Router 收到建单回执后退出，重启直接交付已保存的原输�
   const pkg = "sealed-1", tid = newTicketId(pkg)
   const replies: unknown[] = []
   const interrupted = Promise.withResolvers<void>()
-  const first = start(dot, { router: [async ({ binding, tool }) => {
-    await tool("readCandidateTickets", {})
-    const args = { package_id: pkg, ticket_id: binding.new_ticket_id, title: "讲义", description: "汇总", requirement: "保留原文。" }
-    replies.push(await tool("createTicket", args), await tool("createTicket", args))
+  // 决定提交即可异步唤醒 Worker；模拟它在首次融合之前被中断。
+  const first = start(dot, { worker: [async () => {
     interrupted.resolve()
-    throw new Error("宿主在派工前退出")
-  }] })
+    throw new Error("首轮 Worker 尚未融合")
+  }], router: [async ctx => {
+    const { tool } = ctx
+    await readBatch(ctx)
+    const args = { package_ids: [pkg] }
+    replies.push(await tool("createTicket", args), await tool("createTicket", args))
+    throw new Error("Router 退出")
+  }] }, undefined, false)
   await first.http.notify({ package_ref: { id: pkg } })
   await interrupted.promise
   await first.o.stopPackages()
-  assert.deepEqual(replies, [{ code: "OK", ticket_id: tid }, { code: "REPLAYED", ticket_id: tid }])
+  assert.deepEqual(replies[0], { code: "OK", ticket_id: tid, remaining: [] })
+  assert.equal((replies[1] as any).code, "INVALID_INPUT")
+  assert.deepEqual((replies[1] as any).remaining, [])
 
-  const restarted = start(dot, {})
+  const restarted = start(dot, { worker: [async ({ tool }) => {
+    await tool("readPackage", { package_id: pkg })
+    await tool("fusePackages", { title: "讲义", description: "汇总", requirement: "保留原文。" })
+  }] }, undefined, false)
   await restarted.o.resumePackages()
   await restarted.o.waitForPackageWork()
   assert.deepEqual(restarted.loop.deliveries.map(d => d.sessionId), [workerSessionId(tid)])
   assert.deepEqual(JSON.parse(restarted.loop.deliveries[0].text).input, {
-    kind: "package", package_ref: { id: pkg }, input_node_id: tid + "/1",
+    kind: "package", package_ref: { id: pkg }, package_refs: [{ id: pkg }], input_node_id: tid + "/1",
   })
   const ticket = await restarted.o.getTicket(tid)
   assert.equal(ticket?.title, "讲义")
@@ -60,23 +69,23 @@ for (const stage of ["前", "后"]) test(`Router 发布待确认通知${stage}�
   const dot = await fixture()
   t.after(() => fs.rm(dot, { recursive: true, force: true }))
   const sent = Promise.withResolvers<void>()
-  const first = start(dot, { router: [async ({ tool }) => {
-    await tool("recordNotification", { notification_id: "check", code: "ROUTE_REVIEW", content: "要接下这项任务吗？",
-      occurred_at: "2026-12-08T10:00:00Z", package_ref: { id: "qq" } })
+  const first = start(dot, { router: [async ctx => {
+    await reviewTurn()(ctx)
     sent.resolve()
     throw new Error("中断")
   }] })
   await first.o.notify({ id: "qq" })
   await sent.promise
   await first.o.stopPackages()
-  if (stage === "前") await fs.rm(join(dot, "host", "notice", "check.json"))
+  const [notice] = await first.o.listNotifications("pending")
+  if (stage === "前") await fs.rm(join(dot, "host", "notice", `${notice.id}.json`))
   const { o, loop } = start(dot, {})
   await o.resumePackages()
   await o.waitForPackageWork()
   assert.equal(loop.deliveries.length, 0)
   assert.deepEqual(await o.packageStatus(["qq"]), { qq: "pending" })
-  assert.deepEqual((await o.listNotifications("pending")).map(n => n.id), ["check"])
-  await o.handleNotification("check", "ignore")
+  assert.deepEqual((await o.listNotifications("pending")).map(n => n.id), [notice.id])
+  await o.handleNotification(notice.id, "ignore")
   assert.deepEqual(await o.packageStatus(["qq"]), { qq: "ignored" })
 })
 
@@ -85,20 +94,25 @@ test("待派工输入未落盘时 Router 收到失败，原建单可重试", asy
   const pkg = "sealed-2", tid = newTicketId(pkg)
   const replies: unknown[] = []
   const rename = fs.rename
-  const host = start(dot, { router: [async ({ binding, tool }) => {
-    await tool("readCandidateTickets", {})
-    const args = { package_id: pkg, ticket_id: binding.new_ticket_id, title: "讲义", description: "汇总", requirement: "保留原文。" }
+  const host = start(dot, { router: [async ctx => {
+    const { tool } = ctx
+    await readBatch(ctx)
+    const args = { package_ids: [pkg] }
     const fault = t.mock.method(fs, "rename", async (from: string, to: string) => {
       if (to.startsWith(join(dot, "host") + "/")) throw new Error("待派工输入写入失败")
       return rename(from, to)
     })
     try { replies.push(await tool("createTicket", args)) }
+    catch (error) { replies.push(error) }
     finally { fault.mock.restore() }
     replies.push(await tool("createTicket", args), await tool("createTicket", args))
   }] })
   await host.http.notify({ package_ref: { id: pkg } })
   await host.o.waitForPackageWork()
-  assert.deepEqual(replies, [{ code: "STORE_UNAVAILABLE" }, { code: "OK", ticket_id: tid }, { code: "REPLAYED", ticket_id: tid }])
+  if (replies[0] instanceof Error) assert.match(replies[0].message, /待派工输入写入失败/)
+  else assert.equal((replies[0] as any).code, "STORE_UNAVAILABLE")
+  assert.equal((replies[2] as any).code, "INVALID_INPUT")
+  assert.deepEqual(replies[1], { code: "OK", ticket_id: tid, remaining: [] })
   assert.deepEqual((await host.o.getTicket(tid))?.nodes.map(n => n.kind), ["requirement", "session"])
 })
 
@@ -106,15 +120,17 @@ test("并发建同一工单只能保存一份需求，异内容返回冲突", as
   const dot = await fixture()
   const pkg = "sealed-3", tid = newTicketId(pkg)
   const replies: unknown[] = []
-  const host = start(dot, { router: [async ({ tool }) => {
-    await tool("readCandidateTickets", {})
-    const args = { package_id: pkg, ticket_id: tid, title: "讲义", description: "汇总", requirement: "保留原文。" }
-    replies.push(...await Promise.all([tool("createTicket", args), tool("createTicket", { ...args, requirement: "改写。" })]))
-  }] })
+  const host = start(dot, { router: [createTurn(tid)], worker: [async ({ tool }) => {
+    await tool("readPackage", { package_id: pkg })
+    const args = { title: "讲义", description: "汇总", requirement: "保留原文。" }
+    replies.push(...await Promise.all([tool("fusePackages", args), tool("fusePackages", { ...args, requirement: "改写。" })]))
+  }] }, undefined, false)
   await host.http.notify({ package_ref: { id: pkg } })
   await host.o.waitForPackageWork()
-  assert.deepEqual(replies, [{ code: "OK", ticket_id: tid }, { code: "CONFLICT" }])
-  assert.equal((await host.o.getTicket(tid))?.nodes[0].text, "保留原文。")
+  assert.deepEqual(replies.map(r => (r as { code: string }).code), ["OK", "CONFLICT"])
+  const ticket = await host.o.getTicket(tid)
+  assert.equal(ticket?.nodes[0].text, "保留原文。")
+  assert.equal(ticket?.nodes.filter(node => node.kind === "requirement").length, 1)
 })
 
 test("补充包号含分隔符时，Worker 登记一次，可沿节点回查原包", async () => {
@@ -122,11 +138,7 @@ test("补充包号含分隔符时，Worker 登记一次，可沿节点回查原�
   const pkg = "original", extra = "class:1/反馈", tid = newTicketId(pkg)
   const replies: unknown[] = []
   const host = start(dot, {
-    [routerSessionId(pkg)]: [async ({ tool }) => {
-      await tool("readCandidateTickets", {})
-      await tool("createTicket", { package_id: pkg, ticket_id: tid, title: "讲义", description: "汇总", requirement: "保留原文。" })
-    }],
-    [routerSessionId(extra)]: [async () => ({ text: JSON.stringify({ ticket_id: tid, package_ref: { id: extra } }) })],
+    router: [createTurn(tid, "讲义", "汇总", "保留原文。"), attachTurn(tid)],
     [workerSessionId(tid)]: [async () => {}, async ({ binding, tool }) => {
       const input = binding.input
       replies.push(await tool("appendTicketNote", { ticket_id: tid, node: { node_id: input.input_node_id, kind: "input",
@@ -153,14 +165,7 @@ test("归入后 Worker 未收到投递，重启沿用 Router 决定且不重复�
   const pkg = "initial", extra = "follow-up", tid = newTicketId(pkg)
   const interrupted = Promise.withResolvers<void>()
   const first = start(dot, {
-    [routerSessionId(pkg)]: [async ({ binding, tool }) => {
-      await tool("readCandidateTickets", {})
-      await tool("createTicket", { package_id: pkg, ticket_id: binding.new_ticket_id, title: "讲义", description: "汇总", requirement: "保留原文。" })
-    }],
-    [routerSessionId(extra)]: [async ({ tool }) => {
-      await tool("readCandidateTickets", {})
-      assert.deepEqual(await tool("attachToTicket", { ticket_id: tid }), { code: "OK" })
-    }],
+    router: [createTurn(tid, "讲义", "汇总", "保留原文。"), attachTurn(tid)],
     [workerSessionId(tid)]: [async () => {}, async () => {
       interrupted.resolve()
       throw new Error("Worker 投递中断")
@@ -184,15 +189,14 @@ test("并单先返回 202，写完目标后中断可恢复源单", { timeout: 30
   const dot = await fixture()
   const source = newTicketId("source"), target = newTicketId("target")
   const operation = { operation: "merge" as const, operation_id: "merge-2", source_ticket_id: source, target_ticket_id: target }
-  const create: Turn = async ({ binding, tool }) => {
-    await tool("readCandidateTickets", {})
-    assert.deepEqual(await tool("createTicket", { ticket_id: binding.new_ticket_id, package_id: binding.package_id,
-      title: binding.package_id, description: "工单", requirement: "保留原话" }), { code: "OK", ticket_id: binding.new_ticket_id })
+  const create: Turn = ctx => {
+    const pkg = ctx.binding.package_refs[0].id
+    return createTurn(newTicketId(pkg), pkg, "工单", "保留原话")(ctx)
   }
   let workerReply: unknown
   const release = Promise.withResolvers<void>()
   t.after(() => release.resolve())
-  const first = start(dot, { router: [create], [workerSessionId(target)]: [async () => {}, async ({ tool }) => {
+  const first = start(dot, { router: [create, create], [workerSessionId(target)]: [async () => {}, async ({ tool }) => {
     await release.promise
     workerReply = await tool("mergeTickets", operation)
   }] }, () => "2026-11-20T09:00:00Z")

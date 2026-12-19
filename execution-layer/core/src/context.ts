@@ -21,10 +21,9 @@ const SLOT_LABEL: Record<ContextSlot, string> = {
 const digestOf = (text: string): string =>
   text ? createHash("sha256").update(text).digest("hex").slice(0, 16) : ""
 
-export function formatRouterEnv(input: { superdot: string; newTicketId: string }): string {
+export function formatRouterEnv(input: { superdot: string }): string {
   return [
     "## 运行环境（Router 只读）",
-    `- 拟建工单号：${input.newTicketId}`,
     `- 数据根目录：${input.superdot}`,
   ].join("\n")
 }
@@ -143,9 +142,9 @@ export function toolCompletion(name: string, value: unknown, finish?: string, de
     && (value.code === "OK" || value.code === "REPLAYED")
   return {
     terminal: accepted && name === "publishConfirmedNote",
-    guidance: !accepted ? undefined
+    guidance: !accepted || ("remaining" in value && Array.isArray(value.remaining) && value.remaining.length > 0) ? undefined
       : name === "publishResult" ? delivered
-      : ["recordNotification", "createTicket", "attachToTicket"].includes(name) ? finish
+      : ["recordNotification", "createTicket", "attachToTicket", "extendReview"].includes(name) ? finish
       : undefined,
   }
 }

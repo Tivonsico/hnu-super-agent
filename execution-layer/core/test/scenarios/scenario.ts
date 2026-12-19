@@ -7,7 +7,7 @@ import { Http } from "../../src/http.ts"
 import { MessageTools } from "../../src/message-tools.ts"
 import { Orchestrator } from "../../src/orchestrator.ts"
 import type { MessageStore, Tool } from "../../src/ports.ts"
-import type { RawBatch, Ticket } from "../../src/types.ts"
+import type { Ticket } from "../../src/types.ts"
 import { buildDatasetStore, FakeLoop, seedSuperdot, traceLoop, Tracer, traceStore, type Turn } from "../trace.ts"
 import type { BenchCase, CaseResult, RunMode } from "../types.ts"
 
@@ -47,25 +47,7 @@ export async function makeCoreEnv(
   return { root, dot, files, rawLoop, o, http: new Http(o) }
 }
 
-export const reviewTurn = (ticketId?: string): Turn => async ({ binding, tool }) => {
-  const id = binding.package_id
-  await tool("readPackage", { package_id: id })
-  await tool("readCandidateTickets", {})
-  await tool("recordNotification", {
-    notification_id: `notice-${id}`, code: "ROUTE_REVIEW", content: "是否跟进这条消息？",
-    occurred_at: "2026-11-26T14:01:00+08:00", package_ref: { id },
-    options: [ticketId ? { value: `attach:${ticketId}`, label: "归入原单" } : { value: "create", label: "建单" },
-      { value: "ignore", label: "忽略" }],
-  })
-}
-
-export const createTurn = (ticketId: string, title = "测试工单", description = "任务简述。", requirement?: string): Turn =>
-  async ({ binding, tool }) => {
-    const pkg = await tool("readPackage", { package_id: binding.package_id }) as RawBatch
-    const req = requirement ?? (pkg.code === "OK" ? pkg.records.map(r => r.content).join("\n") : "任务需求。")
-    await tool("readCandidateTickets", {})
-    await tool("createTicket", { package_id: binding.package_id, ticket_id: ticketId, title, description, requirement: req })
-  }
+export { createTurn, attachTurn, reviewTurn } from "../fake-loop.ts"
 
 export type Snapshot = NonNullable<CaseResult["snapshot"]>
 export type ScenarioFn = (c: BenchCase, t: Tracer, mode: RunMode) => Promise<Snapshot | void>

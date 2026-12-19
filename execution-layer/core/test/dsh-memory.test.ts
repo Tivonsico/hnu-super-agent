@@ -1,3 +1,4 @@
+import type { AgentSpec } from "../src/ports.ts"
 import { test, type TestContext } from "node:test"
 import assert from "node:assert/strict"
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises"
@@ -19,7 +20,8 @@ import { deliveryRequestId, workerSessionId } from "../src/ids.ts"
 import type { WorkerInput } from "../src/io.ts"
 import { skillTool } from "../src/skills.ts"
 import { Tickets } from "../src/tickets.ts"
-import { routerTools, workerTools } from "../src/tools.ts"
+import { FakeLoop, reviewTurn } from "./fake-loop.ts"
+import { workerTools } from "../src/tools.ts"
 
 class InHistoryAdapter extends LlmAdapter {
   requests: GenerateOptions[] = []
@@ -167,8 +169,12 @@ test("DSH 的首包、归入补包、通知答复和附件交付中断后都可�
       } })
     } else if (input.kind === "notification")
       await files.saveRecord("worker-reply", original, { ticket_id: ticketId, notification: input.notification, download: false })
-    else
+    else {
+      // DSH 中断发生在融合落盘之后。故意保留旧投递单包格式，验证历史交付键兼容。
+      if (ticketId === "attach") await files.append(ticketId, { node_id: input.input_node_id, kind: "input",
+        text: "本次补充", refs: [{ kind: "package", id: original }], created_at: new Date().toISOString() })
       await files.saveRecord("worker-package", original, { ticket_id: ticketId, input, mode: ticketId === "first" ? "queue" : "steer" })
+    }
     const handle = await ctx.agents.create({ sessionId, meta: { cwd: dot }, agentOptions: { provider: "offline", model: "fixture" } })
     handle.agent.session.append("turn/start", { turn: 1 })
     handle.agent.session.append("step/start", { turn: 1, step: 1 })
@@ -473,7 +479,10 @@ test("DSH 原生上下文剥离、按角色工具筛选与预设注册", async t
   } as never)
   await installPresets(presetCtx)
   assert.deepEqual(registered.map(p => p.id), [ROLE_PRESETS.router, ROLE_PRESETS.worker, ROLE_PRESETS.dreamer])
-  assert.deepEqual(registered[0].plugins.map(p => p.name), ["@deepseek-ai/dsh-tool-fs"])
+  assert.deepEqual(registered[0].plugins.map(p => p.name), ["@deepseek-ai/dsh-tool-fs", "cordis:group"])
+  for (const plugin of ["compaction-basic", "compaction-tool-result-pruner", "command-compact"]) {
+    assert.ok(JSON.stringify(registered[0].plugins).includes(`@deepseek-ai/dsh-${plugin}`))
+  }
   assert.ok(registered[1].plugins.some(p => p.name === "@deepseek-ai/dsh-tool-bash"))
   assert.ok(registered[1].plugins.some(p => p.name === "cordis:group"))
   assert.deepEqual(registered[2].plugins, [])
@@ -490,11 +499,20 @@ test("DSH 原生上下文剥离、按角色工具筛选与预设注册", async t
   })
   const tickets = new Tickets(files, () => new Date().toISOString())
   const notices = { record: async () => ({ code: "OK" as const }), list: async () => [], get: async () => undefined, handle: async () => ({ code: "OK" as const, id: "n", state: "handled" as const }) } as never
-  const rTools = [...routerTools({ msg: store, tickets, notices, packageId: "p1", routerSessionId: "r-1", newTicketId: "T1", searched: { value: false } }), skillTool(dot)]
+  const rTools: AgentSpec["tools"] = []
+  const capture = new FakeLoop({ router: [async ctx => {
+    rTools.push(...ctx.spec.tools)
+    await reviewTurn()(ctx)
+  }] })
+  const host = new Orchestrator({ superdot: dot, files, store, loop: capture, prompts: { router: "R", worker: "W" } })
+  await host.notify({ id: "p1" })
+  await host.waitForPackageWork()
+  await host.stopPackages()
+  assert.ok(rTools.some(tool => tool.name === "extendReview"))
   const wTools = [...workerTools({ msg: store, tickets, notices, ticketId: "T1", workspace: dot, superdot: dot, noteId: "n1", sessionId: "worker-T1", authorizeDownload: () => false, readNoteWithEvidence: async () => ({ code: "REF_NOT_FOUND" }) }), skillTool(dot)]
   const dTools = [{ name: "readReviewNote", description: "read note", parameters: { type: "object", properties: {} }, execute: async () => ({ code: "OK" }) }]
 
-  const runOne = async (sessionId: string, role: "router" | "worker" | "dreamer", prompt: string, resources: string | undefined, tools: typeof dTools) => {
+  const runOne = async (sessionId: string, role: "router" | "worker" | "dreamer", prompt: string, resources: string | undefined, tools: AgentSpec["tools"]) => {
     const agent = await loop.create({ sessionId, role, cwd: dot, prompt, resources, tools })
     try { await agent.send(sessionId, "输入", "queue"); assert.equal((await agent.idle()).ok, true) }
     finally { await agent.dispose() }
@@ -513,7 +531,7 @@ test("DSH 原生上下文剥离、按角色工具筛选与预设注册", async t
   }
   assert.ok(!dReq.messages.some(m => messageText(m).includes("<hnu-context")), "Dreamer 不注入上下文槽位")
   const names = (req: GenerateOptions) => (req.tools ?? []).map(tool => tool.name).sort()
-  assert.deepEqual(names(rReq), ["attachToTicket", "createTicket", "read", "readCandidateTickets", "readPackage", "readRawInBatch", "recordNotification", "skill"].sort())
+  assert.deepEqual(names(rReq), ["attachToTicket", "createTicket", "extendReview", "read", "readCandidateTickets", "readPackage", "readRawInBatch", "recordNotification", "skill"].sort())
   assert.ok(names(wReq).includes("bash") && names(wReq).includes("write") && names(wReq).includes("publishConfirmedNote"))
   const noteSchema = JSON.stringify((wReq.tools ?? []).find(tool => tool.name === "publishConfirmedNote"))
   assert.doesNotMatch(noteSchema, /当次具体值|筛选过程|旧规则|对照/)

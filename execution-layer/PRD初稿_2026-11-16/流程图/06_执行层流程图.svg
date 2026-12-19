@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
-<svg xmlns="http://www.w3.org/2000/svg" width="3400" height="5832" viewBox="0 0 3400 5832" id="hnu-execution-boundary" data-graph-schema="hnu-flow-graph/1" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="3400" height="6632" viewBox="0 0 3400 6632" id="hnu-execution-boundary" data-graph-schema="hnu-flow-graph/1" role="img" aria-labelledby="title desc">
   <title id="title">06 HNU Super Agent 执行层流程图</title>
-  <desc id="desc">执行层输入输出、DSH 基础工具、工单提交、回执及调用方分配的 ID。所有连线均有明确对象与端口。</desc>
+  <desc id="desc">看门狗按轮整批唤醒长期 Router；Router 逐包查证、按组决定、异步询问。Worker 先融合后办理。图末列出接管、分流和融合交付示例。</desc>
   <metadata id="hnu-graph">{
   "schema": "hnu-flow-graph/1",
   "title": "06 执行层流程图",
@@ -12,7 +12,7 @@
       0,
       0,
       3400,
-      5832
+      6632
     ]
   },
   "nodes": [
@@ -139,6 +139,9 @@
       "parent": "inputs",
       "labelMember": "message-label",
       "exampleIds": [
+        "batch_signal",
+        "batch_ack",
+        "batch_replay",
         "signal",
         "ack",
         "package_raw_q",
@@ -196,7 +199,7 @@
     },
     {
       "id": "candidates",
-      "label": "工单合并匹配检索",
+      "label": "先分组，再核对候选",
       "type": "input",
       "parent": "inputs",
       "members": [
@@ -320,7 +323,26 @@
         "router-6",
         "router-7",
         "router-8",
-        "router-9"
+        "router-9",
+        "handoff-router_binding-1",
+        "handoff-router_binding-2",
+        "handoff-router_binding-3",
+        "handoff-router_binding-4",
+        "handoff-router_binding-5",
+        "handoff-router_binding-6",
+        "handoff-router_binding-7",
+        "handoff-router_binding-8",
+        "handoff-router_binding-9",
+        "handoff-router_binding-10",
+        "handoff-router_binding-11",
+        "handoff-create_ticket-1",
+        "handoff-ticket_created-1",
+        "handoff-attach_ticket-1",
+        "handoff-open_review-1",
+        "handoff-open_review-2",
+        "handoff-open_review-3",
+        "handoff-open_review-4",
+        "handoff-extend_review-1"
       ],
       "ports": [
         "in-message-in",
@@ -345,12 +367,20 @@
         "readCandidateTickets",
         "createTicket",
         "attachToTicket",
-        "recordNotification"
+        "recordNotification",
+        "extendReview"
       ],
       "exampleIds": [
         "router_binding",
+        "router_answer",
         "create_ticket",
         "ticket_created",
+        "attach_ticket",
+        "attached",
+        "open_review",
+        "review_opened",
+        "extend_review",
+        "review_extended",
         "router_delivery"
       ]
     },
@@ -377,7 +407,19 @@
         "worker-10",
         "worker-11",
         "worker-12",
-        "worker-13"
+        "worker-13",
+        "handoff-worker_binding-1",
+        "handoff-worker_binding-2",
+        "handoff-worker_binding-3",
+        "handoff-worker_binding-4",
+        "handoff-worker_binding-5",
+        "handoff-worker_binding-6",
+        "handoff-worker_binding-7",
+        "handoff-worker_binding-8",
+        "handoff-worker_attach_input-1",
+        "handoff-worker_attach_input-2",
+        "handoff-worker_attach_input-3",
+        "handoff-fuse_more-1"
       ],
       "ports": [
         "in-worker-evidence-in",
@@ -405,6 +447,7 @@
         "readRawInBatch",
         "readNoteWithEvidence",
         "askDownloadFile",
+        "fusePackages",
         "appendTicketNote",
         "publishResult",
         "mergeTickets",
@@ -413,7 +456,8 @@
       "exampleIds": [
         "worker_binding",
         "worker_attach_input",
-        "append_input",
+        "fuse_first",
+        "fuse_more",
         "merge_tickets",
         "tickets_merged"
       ]
@@ -456,10 +500,11 @@
       "exampleIds": [
         "header",
         "ticket_create",
-        "ticket_created",
+        "fuse_first",
+        "fuse_more",
+        "fused_ok",
         "merge_in",
         "merge_out",
-        "create_ticket",
         "merge_tickets",
         "tickets_merged"
       ]
@@ -599,6 +644,8 @@
       "parent": "outputs",
       "labelMember": "notices-label",
       "exampleIds": [
+        "open_review",
+        "extend_review",
         "download_notice",
         "download_saved",
         "pending_filter",
@@ -719,7 +766,7 @@
       "x": 1148,
       "y": 448,
       "direction": "out",
-      "label": "看门狗交付包 ID，宿主保存待办后回执。Router 凭该 ID 一次读取包内原文。"
+      "label": "看门狗后续每 5 秒整批投递，兼容旧单包。原序全量回执，重叠仅派新包。宿主不设定时器，queue 串行交付长期 Router。"
     },
     {
       "id": "in-message-in",
@@ -727,7 +774,7 @@
       "x": 1360,
       "y": 448,
       "direction": "in",
-      "label": "看门狗交付包 ID，宿主保存待办后回执。Router 凭该 ID 一次读取包内原文。"
+      "label": "看门狗后续每 5 秒整批投递，兼容旧单包。原序全量回执，重叠仅派新包。宿主不设定时器，queue 串行交付长期 Router。"
     },
     {
       "id": "in-worker-evidence-out",
@@ -815,7 +862,7 @@
       "x": 1480,
       "y": 815,
       "direction": "out",
-      "label": "建单成功后，宿主交付本单路径、Worker Session ID 和首个包引用。"
+      "label": "按首包预定 ID 后，每组向固定 Worker 交付一次全部有序引用。"
     },
     {
       "id": "router-dispatch-in",
@@ -823,7 +870,7 @@
       "x": 1480,
       "y": 2112,
       "direction": "in",
-      "label": "建单成功后，宿主交付本单路径、Worker Session ID 和首个包引用。"
+      "label": "按首包预定 ID 后，每组向固定 Worker 交付一次全部有序引用。"
     },
     {
       "id": "router-existing-out",
@@ -831,7 +878,7 @@
       "x": 1848,
       "y": 815,
       "direction": "out",
-      "label": "Router 把目标工单 ID 和新包引用交给对应 Worker 的补充入口。"
+      "label": "attachToTicket 按组选择目标，宿主保存关联，不预写 input。"
     },
     {
       "id": "router-existing-in",
@@ -839,7 +886,7 @@
       "x": 1848,
       "y": 1956,
       "direction": "in",
-      "label": "Router 把目标工单 ID 和新包引用交给对应 Worker 的补充入口。"
+      "label": "attachToTicket 按组选择目标，宿主保存关联，不预写 input。"
     },
     {
       "id": "router-ticket-out",
@@ -847,7 +894,7 @@
       "x": 1980,
       "y": 815,
       "direction": "out",
-      "label": "新建分支调用 createTicket。写入工单头与首节点后返回工单 ID。"
+      "label": "createTicket 仅预定首包派生的工单 ID；Worker 首次融合前不落盘。"
     },
     {
       "id": "router-ticket-in",
@@ -855,7 +902,7 @@
       "x": 1960,
       "y": 3846,
       "direction": "in",
-      "label": "新建分支调用 createTicket。写入工单头与首节点后返回工单 ID。"
+      "label": "createTicket 仅预定首包派生的工单 ID；Worker 首次融合前不落盘。"
     },
     {
       "id": "steer-worker-out",
@@ -863,7 +910,7 @@
       "x": 1848,
       "y": 2020,
       "direction": "out",
-      "label": "宿主登记归入包的 input，再从 steer 派工。用户指定两单合并时投递原操作。"
+      "label": "归入整组经 steer 交付，Worker 先逐包读取再融合；用户手动合并仍交付原操作。"
     },
     {
       "id": "steer-worker-in",
@@ -871,7 +918,7 @@
       "x": 1848,
       "y": 2112,
       "direction": "in",
-      "label": "宿主登记归入包的 input，再从 steer 派工。用户指定两单合并时投递原操作。"
+      "label": "归入整组经 steer 交付，Worker 先逐包读取再融合；用户手动合并仍交付原操作。"
     },
     {
       "id": "worker-ticket-out",
@@ -879,7 +926,7 @@
       "x": 1620,
       "y": 2778,
       "direction": "out",
-      "label": "Worker 用 appendTicketNote 追加本单节点，用 mergeTickets 合并两张指定工单并取得目标单 ID。"
+      "label": "Worker 先 fusePackages，首组写头与引用全组及 Router 会话的首需求，后续每组写一个 input。手动合并仍用 mergeTickets。"
     },
     {
       "id": "worker-ticket-in",
@@ -887,7 +934,7 @@
       "x": 1620,
       "y": 3846,
       "direction": "in",
-      "label": "Worker 用 appendTicketNote 追加本单节点，用 mergeTickets 合并两张指定工单并取得目标单 ID。"
+      "label": "Worker 先 fusePackages，首组写头与引用全组及 Router 会话的首需求，后续每组写一个 input。手动合并仍用 mergeTickets。"
     },
     {
       "id": "out-router-session-out",
@@ -895,7 +942,7 @@
       "x": 2040,
       "y": 453,
       "direction": "out",
-      "label": "DSH 追加 Router 的原生事件。宿主确认本轮轨迹已保存前须完成 flush。"
+      "label": "每个 superdot 复用一个 Router Session，DSH 原生压缩并持久化事件。"
     },
     {
       "id": "out-router-session-in",
@@ -903,7 +950,7 @@
       "x": 2252,
       "y": 453,
       "direction": "in",
-      "label": "DSH 追加 Router 的原生事件。宿主确认本轮轨迹已保存前须完成 flush。"
+      "label": "每个 superdot 复用一个 Router Session，DSH 原生压缩并持久化事件。"
     },
     {
       "id": "out-worker-session-out",
@@ -927,7 +974,7 @@
       "x": 2040,
       "y": 640,
       "direction": "out",
-      "label": "Router 以自己的来源发布问题或故障。前端查询 pending 通知并持续展示。"
+      "label": "初分组后按事项异步发 ROUTE_REVIEW，宿主自动编号，对外引用首包。extendReview 可追加新包，不阻塞后续判断。"
     },
     {
       "id": "out-router-notify-in",
@@ -935,7 +982,7 @@
       "x": 2252,
       "y": 2185,
       "direction": "in",
-      "label": "Router 以自己的来源发布问题或故障。前端查询 pending 通知并持续展示。"
+      "label": "初分组后按事项异步发 ROUTE_REVIEW，宿主自动编号，对外引用首包。extendReview 可追加新包，不阻塞后续判断。"
     },
     {
       "id": "out-worker-notify-out",
@@ -991,7 +1038,7 @@
       "x": 1148,
       "y": 3670,
       "direction": "out",
-      "label": "每个包先查全部可见简述，再读命中工单详情，然后判断新建、归入或请用户确认。"
+      "label": "读完新包并初分组后查候选。按需 read 已写工单；pending:true 仅沿 package_refs 读包。"
     },
     {
       "id": "in-candidates-router-in",
@@ -999,7 +1046,7 @@
       "x": 1360,
       "y": 752,
       "direction": "in",
-      "label": "每个包先查全部可见简述，再读命中工单详情，然后判断新建、归入或请用户确认。"
+      "label": "读完新包并初分组后查候选。按需 read 已写工单；pending:true 仅沿 package_refs 读包。"
     },
     {
       "id": "notice-receipt-router-out",
@@ -1007,7 +1054,7 @@
       "x": 2252,
       "y": 2116,
       "direction": "out",
-      "label": "通知存储保存用户答复后送回原 Router，宿主按 notification_id 找回待判断的包。"
+      "label": "宿主按通知号取整组，直接处理有效目标或 ignore；仅需复判的答复带 notification 排入原会话。"
     },
     {
       "id": "notice-receipt-router-in",
@@ -1015,7 +1062,7 @@
       "x": 2040,
       "y": 548,
       "direction": "in",
-      "label": "通知存储保存用户答复后送回原 Router，宿主按 notification_id 找回待判断的包。"
+      "label": "宿主按通知号取整组，直接处理有效目标或 ignore；仅需复判的答复带 notification 排入原会话。"
     },
     {
       "id": "notice-receipt-worker-out",
@@ -1042,7 +1089,7 @@
       "sourcePort": "in-message-out",
       "targetPort": "in-message-in",
       "directed": true,
-      "relation": "看门狗交付包 ID，宿主保存待办后回执。Router 凭该 ID 一次读取包内原文。",
+      "relation": "看门狗后续每 5 秒整批投递，兼容旧单包。原序全量回执，重叠仅派新包。宿主不设定时器，queue 串行交付长期 Router。",
       "marker": "arrow-role-message",
       "colorRole": "message",
       "boundary": "external",
@@ -1116,11 +1163,12 @@
       "target": "router",
       "targetPort": "in-candidates-router-in",
       "directed": true,
-      "relation": "每个包先查全部可见简述，再读命中工单详情，然后判断新建、归入或请用户确认。",
+      "relation": "读完新包并初分组后查候选。按需 read 已写工单；pending:true 仅沿 package_refs 读包。",
       "marker": "arrow-role-ticket",
       "colorRole": "ticket",
       "boundary": "external",
       "api": [
+        "readPackage",
         "readCandidateTickets",
         "read"
       ]
@@ -1175,7 +1223,7 @@
       "sourcePort": "router-dispatch-out",
       "targetPort": "router-dispatch-in",
       "directed": true,
-      "relation": "建单成功后，宿主交付本单路径、Worker Session ID 和首个包引用。",
+      "relation": "按首包预定 ID 后，每组向固定 Worker 交付一次全部有序引用。",
       "marker": "arrow-role-router",
       "colorRole": "router",
       "boundary": "internal",
@@ -1188,7 +1236,7 @@
       "sourcePort": "router-existing-out",
       "targetPort": "router-existing-in",
       "directed": true,
-      "relation": "Router 把目标工单 ID 和新包引用交给对应 Worker 的补充入口。",
+      "relation": "attachToTicket 按组选择目标，宿主保存关联，不预写 input。",
       "marker": "arrow-role-router",
       "colorRole": "router",
       "boundary": "internal",
@@ -1197,6 +1245,7 @@
       ],
       "inputExample": "router_delivery",
       "api": [
+        "attachToTicket",
         "routerPackageDelivery"
       ]
     },
@@ -1207,7 +1256,7 @@
       "sourcePort": "router-ticket-out",
       "targetPort": "router-ticket-in",
       "directed": true,
-      "relation": "新建分支调用 createTicket。写入工单头与首节点后返回工单 ID。",
+      "relation": "createTicket 仅预定首包派生的工单 ID；Worker 首次融合前不落盘。",
       "marker": "arrow-role-router",
       "colorRole": "router",
       "boundary": "internal",
@@ -1222,7 +1271,7 @@
       "sourcePort": "steer-worker-out",
       "targetPort": "steer-worker-in",
       "directed": true,
-      "relation": "宿主登记归入包的 input，再从 steer 派工。用户指定两单合并时投递原操作。",
+      "relation": "归入整组经 steer 交付，Worker 先逐包读取再融合；用户手动合并仍交付原操作。",
       "marker": "arrow-role-steer",
       "colorRole": "steer",
       "boundary": "internal",
@@ -1240,11 +1289,12 @@
       "sourcePort": "worker-ticket-out",
       "targetPort": "worker-ticket-in",
       "directed": true,
-      "relation": "Worker 用 appendTicketNote 追加本单节点，用 mergeTickets 合并两张指定工单并取得目标单 ID。",
+      "relation": "Worker 先 fusePackages，首组写头与引用全组及 Router 会话的首需求，后续每组写一个 input。手动合并仍用 mergeTickets。",
       "marker": "arrow-role-worker",
       "colorRole": "worker",
       "boundary": "internal",
       "api": [
+        "fusePackages",
         "appendTicketNote",
         "mergeTickets"
       ]
@@ -1256,7 +1306,7 @@
       "sourcePort": "out-router-session-out",
       "targetPort": "out-router-session-in",
       "directed": true,
-      "relation": "DSH 追加 Router 的原生事件。宿主确认本轮轨迹已保存前须完成 flush。",
+      "relation": "每个 superdot 复用一个 Router Session，DSH 原生压缩并持久化事件。",
       "marker": "arrow-role-router",
       "colorRole": "router",
       "boundary": "external",
@@ -1286,11 +1336,12 @@
       "sourcePort": "out-router-notify-out",
       "targetPort": "out-router-notify-in",
       "directed": true,
-      "relation": "Router 以自己的来源发布问题或故障。前端查询 pending 通知并持续展示。",
+      "relation": "初分组后按事项异步发 ROUTE_REVIEW，宿主自动编号，对外引用首包。extendReview 可追加新包，不阻塞后续判断。",
       "marker": "arrow-role-router",
       "colorRole": "router",
       "boundary": "external",
       "api": [
+        "extendReview",
         "recordNotification",
         "listNotifications"
       ]
@@ -1307,7 +1358,7 @@
       "colorRole": "worker",
       "boundary": "external",
       "api": [
-        "recordNotification",
+        "notificationStore",
         "listNotifications"
       ]
     },
@@ -1318,7 +1369,7 @@
       "target": "router",
       "targetPort": "notice-receipt-router-in",
       "directed": true,
-      "relation": "通知存储保存用户答复后送回原 Router，宿主按 notification_id 找回待判断的包。",
+      "relation": "宿主按通知号取整组，直接处理有效目标或 ignore；仅需复判的答复带 notification 排入原会话。",
       "marker": "arrow-role-notices",
       "colorRole": "notices",
       "boundary": "external",
@@ -1370,7 +1421,7 @@
       "colorRole": "ticket",
       "boundary": "external",
       "api": [
-        "createTicket",
+        "fusePackages",
         "appendTicketNote",
         "mergeTickets",
         "ticketView"
@@ -1458,9 +1509,9 @@
       "height": 576
     }
   },
-  "scope": "胡帆负责从唤醒后的解析、判断和工具调用开始，到 Worker、工单交互及本侧读写。",
+  "scope": "执行宿主从持久接管开始，负责队列、Router、Worker、工单及回执；每 5 秒主动整批投递待消息层配套。",
   "contract": {
-    "status": "执行层接口草案。readPackage 按包 ID 直接回原文，读写资料复用 DSH。工单与按引用回查复用 DSSA 的接口组织，并适配 HNU 节点及消息包。",
+    "status": "执行层接入契约；消息层看门狗尚需按轮投递。单包兼容，批次与语义分组独立，长期 Router 判断，Worker 融合并办理。",
     "implementationLanguage": "TypeScript",
     "schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1536,26 +1587,24 @@
           "additionalProperties": false
         },
         "NotifyRequest": {
-          "$ref": "#/$defs/PackageRefInput"
+          "oneOf": [
+            {
+              "$ref": "#/$defs/SingleNotifyRequest"
+            },
+            {
+              "$ref": "#/$defs/BatchNotifyRequest"
+            }
+          ]
         },
         "NotifyReceipt": {
-          "type": "object",
-          "properties": {
-            "code": {
-              "enum": [
-                "OK",
-                "REPLAYED"
-              ]
+          "oneOf": [
+            {
+              "$ref": "#/$defs/SingleNotifyReceipt"
             },
-            "package_ref": {
-              "$ref": "#/$defs/Ref"
+            {
+              "$ref": "#/$defs/BatchNotifyReceipt"
             }
-          },
-          "required": [
-            "code",
-            "package_ref"
-          ],
-          "additionalProperties": false
+          ]
         },
         "SteerRequest": {
           "oneOf": [
@@ -1883,40 +1932,12 @@
           "additionalProperties": false
         },
         "Candidate": {
-          "type": "object",
-          "properties": {
-            "ticket_id": {
-              "type": "string",
-              "minLength": 1,
-              "pattern": "\\S"
-            },
-            "title": {
-              "type": "string",
-              "minLength": 1,
-              "pattern": "\\S"
-            },
-            "description": {
-              "$ref": "#/$defs/Description"
-            }
-          },
-          "required": [
-            "ticket_id",
-            "title",
-            "description"
-          ],
-          "additionalProperties": false,
-          "allOf": [
+          "oneOf": [
             {
-              "description": "目录只收录原工单 description.visible == 1 的条目。",
-              "properties": {
-                "description": {
-                  "properties": {
-                    "visible": {
-                      "const": 1
-                    }
-                  }
-                }
-              }
+              "$ref": "#/$defs/VisibleCandidate"
+            },
+            {
+              "$ref": "#/$defs/PendingCandidate"
             }
           ]
         },
@@ -2542,7 +2563,13 @@
             "code": {
               "const": "OK"
             },
-            "next_offset": { "type": ["integer", "null"], "minimum": 0 },
+            "next_offset": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            },
             "items": {
               "type": "array",
               "items": {
@@ -2916,7 +2943,13 @@
             "code": {
               "const": "OK"
             },
-            "next_offset": { "type": ["integer", "null"], "minimum": 0 },
+            "next_offset": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            },
             "items": {
               "type": "array",
               "items": {
@@ -3648,7 +3681,7 @@
           "items": {
             "$ref": "#/$defs/Candidate"
           },
-          "description": "按 description.visible == 1 筛选当前可见工单，一张工单返回一项。空结果为 []。"
+          "description": "可见工单和已派未写单的候选；未落盘者仅沿包引用核实。"
         },
         "NotificationOrigin": {
           "type": "string",
@@ -3694,22 +3727,41 @@
         "TicketListQuery": {
           "type": "object",
           "properties": {
-            "limit": { "type": "integer", "minimum": 1 },
-            "offset": { "type": "integer", "minimum": 0, "default": 0 }
+            "limit": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
           },
-          "dependentRequired": { "offset": ["limit"] },
+          "dependentRequired": {
+            "offset": [
+              "limit"
+            ]
+          },
           "additionalProperties": false
         },
         "NotificationQuery": {
           "type": "object",
           "properties": {
-            "limit": { "$ref": "#/$defs/TicketListQuery/properties/limit" },
-            "offset": { "$ref": "#/$defs/TicketListQuery/properties/offset" },
+            "limit": {
+              "$ref": "#/$defs/TicketListQuery/properties/limit"
+            },
+            "offset": {
+              "$ref": "#/$defs/TicketListQuery/properties/offset"
+            },
             "state": {
               "$ref": "#/$defs/NotificationState"
             }
           },
-          "dependentRequired": { "offset": ["limit"] },
+          "dependentRequired": {
+            "offset": [
+              "limit"
+            ]
+          },
           "additionalProperties": false,
           "description": "不传 state 返回全部。前台固定查询 pending。"
         },
@@ -3878,7 +3930,8 @@
           "required": [
             "package_ref"
           ],
-          "additionalProperties": false
+          "additionalProperties": false,
+          "description": "旧单包请求的引用形状；新 Worker 投递使用 WorkerInput 的 package 分支。"
         },
         "TicketCreated": {
           "type": "object",
@@ -3896,7 +3949,8 @@
             "code",
             "ticket_id"
           ],
-          "additionalProperties": false
+          "additionalProperties": false,
+          "description": "历史单包回执，非新 createTicket 的决定回执。"
         },
         "NoteSaved": {
           "type": "object",
@@ -3938,7 +3992,10 @@
         "RouterBinding": {
           "type": "object",
           "properties": {
-            "package_id": {
+            "kind": {
+              "const": "package_batch"
+            },
+            "batch_id": {
               "type": "string",
               "minLength": 1,
               "pattern": "\\S"
@@ -3953,19 +4010,55 @@
               "minLength": 1,
               "pattern": "\\S"
             },
-            "new_ticket_id": {
-              "type": "string",
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"
+            "package_refs": {
+              "$ref": "#/$defs/PackageRefs"
+            },
+            "pending_reviews": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/PendingReview"
+              }
             },
             "notification": {
-              "$ref": "#/$defs/NotificationReplyInput"
+              "type": "object",
+              "properties": {
+                "notification_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "\\S"
+                },
+                "code": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "\\S"
+                },
+                "content": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "\\S"
+                },
+                "answer": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "\\S"
+                }
+              },
+              "required": [
+                "notification_id",
+                "code",
+                "content",
+                "answer"
+              ],
+              "additionalProperties": false
             }
           },
           "required": [
-            "package_id",
+            "kind",
+            "batch_id",
             "session_id",
             "superdot",
-            "new_ticket_id"
+            "package_refs",
+            "pending_reviews"
           ],
           "additionalProperties": false
         },
@@ -4238,14 +4331,19 @@
                   "type": "string",
                   "minLength": 1,
                   "pattern": "\\S"
+                },
+                "package_refs": {
+                  "$ref": "#/$defs/PackageRefs"
                 }
               },
               "required": [
                 "kind",
                 "package_ref",
-                "input_node_id"
+                "input_node_id",
+                "package_refs"
               ],
-              "additionalProperties": false
+              "additionalProperties": false,
+              "description": "新交付包含完整有序引用与指向首包的 package_ref；input_node_id 沿用首包规则。历史单包在读取时兼容。"
             },
             {
               "type": "object",
@@ -4338,37 +4436,12 @@
         "CreateTicketArgs": {
           "type": "object",
           "properties": {
-            "package_id": {
-              "type": "string",
-              "minLength": 1,
-              "pattern": "\\S"
-            },
-            "ticket_id": {
-              "type": "string",
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"
-            },
-            "title": {
-              "type": "string",
-              "minLength": 1,
-              "pattern": "\\S"
-            },
-            "description": {
-              "type": "string",
-              "minLength": 1,
-              "pattern": "\\S"
-            },
-            "requirement": {
-              "type": "string",
-              "minLength": 1,
-              "pattern": "\\S"
+            "package_ids": {
+              "$ref": "#/$defs/PackageIds"
             }
           },
           "required": [
-            "package_id",
-            "ticket_id",
-            "title",
-            "description",
-            "requirement"
+            "package_ids"
           ],
           "additionalProperties": false
         },
@@ -4532,15 +4605,333 @@
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"
             },
+            "package_refs": {
+              "$ref": "#/$defs/PackageRefs"
+            },
             "package_ref": {
               "$ref": "#/$defs/Ref"
             }
           },
           "required": [
             "ticket_id",
+            "package_refs",
+            "package_ref"
+          ],
+          "additionalProperties": false,
+          "description": "组交付，package_ref 等于 package_refs[0]。"
+        },
+        "PackageRefs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Ref"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "PackageIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "SingleNotifyRequest": {
+          "$ref": "#/$defs/PackageRefInput"
+        },
+        "BatchNotifyRequest": {
+          "type": "object",
+          "properties": {
+            "batch_id": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "package_refs": {
+              "$ref": "#/$defs/PackageRefs"
+            }
+          },
+          "required": [
+            "batch_id",
+            "package_refs"
+          ],
+          "additionalProperties": false
+        },
+        "SingleNotifyReceipt": {
+          "type": "object",
+          "properties": {
+            "code": {
+              "enum": [
+                "OK",
+                "REPLAYED"
+              ]
+            },
+            "package_ref": {
+              "$ref": "#/$defs/Ref"
+            }
+          },
+          "required": [
+            "code",
             "package_ref"
           ],
           "additionalProperties": false
+        },
+        "BatchNotifyReceipt": {
+          "type": "object",
+          "properties": {
+            "code": {
+              "enum": [
+                "OK",
+                "REPLAYED"
+              ]
+            },
+            "batch_id": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "package_refs": {
+              "$ref": "#/$defs/PackageRefs"
+            }
+          },
+          "required": [
+            "code",
+            "batch_id",
+            "package_refs"
+          ],
+          "additionalProperties": false
+        },
+        "PendingReview": {
+          "type": "object",
+          "properties": {
+            "notification_id": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "package_refs": {
+              "$ref": "#/$defs/PackageRefs"
+            },
+            "content": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "options": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/NotificationOption"
+              },
+              "minItems": 1
+            }
+          },
+          "required": [
+            "notification_id",
+            "package_refs",
+            "content",
+            "options"
+          ],
+          "additionalProperties": false
+        },
+        "VisibleCandidate": {
+          "type": "object",
+          "properties": {
+            "ticket_id": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "description": {
+              "$ref": "#/$defs/Description"
+            }
+          },
+          "required": [
+            "ticket_id",
+            "title",
+            "description"
+          ],
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "description": "目录只收录原工单 description.visible == 1 的条目。",
+              "properties": {
+                "description": {
+                  "properties": {
+                    "visible": {
+                      "const": 1
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "PendingCandidate": {
+          "type": "object",
+          "properties": {
+            "ticket_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"
+            },
+            "pending": {
+              "const": true
+            },
+            "package_refs": {
+              "$ref": "#/$defs/PackageRefs"
+            }
+          },
+          "required": [
+            "ticket_id",
+            "pending",
+            "package_refs"
+          ],
+          "additionalProperties": false
+        },
+        "AttachToTicketArgs": {
+          "type": "object",
+          "properties": {
+            "package_ids": {
+              "$ref": "#/$defs/PackageIds"
+            },
+            "ticket_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"
+            }
+          },
+          "required": [
+            "package_ids",
+            "ticket_id"
+          ],
+          "additionalProperties": false
+        },
+        "RouteReviewArgs": {
+          "type": "object",
+          "properties": {
+            "package_ids": {
+              "$ref": "#/$defs/PackageIds"
+            },
+            "content": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "options": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/NotificationOption"
+              },
+              "minItems": 1
+            }
+          },
+          "required": [
+            "package_ids",
+            "content",
+            "options"
+          ],
+          "additionalProperties": false
+        },
+        "ExtendReviewArgs": {
+          "type": "object",
+          "properties": {
+            "package_ids": {
+              "$ref": "#/$defs/PackageIds"
+            },
+            "notification_id": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            }
+          },
+          "required": [
+            "package_ids",
+            "notification_id"
+          ],
+          "additionalProperties": false
+        },
+        "RouteDecisionReceipt": {
+          "type": "object",
+          "properties": {
+            "code": {
+              "enum": [
+                "OK",
+                "REPLAYED"
+              ]
+            },
+            "ticket_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"
+            },
+            "notification_id": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "remaining": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S"
+              },
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "code",
+            "remaining"
+          ],
+          "additionalProperties": false
+        },
+        "FusePackagesArgs": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "title": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "\\S"
+                },
+                "description": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "\\S"
+                },
+                "requirement": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "\\S"
+                }
+              },
+              "required": [
+                "title",
+                "description",
+                "requirement"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "requirement": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "\\S"
+                }
+              },
+              "required": [
+                "requirement"
+              ],
+              "additionalProperties": false
+            }
+          ]
         }
       }
     },
@@ -4587,7 +4978,7 @@
             "result": "follow_batch"
           }
         ],
-        "rules": "按 package_id 查已提交包，在消息存储内部展开所选原件。一次返回 RawRecord[] 与缺失原件引用，排序和去重沿用 readRawInBatch。包不存在回 REF_NOT_FOUND。Worker 读取范围由宿主按当前工单及已并入工单的引用校验。"
+        "rules": "每次按一个 package_id 读取整包。Router 逐一读完本批新包，按需回查候选和未决卡的包；Worker 在融合前逐一按本组 package_refs 读包，旧单可沿原包引用回查。记录按发送时间排列，缺失项单列。 排序、去重沿用 readRawInBatch；包不存在回 REF_NOT_FOUND。宿主限制 Worker 仅可读取当前派工组、本单及已并入工单引用的包。"
       },
       "readRawInBatch": {
         "scope": "database",
@@ -4640,7 +5031,7 @@
             "result": "file_record_batch"
           }
         ],
-        "rules": "已经持有一条或一组原始记录 ref.id 时查询。文字和文件一次批读。按发送时刻排序，同一时刻沿输入首次出现顺序，缺项单列。Worker 读取范围由宿主按当前工单及已并入工单的引用校验。"
+        "rules": "已经持有一条或一组原始记录 ref.id 时查询。文字和文件一次批读。按发送时刻排序，同一时刻沿输入首次出现顺序，缺项单列。Worker 读取范围由宿主按本组派工引用、当前工单及已并入工单的引用校验。"
       },
       "readCandidateTickets": {
         "scope": "database",
@@ -4662,7 +5053,7 @@
           "index",
           "empty_candidates"
         ],
-        "rules": "每个包先读原文，调用本工具取全部可见简述，再读匹配工单详情，最后决定新建、归入或请用户确认。",
+        "rules": "本批新包全部读完、初步分组后查询。返回可见工单及已派未落盘组；相关工单按需 read，pending:true 只沿 package_refs 逐一 readPackage。",
         "filter": {
           "field": "description.visible",
           "operator": "==",
@@ -4730,10 +5121,20 @@
           "signal",
           "ack",
           "replay",
+          "batch_signal",
+          "batch_ack",
+          "batch_replay",
+          "one_in_batch",
           "unknown"
         ],
-        "rules": "先按 package_ref.id 持久接管。首次提交返回 200 OK，同包重投返回 200 REPLAYED，两者均带原 package_ref。看门狗核对返回码和包引用后出队。提交失败返回 503，回执未知则沿用原包重投。 执行侧宿主在同次提交中保存接管记录和待办，避免并发重投派工两次。",
-        "scope": "service"
+        "rules": "旧 package_ref 请求与回执不变。看门狗后续每 5 秒整批主动提交。批号非空、数组至少一项且按 ID 去重校验，重复项回 400。同号同序同内容回 REPLAYED，同号异序或异内容回 409。回显全量有序引用，跨请求仅派新包，全部重叠不唤醒。持久化后确认，失败 503 或回执未知时原样重投；执行层无合批定时器。 批次与单包请求互斥；新批成功回 HTTP 200 并带 code、batch_id、package_refs，旧单包只回 code 和 package_ref。",
+        "scope": "service",
+        "errorCodes": [
+          "INVALID_INPUT",
+          "CONFLICT",
+          "STORE_UNAVAILABLE",
+          "AUTHORIZATION_REQUIRED"
+        ]
       },
       "steer": {
         "method": "POST",
@@ -4775,47 +5176,33 @@
       "recordNotification": {
         "method": "tool",
         "location": "recordNotification",
-        "caller": "已登记的发起方，如 router、worker、Dreamer、DataBase",
-        "receiver": "通知存储",
-        "request": "Notification",
-        "response": "NotificationReceipt",
-        "examples": [
-          "notice",
-          "notice_bad",
-          "notice_ack",
-          "download_notice",
-          "download_saved",
-          "question",
-          "dreamer_notice",
-          "database_notice",
-          "open_question"
-        ],
-        "rules": "发起方在调用前分配 notification_id，用同一值关联等待事项与回执。通知存储按该 ID 去重。首次为 pending。相同请求重投回 REPLAYED，保持当前处理状态。同一 ID 内容不同回 CONFLICT。",
-        "scope": "host-tool",
+        "caller": "Router",
         "parameters": [
-          "origin",
-          "code",
+          "package_ids",
           "content",
-          "occurred_at",
-          "options",
-          "package_ref",
-          "ticket_id",
-          "session_id",
-          "node_id",
-          "state",
-          "notification_id"
+          "options"
         ],
+        "request": "RouteReviewArgs",
+        "response": "RouteDecisionReceipt",
+        "examples": [
+          "open_review",
+          "review_opened"
+        ],
+        "calls": [
+          {
+            "args": "open_review",
+            "result": "review_opened"
+          }
+        ],
+        "rules": "宿主按组自动编号，持久关联全部包并发布 ROUTE_REVIEW。对外只给首包 package_ref，继续处理 remaining，不阻塞。 宿主转换成 notificationStore 的 Notification；其他来源仍沿用原签名。",
+        "scope": "agent-tool",
+        "receiver": "执行宿主",
+        "service": "notificationStore",
         "failure": "StoreError",
         "errorCodes": [
           "INVALID_INPUT",
           "CONFLICT",
           "STORE_UNAVAILABLE"
-        ],
-        "calls": [
-          {
-            "args": "download_notice",
-            "result": "download_saved"
-          }
         ]
       },
       "listNotifications": {
@@ -4869,7 +5256,7 @@
           "origin_replay",
           "worker_download_input"
         ],
-        "rules": "持久接收原 notification_id 的处理结果与后续待办后确认。原等待记录提供 ticket_id、blocked_node_id 及文件引用；发给 Agent 的输入见 WorkerInput 或 RouterBinding。",
+        "rules": "按 notification_id 持久接收并去重。ROUTE_REVIEW 以答复时关联的全部包为准；ignore 或指定有效目标由宿主直接处理整组，需复判时携 notification 排入长期会话。其他来源沿用原工单或通知关联。",
         "scope": "service"
       },
       "nativeSession": {
@@ -4888,7 +5275,7 @@
           "dsh_event",
           "dsh_result"
         ],
-        "rules": "每张工单一个 Worker Session，每个待判定的包一个 Router Session。从工单取出的字符串 ID 先用 DSH 的 SessionId(id) 转换。首次 createAgent，退出后 resume 原 Session，运行中直接交付。DSH 已调用写句柄 append(events)，seq 从 0 连续递增。宿主正常收尾等 flush 成功。历史用 open(id,\"read\")、handle.header 和 (await handle.read(offset,length)).events回查，最后 close。 Agent 查历史直接读取宿主发布的明文日志路径。",
+        "rules": "每张工单一个 Worker Session，每个 superdot 复用一个长期 Router Session，按 queue 串行接收批次和需复判的答复，使用 DSH 原生压缩。从工单取出的字符串 ID 先用 DSH 的 SessionId(id) 转换。首次 createAgent，退出后 resume 原 Session，运行中直接交付。DSH 已调用写句柄 append(events)，seq 从 0 连续递增。宿主正常收尾等 flush 成功。历史用 open(id,\"read\")、handle.header 和 (await handle.read(offset,length)).events回查，最后 close。 Agent 查历史直接读取宿主发布的明文日志路径。",
         "scope": "dsh",
         "operations": [
           "ctx.agentLoop.createAgent(ownerCtx, {sessionId})",
@@ -5067,16 +5454,12 @@
         "method": "tool",
         "location": "createTicket",
         "caller": "Router",
-        "receiver": "执行宿主／工单存储",
+        "receiver": "执行宿主",
         "parameters": [
-          "package_id",
-          "ticket_id",
-          "title",
-          "description",
-          "requirement"
+          "package_ids"
         ],
         "request": "CreateTicketArgs",
-        "response": "TicketWriteReceipt",
+        "response": "RouteDecisionReceipt",
         "failure": "StoreError",
         "errorCodes": [
           "INVALID_INPUT",
@@ -5084,13 +5467,11 @@
           "CONFLICT",
           "STORE_UNAVAILABLE"
         ],
-        "rules": "每个包先查可见候选并读命中工单，再作决定。只在新建分支调用。用 Router 已绑定的 ID 保存工单头与首个 requirement，设置可重试的投递。返回本次工单 ID。",
+        "rules": "Router 仅判断组；宿主以 key(\"ticket\", 首包id) 预定 newTicketId，保留待办，不写工单。 返回 remaining，即本轮仍需决定的包号数组。",
         "examples": [
           "create_ticket",
           "ticket_created",
-          "ticket_create_replayed",
-          "header",
-          "ticket_create"
+          "ticket_create_replayed"
         ],
         "calls": [
           {
@@ -5150,7 +5531,7 @@
           "CONFLICT",
           "STORE_UNAVAILABLE"
         ],
-        "rules": "用结构与工单节点一致的 node 追加 result、blocked 或 unblocked。宿主在 steer 前登记归入 input，使用同一 input_node_id 和包引用重投时返回 REPLAYED。宿主补 created_at，核对当前工单和引用，发布文件后追加。重复按工单与节点 ID 核对，复用未解卡点时返回 REPLAYED 和原 node_id。",
+        "rules": "用结构与工单节点一致的 node 追加 result、blocked 或 unblocked。新组通过 fusePackages 写入，旧会话以相同 input_node_id 和包引用重投时返回 REPLAYED。宿主补 created_at，核对当前工单和引用，发布文件后追加。重复按工单与节点 ID 核对，复用未解卡点时返回 REPLAYED 和原 node_id。",
         "examples": [
           "append_input",
           "append_result",
@@ -5223,14 +5604,162 @@
         "scope": "service",
         "method": "local",
         "location": "Router 选择目标 → 工单补充／反馈",
-        "caller": "Router",
+        "caller": "执行宿主",
         "receiver": "目标 Worker 的收件箱",
         "request": "RouterPackageDelivery",
-        "response": "宿主保存归入决定和派工记录，Router 结束；宿主登记输入后经 steer 交给目标 Worker",
-        "rules": "Router 用 attachToTicket 选择可见工单。用户从通知中明确选择仍可见的目标时，宿主直接采纳。宿主保存决定和派工记录。Router 无需等待 Worker。宿主按稳定 ID 登记带原包引用的 input，再经 steer 投递。",
+        "response": "按组交付 WorkerBinding.input；业务节点以 fusePackages 提交为准。",
+        "rules": "保存 Router 的分组决定后按目标派工，首包另存为 package_ref。归入经 steer 交付，先送到 Worker 再融合，不预写 input。",
         "examples": [
           "router_delivery",
           "worker_attach_input"
+        ]
+      },
+      "attachToTicket": {
+        "scope": "service",
+        "method": "tool",
+        "location": "attachToTicket",
+        "caller": "Router",
+        "receiver": "执行宿主",
+        "parameters": [
+          "package_ids",
+          "ticket_id"
+        ],
+        "request": "AttachToTicketArgs",
+        "response": "RouteDecisionReceipt",
+        "failure": "StoreError",
+        "errorCodes": [
+          "INVALID_INPUT",
+          "REF_NOT_FOUND",
+          "CONFLICT",
+          "STORE_UNAVAILABLE"
+        ],
+        "rules": "复核有效目标，按组交给本单 Worker，不预写节点。 返回 remaining，即本轮仍需决定的包号数组。",
+        "examples": [
+          "attach_ticket",
+          "attached"
+        ],
+        "calls": [
+          {
+            "args": "attach_ticket",
+            "result": "attached"
+          }
+        ]
+      },
+      "extendReview": {
+        "scope": "service",
+        "method": "tool",
+        "location": "extendReview",
+        "caller": "Router",
+        "receiver": "执行宿主",
+        "parameters": [
+          "package_ids",
+          "notification_id"
+        ],
+        "request": "ExtendReviewArgs",
+        "response": "RouteDecisionReceipt",
+        "failure": "StoreError",
+        "errorCodes": [
+          "INVALID_INPUT",
+          "REF_NOT_FOUND",
+          "CONFLICT",
+          "STORE_UNAVAILABLE"
+        ],
+        "rules": "向同一事项的未决卡加入本轮新包，不重复问或派工；处理后不能继续扩卡。 返回 remaining，即本轮仍需决定的包号数组。",
+        "examples": [
+          "extend_review",
+          "review_extended"
+        ],
+        "calls": [
+          {
+            "args": "extend_review",
+            "result": "review_extended"
+          }
+        ]
+      },
+      "fusePackages": {
+        "scope": "database",
+        "method": "tool",
+        "location": "fusePackages",
+        "caller": "Worker",
+        "receiver": "执行宿主",
+        "parameters": [
+          "title",
+          "description",
+          "requirement"
+        ],
+        "request": "FusePackagesArgs",
+        "response": "CommitAck",
+        "failure": "StoreError",
+        "errorCodes": [
+          "INVALID_INPUT",
+          "REF_NOT_FOUND",
+          "CONFLICT",
+          "STORE_UNAVAILABLE"
+        ],
+        "rules": "逐包读完再融合。首组同时传标题、简述、要求，宿主写头及引用全部包与 Router Session 的首需求；追加只传 requirement，写一个引用全组的 input。提交后才办理。",
+        "examples": [
+          "fuse_first",
+          "fused_ok",
+          "fuse_more",
+          "header",
+          "ticket_create",
+          "router_input"
+        ],
+        "calls": [
+          {
+            "args": "fuse_first",
+            "result": "fused_ok"
+          },
+          {
+            "args": "fuse_more",
+            "result": "fused_ok"
+          }
+        ]
+      },
+      "notificationStore": {
+        "method": "tool",
+        "location": "recordNotification",
+        "caller": "已登记的发起方，如 router、worker、Dreamer、DataBase",
+        "receiver": "通知存储",
+        "request": "Notification",
+        "response": "NotificationReceipt",
+        "examples": [
+          "notice",
+          "notice_bad",
+          "notice_ack",
+          "download_notice",
+          "download_saved",
+          "question",
+          "dreamer_notice",
+          "database_notice",
+          "open_question"
+        ],
+        "rules": "本接口为通知服务。Router 调用使用 recordNotification 的分组参数，宿主自动分配 notification_id 并转换为 Notification。其他来源按原发布契约提供编号。同号相同内容重放不重置已处理状态。 同号异内容回 CONFLICT。",
+        "scope": "host-tool",
+        "parameters": [
+          "origin",
+          "code",
+          "content",
+          "occurred_at",
+          "options",
+          "package_ref",
+          "ticket_id",
+          "session_id",
+          "node_id",
+          "state",
+          "notification_id"
+        ],
+        "failure": "StoreError",
+        "errorCodes": [
+          "INVALID_INPUT",
+          "CONFLICT",
+          "STORE_UNAVAILABLE"
+        ],
+        "calls": [
+          {
+            "args": "download_notice",
+            "result": "download_saved"
+          }
         ]
       }
     },
@@ -5373,7 +5902,7 @@
         "schema": "SessionLink",
         "data": {
           "kind": "session",
-          "id": "r-017",
+          "id": "r-demo",
           "role": "router"
         }
       },
@@ -5413,6 +5942,9 @@
           "package_refs": [
             {
               "id": "pkg-017"
+            },
+            {
+              "id": "pkg-020"
             }
           ],
           "note_refs": [],
@@ -5421,15 +5953,19 @@
               "node_id": "B/1",
               "created_at": "2026-11-17T20:30:02+08:00",
               "kind": "requirement",
-              "text": "请做志愿活动 PPT，以后这类 PPT 都按学校模板。",
+              "text": "按学校模板制作志愿活动 PPT，写明集合地点为体育馆北门。",
               "refs": [
                 {
                   "kind": "package",
                   "id": "pkg-017"
                 },
                 {
+                  "kind": "package",
+                  "id": "pkg-020"
+                },
+                {
                   "kind": "session",
-                  "id": "r-017",
+                  "id": "r-demo",
                   "role": "router"
                 }
               ]
@@ -5452,6 +5988,9 @@
             "package_refs": [
               {
                 "id": "pkg-017"
+              },
+              {
+                "id": "pkg-020"
               }
             ],
             "note_refs": [],
@@ -5460,15 +5999,19 @@
                 "node_id": "B/1",
                 "created_at": "2026-11-17T20:30:02+08:00",
                 "kind": "requirement",
-                "text": "请做志愿活动 PPT，以后这类 PPT 都按学校模板。",
+                "text": "按学校模板制作志愿活动 PPT，写明集合地点为体育馆北门。",
                 "refs": [
                   {
                     "kind": "package",
                     "id": "pkg-017"
                   },
                   {
+                    "kind": "package",
+                    "id": "pkg-020"
+                  },
+                  {
                     "kind": "session",
-                    "id": "r-017",
+                    "id": "r-demo",
                     "role": "router"
                   }
                 ]
@@ -5507,6 +6050,9 @@
             "package_refs": [
               {
                 "id": "pkg-017"
+              },
+              {
+                "id": "pkg-020"
               }
             ],
             "note_refs": [
@@ -5519,15 +6065,19 @@
                 "node_id": "B/1",
                 "created_at": "2026-11-17T20:30:02+08:00",
                 "kind": "requirement",
-                "text": "请做志愿活动 PPT，以后这类 PPT 都按学校模板。",
+                "text": "按学校模板制作志愿活动 PPT，写明集合地点为体育馆北门。",
                 "refs": [
                   {
                     "kind": "package",
                     "id": "pkg-017"
                   },
                   {
+                    "kind": "package",
+                    "id": "pkg-020"
+                  },
+                  {
                     "kind": "session",
-                    "id": "r-017",
+                    "id": "r-demo",
                     "role": "router"
                   }
                 ]
@@ -5725,6 +6275,9 @@
                 "package_refs": [
                   {
                     "id": "pkg-017"
+                  },
+                  {
+                    "id": "pkg-020"
                   }
                 ],
                 "note_refs": [
@@ -5737,15 +6290,19 @@
                     "node_id": "B/1",
                     "created_at": "2026-11-17T20:30:02+08:00",
                     "kind": "requirement",
-                    "text": "请做志愿活动 PPT，以后这类 PPT 都按学校模板。",
+                    "text": "按学校模板制作志愿活动 PPT，写明集合地点为体育馆北门。",
                     "refs": [
                       {
                         "kind": "package",
                         "id": "pkg-017"
                       },
                       {
+                        "kind": "package",
+                        "id": "pkg-020"
+                      },
+                      {
                         "kind": "session",
-                        "id": "r-017",
+                        "id": "r-demo",
                         "role": "router"
                       }
                     ]
@@ -6063,7 +6620,7 @@
               "content": [
                 {
                   "type": "text",
-                  "text": "你是工单 B 的 Worker。先记录新输入，交付时附上文件引用。"
+                  "text": "你是工单 B 的 Worker。逐包查证，先融合再办理。"
                 }
               ]
             }
@@ -6480,11 +7037,15 @@
           },
           {
             "ticket_id": "D",
-            "title": "英语演讲报名",
-            "description": {
-              "text": "填好英语演讲比赛报名表。",
-              "visible": 1
-            }
+            "pending": true,
+            "package_refs": [
+              {
+                "id": "pkg-023"
+              },
+              {
+                "id": "pkg-024"
+              }
+            ]
           }
         ]
       },
@@ -6777,7 +7338,7 @@
       },
       "ticket_file_text": {
         "schema": "FileText",
-        "data": "{\"ticket_id\":\"B\",\"title\":\"志愿活动 PPT\",\"description\":{\"text\":\"按学校模板制作活动说明。\"},\"created_at\":\"2026-11-17T20:30:02+08:00\"}\n{\"node_id\":\"B/1\",\"created_at\":\"2026-11-17T20:30:02+08:00\",\"kind\":\"requirement\",\"text\":\"请做志愿活动 PPT，以后这类 PPT 都按学校模板。\",\"refs\":[{\"kind\":\"package\",\"id\":\"pkg-017\"},{\"kind\":\"session\",\"id\":\"r-017\",\"role\":\"router\"}]}\n{\"node_id\":\"B/2\",\"created_at\":\"2026-11-17T20:30:03+08:00\",\"kind\":\"session\",\"text\":\"Worker 开始制作。\",\"refs\":[{\"kind\":\"session\",\"id\":\"worker-B\",\"role\":\"worker\"}]}\n{\"node_id\":\"B/3\",\"created_at\":\"2026-11-17T20:34:00+08:00\",\"kind\":\"result\",\"text\":\"v1.pptx 包含志愿者集合地点、签到时间和岗位分工。\",\"refs\":[{\"kind\":\"artifact\",\"id\":\"B/v1.pptx\"}]}\n{\"node_id\":\"B/4\",\"created_at\":\"2026-11-17T20:34:01+08:00\",\"kind\":\"confirm\",\"text\":\"用户确认成果。\",\"refs\":[{\"kind\":\"operation\",\"id\":\"u-017\"},{\"kind\":\"node\",\"id\":\"B/3\"}]}\n{\"node_id\":\"B/5\",\"created_at\":\"2026-11-17T20:34:01+08:00\",\"kind\":\"note\",\"text\":\"志愿活动 PPT 以后按学校模板制作。\",\"refs\":[{\"kind\":\"note\",\"id\":\"n-017\"}]}\n"
+        "data": "{\"ticket_id\":\"B\",\"title\":\"志愿活动 PPT\",\"description\":{\"text\":\"按学校模板制作活动说明。\"},\"created_at\":\"2026-11-17T20:30:02+08:00\"}\n{\"node_id\":\"B/1\",\"created_at\":\"2026-11-17T20:30:02+08:00\",\"kind\":\"requirement\",\"text\":\"按学校模板制作志愿活动 PPT，写明集合地点为体育馆北门。\",\"refs\":[{\"kind\":\"package\",\"id\":\"pkg-017\"},{\"kind\":\"package\",\"id\":\"pkg-020\"},{\"kind\":\"session\",\"id\":\"r-demo\",\"role\":\"router\"}]}\n{\"node_id\":\"B/2\",\"created_at\":\"2026-11-17T20:30:03+08:00\",\"kind\":\"session\",\"text\":\"Worker 开始制作。\",\"refs\":[{\"kind\":\"session\",\"id\":\"worker-B\",\"role\":\"worker\"}]}\n{\"node_id\":\"B/3\",\"created_at\":\"2026-11-17T20:34:00+08:00\",\"kind\":\"result\",\"text\":\"v1.pptx 包含志愿者集合地点、签到时间和岗位分工。\",\"refs\":[{\"kind\":\"artifact\",\"id\":\"B/v1.pptx\"}]}\n{\"node_id\":\"B/4\",\"created_at\":\"2026-11-17T20:34:01+08:00\",\"kind\":\"confirm\",\"text\":\"用户确认成果。\",\"refs\":[{\"kind\":\"operation\",\"id\":\"u-017\"},{\"kind\":\"node\",\"id\":\"B/3\"}]}\n{\"node_id\":\"B/5\",\"created_at\":\"2026-11-17T20:34:01+08:00\",\"kind\":\"note\",\"text\":\"志愿活动 PPT 以后按学校模板制作。\",\"refs\":[{\"kind\":\"note\",\"id\":\"n-017\"}]}\n"
       },
       "note_file_text": {
         "schema": "FileText",
@@ -6793,7 +7354,15 @@
           "ticket_id": "B",
           "package_ref": {
             "id": "pkg-021"
-          }
+          },
+          "package_refs": [
+            {
+              "id": "pkg-021"
+            },
+            {
+              "id": "pkg-022"
+            }
+          ]
         }
       },
       "note_link_node": {
@@ -6836,11 +7405,15 @@
           "node_id": "B/package-pkg-021",
           "created_at": "2026-11-17T20:40:01+08:00",
           "kind": "input",
-          "text": "请在志愿活动 PPT 最后一页补上集合时间。",
+          "text": "补充集合时间并附上路线图。",
           "refs": [
             {
               "kind": "package",
               "id": "pkg-021"
+            },
+            {
+              "kind": "package",
+              "id": "pkg-022"
             }
           ]
         }
@@ -6882,10 +7455,39 @@
       "router_binding": {
         "schema": "RouterBinding",
         "data": {
-          "package_id": "pkg-017",
-          "session_id": "r-017",
+          "kind": "package_batch",
+          "batch_id": "watch-042",
+          "session_id": "r-demo",
           "superdot": "/hnu/superdot",
-          "new_ticket_id": "B"
+          "package_refs": [
+            {
+              "id": "pkg-017"
+            },
+            {
+              "id": "pkg-020"
+            }
+          ],
+          "pending_reviews": [
+            {
+              "notification_id": "notice-021",
+              "package_refs": [
+                {
+                  "id": "pkg-012"
+                }
+              ],
+              "content": "是否跟进这次比赛报名？",
+              "options": [
+                {
+                  "value": "create",
+                  "label": "建单"
+                },
+                {
+                  "value": "ignore",
+                  "label": "忽略"
+                }
+              ]
+            }
+          ]
         }
       },
       "commit_ok": {
@@ -6914,7 +7516,15 @@
             "package_ref": {
               "id": "pkg-017"
             },
-            "input_node_id": "B/1"
+            "input_node_id": "B/1",
+            "package_refs": [
+              {
+                "id": "pkg-017"
+              },
+              {
+                "id": "pkg-020"
+              }
+            ]
           }
         }
       },
@@ -7175,7 +7785,15 @@
           "package_ref": {
             "id": "pkg-021"
           },
-          "input_node_id": "B/package-pkg-021"
+          "input_node_id": "B/package-pkg-021",
+          "package_refs": [
+            {
+              "id": "pkg-021"
+            },
+            {
+              "id": "pkg-022"
+            }
+          ]
         }
       },
       "worker_feedback_input": {
@@ -7245,14 +7863,23 @@
       "router_answer": {
         "schema": "RouterBinding",
         "data": {
-          "package_id": "pkg-018",
-          "session_id": "r-018",
+          "kind": "package_batch",
+          "batch_id": "watch-041",
+          "session_id": "r-demo",
           "superdot": "/hnu/superdot",
-          "new_ticket_id": "E",
+          "package_refs": [
+            {
+              "id": "pkg-012"
+            },
+            {
+              "id": "pkg-013"
+            }
+          ],
+          "pending_reviews": [],
           "notification": {
-            "notification_id": "notice-019",
+            "notification_id": "notice-021",
             "code": "ROUTE_REVIEW",
-            "content": "这条实验报告提醒要单独建工单吗？",
+            "content": "是否跟进这次比赛报名？",
             "answer": "create"
           }
         }
@@ -7260,25 +7887,26 @@
       "create_ticket": {
         "schema": "CreateTicketArgs",
         "data": {
-          "package_id": "pkg-017",
-          "ticket_id": "B",
-          "title": "志愿活动 PPT",
-          "description": "按学校模板制作活动说明。",
-          "requirement": "请做志愿活动 PPT，以后这类 PPT 都按学校模板。"
+          "package_ids": [
+            "pkg-017",
+            "pkg-020"
+          ]
         }
       },
       "ticket_created": {
-        "schema": "TicketWriteReceipt",
+        "schema": "RouteDecisionReceipt",
         "data": {
           "code": "OK",
-          "ticket_id": "B"
+          "ticket_id": "B",
+          "remaining": []
         }
       },
       "ticket_create_replayed": {
-        "schema": "TicketWriteReceipt",
+        "schema": "RouteDecisionReceipt",
         "data": {
           "code": "REPLAYED",
-          "ticket_id": "B"
+          "ticket_id": "B",
+          "remaining": []
         }
       },
       "append_input": {
@@ -7288,11 +7916,15 @@
           "node": {
             "node_id": "B/package-pkg-021",
             "kind": "input",
-            "text": "请在志愿活动 PPT 最后一页补上集合时间。",
+            "text": "补充集合时间并附上路线图。",
             "refs": [
               {
                 "kind": "package",
                 "id": "pkg-021"
+              },
+              {
+                "kind": "package",
+                "id": "pkg-022"
               }
             ]
           }
@@ -7395,6 +8027,143 @@
           "offset": 1,
           "limit": 10
         }
+      },
+      "batch_signal": {
+        "schema": "NotifyRequest",
+        "data": {
+          "batch_id": "watch-042",
+          "package_refs": [
+            {
+              "id": "pkg-017"
+            },
+            {
+              "id": "pkg-020"
+            }
+          ]
+        }
+      },
+      "batch_ack": {
+        "schema": "NotifyReceipt",
+        "data": {
+          "code": "OK",
+          "batch_id": "watch-042",
+          "package_refs": [
+            {
+              "id": "pkg-017"
+            },
+            {
+              "id": "pkg-020"
+            }
+          ]
+        }
+      },
+      "batch_replay": {
+        "schema": "NotifyReceipt",
+        "data": {
+          "code": "REPLAYED",
+          "batch_id": "watch-042",
+          "package_refs": [
+            {
+              "id": "pkg-017"
+            },
+            {
+              "id": "pkg-020"
+            }
+          ]
+        }
+      },
+      "one_in_batch": {
+        "schema": "NotifyRequest",
+        "data": {
+          "batch_id": "watch-043",
+          "package_refs": [
+            {
+              "id": "pkg-021"
+            }
+          ]
+        }
+      },
+      "attach_ticket": {
+        "schema": "AttachToTicketArgs",
+        "data": {
+          "package_ids": [
+            "pkg-021",
+            "pkg-022"
+          ],
+          "ticket_id": "B"
+        }
+      },
+      "open_review": {
+        "schema": "RouteReviewArgs",
+        "data": {
+          "package_ids": [
+            "pkg-012"
+          ],
+          "content": "是否跟进这次比赛报名？",
+          "options": [
+            {
+              "value": "create",
+              "label": "建单"
+            },
+            {
+              "value": "ignore",
+              "label": "忽略"
+            }
+          ]
+        }
+      },
+      "extend_review": {
+        "schema": "ExtendReviewArgs",
+        "data": {
+          "package_ids": [
+            "pkg-013"
+          ],
+          "notification_id": "notice-021"
+        }
+      },
+      "attached": {
+        "schema": "RouteDecisionReceipt",
+        "data": {
+          "code": "OK",
+          "ticket_id": "B",
+          "remaining": []
+        }
+      },
+      "review_opened": {
+        "schema": "RouteDecisionReceipt",
+        "data": {
+          "code": "OK",
+          "notification_id": "notice-021",
+          "remaining": []
+        }
+      },
+      "review_extended": {
+        "schema": "RouteDecisionReceipt",
+        "data": {
+          "code": "OK",
+          "notification_id": "notice-021",
+          "remaining": []
+        }
+      },
+      "fuse_first": {
+        "schema": "FusePackagesArgs",
+        "data": {
+          "title": "志愿活动 PPT",
+          "description": "按学校模板制作活动说明。",
+          "requirement": "按学校模板制作志愿活动 PPT，写明集合地点为体育馆北门。"
+        }
+      },
+      "fuse_more": {
+        "schema": "FusePackagesArgs",
+        "data": {
+          "requirement": "补充集合时间并附上路线图。"
+        }
+      },
+      "fused_ok": {
+        "schema": "CommitAck",
+        "data": {
+          "code": "OK"
+        }
       }
     },
     "paths": {
@@ -7414,23 +8183,23 @@
       "note": "确认后由原 Worker 的 steer 回合调用 publishConfirmedNote。有内容时宿主发布至 superdot/memory/notes/{note_id}.json 并追加 note 节点。"
     },
     "rules": {
-      "IDs": "调用者先分配新业务 ID。Router 用绑定的工单号，Worker 为新节点分配 ID。归入旧单的 input_node_id 按包固定，宿主在 steer 前登记。mergeTickets 的两侧节点 ID 由原操作 ID 稳定计算。",
+      "IDs": "每个 superdot 使用 session_id = \"r-\" + key(\"router\", superdot)。newTicketId = key(\"ticket\", 首包id)。input_node_id 沿用首包规则。ROUTE_REVIEW 由宿主自动编号；手动合并节点 ID 由操作号派生。",
       "time": "业务时间为带时区的 ISO 8601。DSH 原生事件 time 使用 Unix 毫秒。HTTP 请求和响应使用 UTF-8 JSON，GET 无请求体。文件按各接口约定读写。",
-      "retries": "接管和建单按包 ID 去重，Router 的归入投递也按包 ID 去重。追加节点按工单 ID 与 node_id 去重，合并按原 operation_id 去重。业务已提交的重复请求回 REPLAYED，同键不同内容回 CONFLICT。合并未写入目标节点时，原操作重投会重新交付目标 Worker。",
+      "retries": "同批号全序列校验，异序或异内容 409；包级去重后只派新包，按组保存投递和首包节点键。节点按工单和节点 ID 去重，合并按 operation_id 去重。",
       "errors": "存储查询及 HNU 工具的业务错误只返回 StoreError。原生 DSH 错误沿用运行时。",
-      "visible": "固定头只写简述原文。程序从 1 起按序处理节点，stop 与 merge_out 变为 0，resume 变为 1，recover 等其余节点保持原值。只有候选查询按 visible == 1 筛选。直接按路径可读取隐藏工单。Router 命中简述再读工单，交包前由执行层核对可见性。",
+      "visible": "已提交工单初始可见，stop 或 merge_out 隐藏，resume 恢复；另列 pending:true 未写单候选，不能读取工单路径。派工前复核目标。",
       "operations": "程序按 ticket_id 查本单固定的 Worker Session，每单同时最多一个 Worker。活跃时按接收顺序交付，上次执行退出后在同一 Session 续跑。stop 追加节点并隐藏简述，resume 恢复可见性，等旧执行退出后续用原会话。recover 指定本单仍待接续的 interrupted 节点；核对本单可见和旧执行确已退出，沿节点取回原 Session。已经接续的中断不再调度。确认成果由工单程序写节点，刷新只读。",
-      "merge": "归入新包时，宿主追加引用该包的 input。用户指定两张工单合并时，目标 Worker 用 mergeTickets 提交两单 ID 和原 operation_id。源单停写后依次追加 merge_in、merge_out，两侧均写完返回目标单 ID。",
-      "nodes": "每单从第一节点起以追加顺序给出稳定 node_id。原始要求引用包与 Router 会话。收到 Router 转来的新包先记 input 节点并引用 package；收到用户补充先记 input 并引用 operation，成果反馈还引用对应成果节点。常规成果可只有文字，有文件则引用 artifact。阶段卡点和解除分别记 blocked、unblocked。确认引用本单 result。 interrupted 节点引用本单固定 Worker Session；recover 节点引用原用户操作及被接续的 interrupted 节点。",
+      "merge": "新包按组由 Worker 先 fusePackages，归入每组仅写一个 input。两张已有工单由用户指定 mergeTickets，保留 merge_in、merge_out、来源和历史。目标 Worker 依据原操作提交源单和目标单 ID，宿主先写目标再写源单，双方完成后才确认。",
+      "nodes": "每单从第一节点起以追加顺序给出稳定 node_id。Worker 首次融合提交的需求引用全部包与 Router 会话。归入每组在 Worker 融合后记一个 input 并引用全部包；收到用户补充先记 input 并引用 operation，成果反馈还引用对应成果节点。常规成果可只有文字，有文件则引用 artifact。阶段卡点和解除分别记 blocked、unblocked。确认引用本单 result。 interrupted 节点引用本单固定 Worker Session；recover 节点引用原用户操作及被接续的 interrupted 节点。",
       "indices": "工单的 package_refs、note_refs 都从本单节点按首次引用顺序去重。并入的工单通过 ticket 引用回查，避免复制整段历史。nodes 中每个 node_id 在该工单唯一。单次读取使用一致的提交版本。",
       "notes": "同一工单续用原 Worker Session。一次确认最多发布一份 Note。",
-      "operationEvidence": "宿主先保存用户原操作与附件引用，再交付 Worker。宿主保存归入包的输入节点，再投递给目标 Worker。宿主保存用户补充和反馈节点。普通卡点的文字答复也按补充记录原话和首次接收时间。",
+      "operationEvidence": "逐包保留来源引用。用户补充、反馈保留原操作。普通卡点答复按补充保留用户原话和首次接收时间。",
       "history": "DSH 原生会话以明文 JSONL 保存。Agent 从会话引用或 Note 取 ID，按固定链接使用 read 或 bash。首行的 cwd 可解析历史相对路径，事件按 seq 查。",
       "attachment": "文件记录通过 readRawInBatch 获取。未下载先请求用户许可，下载接口核对回执。下载后的绝对路径交给处理工具，UTF-8 文本可用 read。",
       "downloadFeedback": "通知存储持久保存答复，回执按 notification_id 投递。宿主沿原通知的卡点节点引用找到 raw_id，allow 后下载。以稳定操作 ID 登记补充，交付 Worker 的 download 输入同时给出 blocked_node_id、raw_id 和实际 file_path。",
-      "notifications": "通知由调用者分配 notification_id。pending 持续展示，用户明确处理后原子保存 handled、答复及投递待办。原来源持久接收后返回确认。",
+      "notifications": "ROUTE_REVIEW 由宿主编号、内部绑定整组，对外 package_ref 指首包。extendReview 关联后续新包。用户明确答复后持久化、原子取组处理，未答复不阻塞。",
       "storage": "数据目录可按约定路径读取，工单、发布的文件和 Session 只由主管程序写。Worker 的原生写工具和 Shell 在本工单工作区内使用。旧节点按原行保留。",
-      "packages": "看门狗与工单按包 ID 关联。readPackage 直接返回包内原件。reply_to_message_id 用来源、账号、会话中的 message_id 对齐同包前文，读取原件仍使用 ref.id。"
+      "packages": "看门狗按轮整批提交，执行宿主无定时器。空闲即唤醒，忙时 queue 串行。DSH 原生压缩；先 readPackage 本批全部新包，再语义分组，再查候选。Worker 每组逐一读原文，先融合后工作。"
     },
     "databaseTools": [
       "readPackage",
@@ -7438,6 +8207,7 @@
       "readCandidateTickets",
       "askDownloadFile",
       "createTicket",
+      "fusePackages",
       "appendTicketNote",
       "mergeTickets"
     ],
@@ -7446,14 +8216,15 @@
       "ticketCreated": {
         "producer": "执行侧宿主",
         "consumer": "Router",
-        "response": "TicketWriteReceipt",
+        "response": "RouteDecisionReceipt",
         "example": "ticket_created",
         "after": [
           "create_ticket"
         ],
         "fieldSource": {
-          "ticket_id": "Router 调用前取得的 ID"
-        }
+          "ticket_id": "按首包预定的目标 ID，尚未写工单"
+        },
+        "description": "仅代表分组决定已保存"
       },
       "noteSaved": {
         "producer": "执行侧宿主",
@@ -7477,17 +8248,38 @@
         "fieldSource": {
           "ticket_id": "target_ticket_id"
         }
+      },
+      "firstFusion": {
+        "producer": "执行宿主",
+        "consumer": "Worker",
+        "response": "CommitAck",
+        "after": [
+          "fuse_first",
+          "header",
+          "ticket_create"
+        ],
+        "example": "fused_ok"
+      },
+      "appendFusion": {
+        "producer": "执行宿主",
+        "consumer": "Worker",
+        "response": "CommitAck",
+        "after": [
+          "fuse_more",
+          "router_input"
+        ],
+        "example": "fused_ok"
       }
     },
     "steerWrites": {
       "routerPackage": {
         "inputExample": "router_delivery",
-        "writer": "Worker 宿主",
+        "writer": "Worker 调用 fusePackages，宿主落盘",
         "nodeExample": "router_input",
-        "next": "宿主按原包引用和节点 ID 登记 input 后提交 steer 派工",
+        "next": "先 steer 交付完整组，再逐包读取、融合，最后写一个 input",
         "deliveryExample": "worker_attach_input",
-        "tool": "appendTicketNote",
-        "callExample": "append_input"
+        "tool": "fusePackages",
+        "callExample": "fuse_more"
       },
       "supplement": {
         "inputExample": "supplement",
@@ -7553,7 +8345,8 @@
         "readCandidateTickets",
         "createTicket",
         "attachToTicket",
-        "recordNotification"
+        "recordNotification",
+        "extendReview"
       ],
       "note": [
         "publishConfirmedNote"
@@ -7571,6 +8364,7 @@
         "readRawInBatch",
         "readNoteWithEvidence",
         "askDownloadFile",
+        "fusePackages",
         "appendTicketNote",
         "publishResult",
         "mergeTickets",
@@ -7579,7 +8373,7 @@
     },
     "referenceResolution": {
       "package": {
-        "key": "ref.id / Worker input.package_ref.id / Router package_id",
+        "key": "Router package_refs[].id / Worker input.package_refs[].id / 历史 input.package_ref.id",
         "tool": "readPackage",
         "argument": "package_id"
       },
@@ -7644,10 +8438,9 @@
     "routerDecision": {
       "before": [
         "readPackage",
-        "readCandidateTickets",
-        "read"
+        "readCandidateTickets"
       ],
-      "readCondition": "read 只用于候选中主题相近的工单；空候选也继续决定。",
+      "readCondition": "先读完本批全部新包，语义初分组后再查候选。按需 read 工单；pending:true 只能沿 package_refs 读包。",
       "new": {
         "tool": "createTicket",
         "edges": [
@@ -7665,14 +8458,27 @@
       },
       "review": {
         "tool": "recordNotification",
-        "edges": ["out-router-notify", "notice-receipt-router"],
-        "action": "先保存待确认决定，再发布 ROUTE_REVIEW。重启沿用原通知编号。"
+        "edges": [
+          "out-router-notify",
+          "notice-receipt-router"
+        ],
+        "action": "初分组后一次异步询问，允许向未决卡加入同事项新包。宿主取答复时整组处理有效目标和 ignore，需复判则回到 queue。",
+        "extendTool": "extendReview"
       },
       "userMerge": {
         "tool": "mergeTickets",
         "edges": [
           "in-user-steer",
           "steer-worker",
+          "worker-ticket"
+        ]
+      },
+      "binding": "RouterBinding",
+      "remaining": "每个决定返回本轮尚无决定的包号数组；待用户答复的组已从 remaining 中移除。只由用户决定是否忽略。",
+      "fusion": {
+        "tool": "fusePackages",
+        "caller": "Worker",
+        "edges": [
           "worker-ticket"
         ]
       }
@@ -7685,7 +8491,8 @@
     "会议冲突以较晚形成的共识为准。17日后两场会议将独立日志列为可选，并要求 Agent 通知前端。",
     "路径和新增 API 方案需贾天瑞、支凌宇确认；接口示例为编造的具体联调数据。",
     "06 展开执行层的 Router、Worker。Dreamer、DataBase 等来源通过相同通知接口发布并接收自己的回执。",
-    "异常恢复按中断节点选取原 Session。HNU 工具见《执行模块对外接口文档.md》，存储工具与文件格式见《执行模块与数据库间的工具接口文档.md》。"
+    "异常恢复按中断节点选取原 Session。HNU 工具见《执行模块对外接口文档.md》，存储工具与文件格式见《执行模块与数据库间的工具接口文档.md》。",
+    "图中 B、D 与 r-demo 为简写。新建箭头指向预定的工单标识，文件只在首组 fusePackages 时写入。图下示例分列展示各阶段，不代表同一轮必须调用所有工具。"
   ],
   "evidence": [
     {
@@ -7851,9 +8658,9 @@ text {font-family:'PingFang SC','Noto Sans CJK SC','Microsoft YaHei',Arial,sans-
 .code {font-family:Menlo,Consolas,'PingFang SC',monospace;font-size:20px;fill:#203744;white-space:pre}
 .route-label {font-size:22px;font-weight:550}
 </style>
-  <rect width="3400" height="5832" fill="#fff" />
+  <rect width="3400" height="6632" fill="#fff" />
   <text x="48" y="70" class="title">06　执行层流程图</text>
-  <text x="3352" y="66" class="caption" text-anchor="end">依据 11 月 21 日会议 · 执行层对接草案</text>
+  <text x="3352" y="66" class="caption" text-anchor="end">执行层对接契约 · 接收批次与任务分组</text>
   <g id="column-headings">
     <g id="inputs" data-node-id="inputs" data-kind="node" data-label="总输入" data-node-type="group">
       <text x="48" y="158" class="column" id="inputs-label" data-node-id="inputs">总输入</text>
@@ -7874,7 +8681,7 @@ text {font-family:'PingFang SC','Noto Sans CJK SC','Microsoft YaHei',Arial,sans-
   <g id="directed-connections">
     <g id="in-message-drawing">
       <path id="in-message-clearance" d="M 1148 448 L 1360 448" fill="none" stroke="#fff" stroke-width="11" stroke-linejoin="round" stroke-linecap="round" data-kind="decoration" data-edge-id="in-message" />
-      <path id="in-message" d="M 1148 448 L 1360 448" fill="none" stroke="#985318" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-message)" data-kind="edge" data-source="message" data-target="router" data-source-port="in-message-out" data-target-port="in-message-in" data-directed="true" data-relation="看门狗交付包 ID，宿主保存待办后回执。Router 凭该 ID 一次读取包内原文。" data-color-role="message" data-boundary="external" data-api="notify,readPackage,readRawInBatch" />
+      <path id="in-message" d="M 1148 448 L 1360 448" fill="none" stroke="#985318" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-message)" data-kind="edge" data-source="message" data-target="router" data-source-port="in-message-out" data-target-port="in-message-in" data-directed="true" data-relation="看门狗后续每 5 秒整批投递，兼容旧单包。原序全量回执，重叠仅派新包。宿主不设定时器，queue 串行交付长期 Router。" data-color-role="message" data-boundary="external" data-api="notify,readPackage,readRawInBatch" />
     </g>
     <g id="in-worker-evidence-drawing">
       <path id="in-worker-evidence-clearance" d="M 1148 1808 L 1188.0 1808.0 Q 1200 1808 1200.0 1820.0 L 1200.0 2245.0 Q 1200 2257 1212.0 2257.0 L 1360 2257" fill="none" stroke="#fff" stroke-width="11" stroke-linejoin="round" stroke-linecap="round" data-kind="decoration" data-edge-id="in-worker-evidence" />
@@ -7890,7 +8697,7 @@ text {font-family:'PingFang SC','Noto Sans CJK SC','Microsoft YaHei',Arial,sans-
     </g>
     <g id="in-candidates-router-drawing">
       <path id="in-candidates-router-clearance" d="M 1148 3670 L 1224 3670 Q 1234 3650 1244 3670 L 1308 3670 Q 1320 3670 1320 3658 L 1320 2708 Q 1340 2698 1320 2688 L 1320 2267 Q 1340 2257 1320 2247 L 1320 764 Q 1320 752 1332 752 L 1360 752" fill="none" stroke="#fff" stroke-width="11" stroke-linejoin="round" stroke-linecap="round" data-kind="decoration" data-edge-id="in-candidates-router" />
-      <path id="in-candidates-router" d="M 1148 3670 L 1224 3670 Q 1234 3650 1244 3670 L 1308 3670 Q 1320 3670 1320 3658 L 1320 2708 Q 1340 2698 1320 2688 L 1320 2267 Q 1340 2257 1320 2247 L 1320 764 Q 1320 752 1332 752 L 1360 752" fill="none" stroke="#6d5940" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-ticket)" data-kind="edge" data-source="candidates" data-target="router" data-source-port="in-candidates-router-out" data-target-port="in-candidates-router-in" data-directed="true" data-relation="每个包先查全部可见简述，再读命中工单详情，然后判断新建、归入或请用户确认。" data-color-role="ticket" data-boundary="external" data-api="readCandidateTickets,read" />
+      <path id="in-candidates-router" d="M 1148 3670 L 1224 3670 Q 1234 3650 1244 3670 L 1308 3670 Q 1320 3670 1320 3658 L 1320 2708 Q 1340 2698 1320 2688 L 1320 2267 Q 1340 2257 1320 2247 L 1320 764 Q 1320 752 1332 752 L 1360 752" fill="none" stroke="#6d5940" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-ticket)" data-kind="edge" data-source="candidates" data-target="router" data-source-port="in-candidates-router-out" data-target-port="in-candidates-router-in" data-directed="true" data-relation="读完新包并初分组后查候选。按需 read 已写工单；pending:true 仅沿 package_refs 读包。" data-color-role="ticket" data-boundary="external" data-api="readPackage,readCandidateTickets,read" />
     </g>
     <g id="in-user-steer-drawing">
       <path id="in-user-steer-clearance" d="M 1148 4275 L 1222 4275 Q 1234 4275 1234 4263 L 1234 2768 Q 1254 2758 1234 2748 L 1234 2708 Q 1254 2698 1234 2688 L 1234 2267 Q 1254 2257 1234 2247 L 1234 2001 Q 1234 1989 1246 1989 L 1265 1989 Q 1275 1969 1285 1989 L 1310 1989 Q 1320 1969 1330 1989 L 1656 1989" fill="none" stroke="#fff" stroke-width="11" stroke-linejoin="round" stroke-linecap="round" data-kind="decoration" data-edge-id="in-user-steer" />
@@ -7902,31 +8709,31 @@ text {font-family:'PingFang SC','Noto Sans CJK SC','Microsoft YaHei',Arial,sans-
     </g>
     <g id="router-dispatch-drawing">
       <path id="router-dispatch-clearance" d="M 1480 815 L 1480.0 1979.0 Q 1500.0 1989.0 1480.0 1999.0 L 1480 2112" fill="none" stroke="#fff" stroke-width="11" stroke-linejoin="round" stroke-linecap="round" data-kind="decoration" data-edge-id="router-dispatch" />
-      <path id="router-dispatch" d="M 1480 815 L 1480.0 1979.0 Q 1500.0 1989.0 1480.0 1999.0 L 1480 2112" fill="none" stroke="#326d4c" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-router)" data-kind="edge" data-source="router" data-target="worker" data-source-port="router-dispatch-out" data-target-port="router-dispatch-in" data-directed="true" data-relation="建单成功后，宿主交付本单路径、Worker Session ID 和首个包引用。" data-color-role="router" data-boundary="internal" data-delivery-example="worker_binding" />
-      <text x="1498" y="928" class="route-label" style="fill:#326d4c">派工</text>
+      <path id="router-dispatch" d="M 1480 815 L 1480.0 1979.0 Q 1500.0 1989.0 1480.0 1999.0 L 1480 2112" fill="none" stroke="#326d4c" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-router)" data-kind="edge" data-source="router" data-target="worker" data-source-port="router-dispatch-out" data-target-port="router-dispatch-in" data-directed="true" data-relation="按首包预定 ID 后，每组向固定 Worker 交付一次全部有序引用。" data-color-role="router" data-boundary="internal" data-delivery-example="worker_binding" />
+      <text x="1498" y="928" class="route-label" style="fill:#326d4c">按组派工</text>
     </g>
     <g id="router-existing-drawing">
       <path id="router-existing-clearance" d="M 1848 815 L 1848 1956" fill="none" stroke="#fff" stroke-width="11" stroke-linejoin="round" stroke-linecap="round" data-kind="decoration" data-edge-id="router-existing" />
-      <path id="router-existing" d="M 1848 815 L 1848 1956" fill="none" stroke="#326d4c" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-router)" data-kind="edge" data-source="router" data-target="steer" data-source-port="router-existing-out" data-target-port="router-existing-in" data-directed="true" data-relation="Router 把目标工单 ID 和新包引用交给对应 Worker 的补充入口。" data-color-role="router" data-boundary="internal" data-operations="route_existing_package" data-input-example="router_delivery" data-api="routerPackageDelivery" />
-      <text x="1690" y="985" class="route-label" style="fill:#326d4c">归入已有工单</text>
+      <path id="router-existing" d="M 1848 815 L 1848 1956" fill="none" stroke="#326d4c" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-router)" data-kind="edge" data-source="router" data-target="steer" data-source-port="router-existing-out" data-target-port="router-existing-in" data-directed="true" data-relation="attachToTicket 按组选择目标，宿主保存关联，不预写 input。" data-color-role="router" data-boundary="internal" data-operations="route_existing_package" data-input-example="router_delivery" data-api="attachToTicket,routerPackageDelivery" />
+      <text x="1690" y="985" class="route-label" style="fill:#326d4c">归入目标</text>
     </g>
     <g id="router-ticket-drawing">
       <path id="router-ticket-clearance" d="M 1980 815 L 1980.0 1063.0 Q 1980 1075 1992.0 1075.0 L 2068.0 1075.0 Q 2080 1075 2080.0 1087.0 L 2080.0 3740.0 Q 2080 3752 2068.0 3752.0 L 1972.0 3752.0 Q 1960 3752 1960.0 3764.0 L 1960 3846" fill="none" stroke="#fff" stroke-width="11" stroke-linejoin="round" stroke-linecap="round" data-kind="decoration" data-edge-id="router-ticket" />
-      <path id="router-ticket" d="M 1980 815 L 1980.0 1063.0 Q 1980 1075 1992.0 1075.0 L 2068.0 1075.0 Q 2080 1075 2080.0 1087.0 L 2080.0 3740.0 Q 2080 3752 2068.0 3752.0 L 1972.0 3752.0 Q 1960 3752 1960.0 3764.0 L 1960 3846" fill="none" stroke="#326d4c" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-router)" data-kind="edge" data-source="router" data-target="ticket" data-source-port="router-ticket-out" data-target-port="router-ticket-in" data-directed="true" data-relation="新建分支调用 createTicket。写入工单头与首节点后返回工单 ID。" data-color-role="router" data-boundary="internal" data-api="createTicket" />
-      <text x="2000" y="1044" class="route-label" style="fill:#326d4c">建单</text>
+      <path id="router-ticket" d="M 1980 815 L 1980.0 1063.0 Q 1980 1075 1992.0 1075.0 L 2068.0 1075.0 Q 2080 1075 2080.0 1087.0 L 2080.0 3740.0 Q 2080 3752 2068.0 3752.0 L 1972.0 3752.0 Q 1960 3752 1960.0 3764.0 L 1960 3846" fill="none" stroke="#326d4c" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-router)" data-kind="edge" data-source="router" data-target="ticket" data-source-port="router-ticket-out" data-target-port="router-ticket-in" data-directed="true" data-relation="createTicket 仅预定首包派生的工单 ID；Worker 首次融合前不落盘。" data-color-role="router" data-boundary="internal" data-api="createTicket" />
+      <text x="2000" y="1044" class="route-label" style="fill:#326d4c">预定 ID</text>
     </g>
     <g id="steer-worker-drawing">
       <path id="steer-worker-clearance" d="M 1848 2020 L 1848 2112" fill="none" stroke="#fff" stroke-width="11" stroke-linejoin="round" stroke-linecap="round" data-kind="decoration" data-edge-id="steer-worker" />
-      <path id="steer-worker" d="M 1848 2020 L 1848 2112" fill="none" stroke="#50565b" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-steer)" data-kind="edge" data-source="steer" data-target="worker" data-source-port="steer-worker-out" data-target-port="steer-worker-in" data-directed="true" data-relation="宿主登记归入包的 input，再从 steer 派工。用户指定两单合并时投递原操作。" data-color-role="steer" data-boundary="internal" data-delivery-examples="worker_attach_input,worker_feedback_input,worker_merge_input,worker_download_input" />
+      <path id="steer-worker" d="M 1848 2020 L 1848 2112" fill="none" stroke="#50565b" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-steer)" data-kind="edge" data-source="steer" data-target="worker" data-source-port="steer-worker-out" data-target-port="steer-worker-in" data-directed="true" data-relation="归入整组经 steer 交付，Worker 先逐包读取再融合；用户手动合并仍交付原操作。" data-color-role="steer" data-boundary="internal" data-delivery-examples="worker_attach_input,worker_feedback_input,worker_merge_input,worker_download_input" />
     </g>
     <g id="worker-ticket-drawing">
       <path id="worker-ticket-clearance" d="M 1620 2778 L 1620 3846" fill="none" stroke="#fff" stroke-width="11" stroke-linejoin="round" stroke-linecap="round" data-kind="decoration" data-edge-id="worker-ticket" />
-      <path id="worker-ticket" d="M 1620 2778 L 1620 3846" fill="none" stroke="#66558d" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-worker)" data-kind="edge" data-source="worker" data-target="ticket" data-source-port="worker-ticket-out" data-target-port="worker-ticket-in" data-directed="true" data-relation="Worker 用 appendTicketNote 追加本单节点，用 mergeTickets 合并两张指定工单并取得目标单 ID。" data-color-role="worker" data-boundary="internal" data-api="appendTicketNote,mergeTickets" />
-      <text x="1638" y="2862" class="route-label" style="fill:#66558d">追加节点</text>
+      <path id="worker-ticket" d="M 1620 2778 L 1620 3846" fill="none" stroke="#66558d" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-worker)" data-kind="edge" data-source="worker" data-target="ticket" data-source-port="worker-ticket-out" data-target-port="worker-ticket-in" data-directed="true" data-relation="Worker 先 fusePackages，首组写头与引用全组及 Router 会话的首需求，后续每组写一个 input。手动合并仍用 mergeTickets。" data-color-role="worker" data-boundary="internal" data-api="fusePackages,appendTicketNote,mergeTickets" />
+      <text x="1638" y="2862" class="route-label" style="fill:#66558d">融合写单</text>
     </g>
     <g id="out-router-session-drawing">
       <path id="out-router-session-clearance" d="M 2040 453 L 2252 453" fill="none" stroke="#fff" stroke-width="11" stroke-linejoin="round" stroke-linecap="round" data-kind="decoration" data-edge-id="out-router-session" />
-      <path id="out-router-session" d="M 2040 453 L 2252 453" fill="none" stroke="#326d4c" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-router)" data-kind="edge" data-source="router" data-target="contexts" data-source-port="out-router-session-out" data-target-port="out-router-session-in" data-directed="true" data-relation="DSH 追加 Router 的原生事件。宿主确认本轮轨迹已保存前须完成 flush。" data-color-role="router" data-boundary="external" data-api="nativeSession" />
+      <path id="out-router-session" d="M 2040 453 L 2252 453" fill="none" stroke="#326d4c" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-router)" data-kind="edge" data-source="router" data-target="contexts" data-source-port="out-router-session-out" data-target-port="out-router-session-in" data-directed="true" data-relation="每个 superdot 复用一个 Router Session，DSH 原生压缩并持久化事件。" data-color-role="router" data-boundary="external" data-api="nativeSession" />
     </g>
     <g id="out-worker-session-drawing">
       <path id="out-worker-session-clearance" d="M 2040 2238 L 2070.0 2238.0 Q 2080.0 2218.0 2090.0 2238.0 L 2106.0 2238.0 Q 2118 2238 2118.0 2226.0 L 2118.0 1855.0 Q 2118 1843 2130.0 1843.0 L 2252 1843" fill="none" stroke="#fff" stroke-width="11" stroke-linejoin="round" stroke-linecap="round" data-kind="decoration" data-edge-id="out-worker-session" />
@@ -7934,15 +8741,15 @@ text {font-family:'PingFang SC','Noto Sans CJK SC','Microsoft YaHei',Arial,sans-
     </g>
     <g id="out-router-notify-drawing">
       <path id="out-router-notify-clearance" d="M 2040 640 L 2170.0 640.0 Q 2182 640 2182.0 652.0 L 2182.0 1833.0 Q 2202.0 1843.0 2182.0 1853.0 L 2182.0 2173.0 Q 2182 2185 2194.0 2185.0 L 2252 2185" fill="none" stroke="#fff" stroke-width="11" stroke-linejoin="round" stroke-linecap="round" data-kind="decoration" data-edge-id="out-router-notify" />
-      <path id="out-router-notify" d="M 2040 640 L 2170.0 640.0 Q 2182 640 2182.0 652.0 L 2182.0 1833.0 Q 2202.0 1843.0 2182.0 1853.0 L 2182.0 2173.0 Q 2182 2185 2194.0 2185.0 L 2252 2185" fill="none" stroke="#326d4c" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-router)" data-kind="edge" data-source="router" data-target="notices" data-source-port="out-router-notify-out" data-target-port="out-router-notify-in" data-directed="true" data-relation="Router 以自己的来源发布问题或故障。前端查询 pending 通知并持续展示。" data-color-role="router" data-boundary="external" data-api="recordNotification,listNotifications" />
+      <path id="out-router-notify" d="M 2040 640 L 2170.0 640.0 Q 2182 640 2182.0 652.0 L 2182.0 1833.0 Q 2202.0 1843.0 2182.0 1853.0 L 2182.0 2173.0 Q 2182 2185 2194.0 2185.0 L 2252 2185" fill="none" stroke="#326d4c" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-router)" data-kind="edge" data-source="router" data-target="notices" data-source-port="out-router-notify-out" data-target-port="out-router-notify-in" data-directed="true" data-relation="初分组后按事项异步发 ROUTE_REVIEW，宿主自动编号，对外引用首包。extendReview 可追加新包，不阻塞后续判断。" data-color-role="router" data-boundary="external" data-api="extendReview,recordNotification,listNotifications" />
     </g>
     <g id="out-worker-notify-drawing">
       <path id="out-worker-notify-clearance" d="M 2040 2362 L 2070.0 2362.0 Q 2080.0 2342.0 2090.0 2362.0 L 2138.0 2362.0 Q 2150 2362 2150.0 2374.0 L 2150.0 2785.0 Q 2150 2797 2162.0 2797.0 L 2252 2797" fill="none" stroke="#fff" stroke-width="11" stroke-linejoin="round" stroke-linecap="round" data-kind="decoration" data-edge-id="out-worker-notify" />
-      <path id="out-worker-notify" d="M 2040 2362 L 2070.0 2362.0 Q 2080.0 2342.0 2090.0 2362.0 L 2138.0 2362.0 Q 2150 2362 2150.0 2374.0 L 2150.0 2785.0 Q 2150 2797 2162.0 2797.0 L 2252 2797" fill="none" stroke="#66558d" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-worker)" data-kind="edge" data-source="worker" data-target="notices" data-source-port="out-worker-notify-out" data-target-port="out-worker-notify-in" data-directed="true" data-relation="成果发布后自动提供提醒。Worker 登记卡点后可发补材料或下载授权通知。" data-color-role="worker" data-boundary="external" data-api="recordNotification,listNotifications" />
+      <path id="out-worker-notify" d="M 2040 2362 L 2070.0 2362.0 Q 2080.0 2342.0 2090.0 2362.0 L 2138.0 2362.0 Q 2150 2362 2150.0 2374.0 L 2150.0 2785.0 Q 2150 2797 2162.0 2797.0 L 2252 2797" fill="none" stroke="#66558d" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-worker)" data-kind="edge" data-source="worker" data-target="notices" data-source-port="out-worker-notify-out" data-target-port="out-worker-notify-in" data-directed="true" data-relation="成果发布后自动提供提醒。Worker 登记卡点后可发补材料或下载授权通知。" data-color-role="worker" data-boundary="external" data-api="notificationStore,listNotifications" />
     </g>
     <g id="notice-receipt-router-drawing">
       <path id="notice-receipt-router-clearance" d="M 2252 2116 L 2232 2116 Q 2220 2116 2220 2104 L 2220 1853 Q 2240 1843 2220 1833 L 2220 560 Q 2220 548 2208 548 L 2040 548" fill="none" stroke="#fff" stroke-width="11" stroke-linejoin="round" stroke-linecap="round" data-kind="decoration" data-edge-id="notice-receipt-router" />
-      <path id="notice-receipt-router" d="M 2252 2116 L 2232 2116 Q 2220 2116 2220 2104 L 2220 1853 Q 2240 1843 2220 1833 L 2220 560 Q 2220 548 2208 548 L 2040 548" fill="none" stroke="#914860" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-notices)" data-kind="edge" data-source="notices" data-target="router" data-source-port="notice-receipt-router-out" data-target-port="notice-receipt-router-in" data-directed="true" data-relation="通知存储保存用户答复后送回原 Router，宿主按 notification_id 找回待判断的包。" data-color-role="notices" data-boundary="external" data-api="handleNotification,receiveNotificationReceipt" />
+      <path id="notice-receipt-router" d="M 2252 2116 L 2232 2116 Q 2220 2116 2220 2104 L 2220 1853 Q 2240 1843 2220 1833 L 2220 560 Q 2220 548 2208 548 L 2040 548" fill="none" stroke="#914860" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-notices)" data-kind="edge" data-source="notices" data-target="router" data-source-port="notice-receipt-router-out" data-target-port="notice-receipt-router-in" data-directed="true" data-relation="宿主按通知号取整组，直接处理有效目标或 ignore；仅需复判的答复带 notification 排入原会话。" data-color-role="notices" data-boundary="external" data-api="handleNotification,receiveNotificationReceipt" />
     </g>
     <g id="notice-receipt-worker-drawing">
       <path id="notice-receipt-worker-clearance" d="M 2252 2307 L 2090 2307 Q 2080 2287 2070 2307 L 2040 2307" fill="none" stroke="#fff" stroke-width="11" stroke-linejoin="round" stroke-linecap="round" data-kind="decoration" data-edge-id="notice-receipt-worker" />
@@ -7954,7 +8761,7 @@ text {font-family:'PingFang SC','Noto Sans CJK SC','Microsoft YaHei',Arial,sans-
     </g>
     <g id="out-tickets-drawing">
       <path id="out-tickets-clearance" d="M 2040 4141 L 2252 4141" fill="none" stroke="#fff" stroke-width="11" stroke-linejoin="round" stroke-linecap="round" data-kind="decoration" data-edge-id="out-tickets" />
-      <path id="out-tickets" d="M 2040 4141 L 2252 4141" fill="none" stroke="#6d5940" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-ticket)" data-kind="edge" data-source="ticket" data-target="tickets" data-source-port="out-tickets-out" data-target-port="out-tickets-in" data-directed="true" data-relation="固定头与节点按 JSONL 保存。刷新直接读取已提交工单并组装 nodes。" data-color-role="ticket" data-boundary="external" data-api="createTicket,appendTicketNote,mergeTickets,ticketView" />
+      <path id="out-tickets" d="M 2040 4141 L 2252 4141" fill="none" stroke="#6d5940" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-role-ticket)" data-kind="edge" data-source="ticket" data-target="tickets" data-source-port="out-tickets-out" data-target-port="out-tickets-in" data-directed="true" data-relation="固定头与节点按 JSONL 保存。刷新直接读取已提交工单并组装 nodes。" data-color-role="ticket" data-boundary="external" data-api="fusePackages,appendTicketNote,mergeTickets,ticketView" />
     </g>
   </g>
   <g id="editable-objects">
@@ -7963,14 +8770,14 @@ text {font-family:'PingFang SC','Noto Sans CJK SC','Microsoft YaHei',Arial,sans-
       <rect x="50" y="214" width="1096" height="74" rx="13" fill="#fbf2e5" id="message-band" data-node-id="message" />
       <rect x="50" y="265" width="1096" height="21" fill="#fbf2e5" id="message-band-base" data-node-id="message" />
       <text x="78" y="261" class="card" id="message-label" data-node-id="message" style="fill:#985318">看门狗与消息包</text>
-      <text x="78" y="329" class="sub" id="message-notify-title" data-node-id="message">包已入队，看门狗唤醒执行层</text>
+      <text x="78" y="329" class="sub" id="message-notify-title" data-node-id="message">看门狗每 5 秒主动提交整批（待消息层配套） · 执行侧无定时器</text>
       <rect x="78" y="347" width="1040" height="111" rx="7" fill="#f1f5f6" id="message-notify-bg" data-node-id="message" />
       <text x="94" y="375" class="code" style="fill:#344b56;font-weight:600" data-api="notify" id="message-notify-request" data-node-id="message">POST /api/router/notify</text>
-      <text x="94" y="407" class="code" data-api="notify" data-example-id="signal" data-example-format="json" data-example-row="1" id="message-notify-signal-1" data-node-id="message">{"package_ref": {"id": "pkg-017"}}</text>
-      <text x="94" y="434" class="code" data-api="notify" data-example-id="ack" data-example-format="json" data-example-row="1" id="message-notify-ack-1" data-node-id="message">{"code": "OK", "package_ref": {"id": "pkg-017"}}</text>
-      <text x="78" y="492" class="prose" id="message-notify-save" data-node-id="message">首次接管回 OK，重投回 REPLAYED。看门狗核对原包引用后出队。</text>
-      <text x="78" y="527" class="prose" id="message-notify-retry" data-node-id="message">保存失败返回 503。未拿到确定回执时记 504 ACK_UNKNOWN，按原包重投。</text>
-      <text x="78" y="570" class="sub" id="message-qq-title" data-node-id="message">按包 ID 直接读取原文 · QQ 示例</text><rect x="78" y="588" width="1040" height="465" rx="7" fill="#f1f5f6" id="message-qq-bg" data-node-id="message" /><text x="94" y="618" class="code" data-api="readPackage" data-example-id="package_raw_q" data-example-format="positional-call" data-example-row="1" id="message-qq-request" data-node-id="message">readPackage("pkg-017")</text><text x="94" y="655" class="code" data-api="readPackage" data-example-id="package_batch" data-example-format="json" data-example-row="1" id="message-qq-record-1" data-node-id="message">{"code": "OK", "records": [</text><text x="94" y="681" class="code" data-api="readPackage" data-example-id="package_batch" data-example-format="json" data-example-row="2" id="message-qq-record-2" data-node-id="message">  {"ref": {"id": "raw-016"}, "type": "text", "source": "qq",</text><text x="94" y="707" class="code" data-api="readPackage" data-example-id="package_batch" data-example-format="json" data-example-row="3" id="message-qq-record-3" data-node-id="message">   "account_id": "qq-1", "conversation_id": "volunteer-1", "message_id": "msg-094",</text><text x="94" y="733" class="code" data-api="readPackage" data-example-id="package_batch" data-example-format="json" data-example-row="4" id="message-qq-record-4" data-node-id="message">   "sender_id": "teacher-liu", "sent_at": "2026-11-17T20:29:50+08:00",</text><text x="94" y="759" class="code" data-api="readPackage" data-example-id="package_batch" data-example-format="json" data-example-row="5" id="message-qq-record-5" data-node-id="message">   "reply_to_message_id": null, "content": "这次志愿活动在体育馆北门集合。"},</text><text x="94" y="785" class="code" data-api="readPackage" data-example-id="package_batch" data-example-format="json" data-example-row="6" id="message-qq-record-6" data-node-id="message">  {"ref": {"id": "raw-017"}, "type": "text", "source": "qq",</text><text x="94" y="811" class="code" data-api="readPackage" data-example-id="package_batch" data-example-format="json" data-example-row="7" id="message-qq-record-7" data-node-id="message">   "account_id": "qq-1", "conversation_id": "volunteer-1", "message_id": "msg-095",</text><text x="94" y="837" class="code" data-api="readPackage" data-example-id="package_batch" data-example-format="json" data-example-row="8" id="message-qq-record-8" data-node-id="message">   "sender_id": "teacher-liu", "sent_at": "2026-11-17T20:30:00+08:00",</text><text x="94" y="863" class="code" data-api="readPackage" data-example-id="package_batch" data-example-format="json" data-example-row="9" id="message-qq-record-9" data-node-id="message">   "reply_to_message_id": null, "content": "请做志愿活动 PPT，以后这类 PPT 都按学校模板。"},</text><text x="94" y="889" class="code" data-api="readPackage" data-example-id="package_batch" data-example-format="json" data-example-row="10" id="message-qq-record-10" data-node-id="message">  {"ref": {"id": "raw-018"}, "type": "file", "source": "qq",</text><text x="94" y="915" class="code" data-api="readPackage" data-example-id="package_batch" data-example-format="json" data-example-row="11" id="message-qq-record-11" data-node-id="message">   "account_id": "qq-1", "conversation_id": "volunteer-1", "message_id": "msg-096",</text><text x="94" y="941" class="code" data-api="readPackage" data-example-id="package_batch" data-example-format="json" data-example-row="12" id="message-qq-record-12" data-node-id="message">   "sender_id": "teacher-liu", "sent_at": "2026-11-17T20:30:01+08:00",</text><text x="94" y="967" class="code" data-api="readPackage" data-example-id="package_batch" data-example-format="json" data-example-row="13" id="message-qq-record-13" data-node-id="message">   "reply_to_message_id": "msg-095", "content": "志愿活动模板.pptx",</text><text x="94" y="993" class="code" data-api="readPackage" data-example-id="package_batch" data-example-format="json" data-example-row="14" id="message-qq-record-14" data-node-id="message">   "download_state": "NOT_DOWNLOADED"}</text><text x="94" y="1019" class="code" data-api="readPackage" data-example-id="package_batch" data-example-format="json" data-example-row="15" id="message-qq-record-15" data-node-id="message">], "missing_refs": []}</text><text x="78" y="1092" class="prose" id="message-package-note" data-node-id="message">文字和文件记录按发送时刻排列。包内缺失原件放进 missing_refs。</text><text x="78" y="1151" class="sub" id="message-new-task-title" data-node-id="message">从全局输入框布置的任务</text><rect x="78" y="1169" width="1040" height="257" rx="7" fill="#f1f5f6" id="message-new-task-bg" data-node-id="message" /><text x="94" y="1199" class="code" data-api="readPackage" data-example-id="package_new_q" data-example-format="positional-call" data-example-row="1" id="message-new-task-request" data-node-id="message">readPackage("pkg-018")</text><text x="94" y="1236" class="code" data-api="readPackage" data-example-id="global_batch" data-example-format="json" data-example-row="1" id="message-new-task-record-1" data-node-id="message">{"code": "OK", "records": [</text><text x="94" y="1262" class="code" data-api="readPackage" data-example-id="global_batch" data-example-format="json" data-example-row="2" id="message-new-task-record-2" data-node-id="message">  {"ref": {"id": "raw-019"}, "type": "text", "source": "frontend",</text><text x="94" y="1288" class="code" data-api="readPackage" data-example-id="global_batch" data-example-format="json" data-example-row="3" id="message-new-task-record-3" data-node-id="message">   "account_id": "hnu-1", "conversation_id": "global-input",</text><text x="94" y="1314" class="code" data-api="readPackage" data-example-id="global_batch" data-example-format="json" data-example-row="4" id="message-new-task-record-4" data-node-id="message">   "message_id": "input-018",</text><text x="94" y="1340" class="code" data-api="readPackage" data-example-id="global_batch" data-example-format="json" data-example-row="5" id="message-new-task-record-5" data-node-id="message">   "sender_id": "student-1", "sent_at": "2026-11-17T20:45:00+08:00",</text><text x="94" y="1366" class="code" data-api="readPackage" data-example-id="global_batch" data-example-format="json" data-example-row="6" id="message-new-task-record-6" data-node-id="message">   "reply_to_message_id": null, "content": "帮我整理实验报告。"}</text><text x="94" y="1392" class="code" data-api="readPackage" data-example-id="global_batch" data-example-format="json" data-example-row="7" id="message-new-task-record-7" data-node-id="message">], "missing_refs": []}</text><text x="78" y="1462" class="prose" id="message-frontend-note" data-node-id="message">原话的 source 为 frontend，conversation_id 为 global-input。</text><text x="78" y="1521" class="sub" id="message-known-title" data-node-id="message">已有原始记录 ID 时批读 · 缺项示例</text><rect x="78" y="1539" width="1040" height="231" rx="7" fill="#f1f5f6" id="message-known-bg" data-node-id="message" /><text x="94" y="1569" class="code" data-api="readRawInBatch" data-example-id="batch_partial_q" data-example-format="positional-call" data-example-row="1" id="message-known-request" data-node-id="message">readRawInBatch(["raw-404", "raw-017", "raw-017"])</text><text x="94" y="1606" class="code" data-api="readRawInBatch" data-example-id="batch_partial" data-example-format="json" data-example-row="1" id="message-known-record-1" data-node-id="message">{"code": "OK", "records": [</text><text x="94" y="1632" class="code" data-api="readRawInBatch" data-example-id="batch_partial" data-example-format="json" data-example-row="2" id="message-known-record-2" data-node-id="message">  {"ref": {"id": "raw-017"}, "type": "text", "source": "qq",</text><text x="94" y="1658" class="code" data-api="readRawInBatch" data-example-id="batch_partial" data-example-format="json" data-example-row="3" id="message-known-record-3" data-node-id="message">   "account_id": "qq-1", "conversation_id": "volunteer-1", "message_id": "msg-095",</text><text x="94" y="1684" class="code" data-api="readRawInBatch" data-example-id="batch_partial" data-example-format="json" data-example-row="4" id="message-known-record-4" data-node-id="message">   "sender_id": "teacher-liu", "sent_at": "2026-11-17T20:30:00+08:00",</text><text x="94" y="1710" class="code" data-api="readRawInBatch" data-example-id="batch_partial" data-example-format="json" data-example-row="5" id="message-known-record-5" data-node-id="message">   "reply_to_message_id": null, "content": "请做志愿活动 PPT，以后这类 PPT 都按学校模板。"}</text><text x="94" y="1736" class="code" data-api="readRawInBatch" data-example-id="batch_partial" data-example-format="json" data-example-row="6" id="message-known-record-6" data-node-id="message">], "missing_refs": [{"id": "raw-404"}]}</text><text x="78" y="1808" class="prose" id="message-raw-key-note" data-node-id="message">单条只传一个 ID。记录的 ref.id 用于回读，message_id 用于对应来源消息。</text><text x="78" y="1872" class="sub" id="message-download-title" data-node-id="message">从文件记录 ID 找到本地副本</text><rect x="78" y="1891" width="1040" height="140" rx="7" fill="#f1f5f6" id="message-download-states-bg" data-node-id="message" /><text x="94" y="1929" class="code" id="message-available" data-node-id="message">DOWNLOADED      已有路径可直接用。只有 raw_id 时用 askDownloadFile 取路径。</text><text x="94" y="1968" class="code" id="message-download-needed" data-node-id="message">NOT_DOWNLOADED  先请求用户许可，再由宿主按同一个 raw_id 下载。</text><text x="94" y="2007" class="code" id="message-download-expired" data-node-id="message">UNAVAILABLE     告知文件失效，请用户补发。</text><text x="78" y="2094" class="sub" id="message-download-ack-title" data-node-id="message">下载返回实际绝对路径</text><rect x="78" y="2113" width="1040" height="96" rx="7" fill="#f1f5f6" id="message-download-path-bg" data-node-id="message" /><text x="94" y="2151" class="code" data-api="askDownloadFile" data-example-id="download_raw_q" data-example-format="positional-call" data-example-row="1" id="message-download-call" data-node-id="message">askDownloadFile("raw-020")</text><text x="94" y="2181" class="code" data-api="askDownloadFile" data-example-id="activity_list_path" data-example-format="json" data-example-row="1" id="message-download-path" data-node-id="message">"/hnu/superdot/downloads/raw-020/活动名单.xlsx"</text><text x="78" y="2255" class="prose" id="message-download-path-consume" data-node-id="message">宿主把 file_path 和原 blocked_node_id 一起交给 Worker。</text><text x="78" y="2293" class="prose" id="message-download-error" data-node-id="message">缺授权回 AUTHORIZATION_REQUIRED，确认文件失效回 CONFLICT。</text><text x="78" y="2339" class="prose" id="message-download-bin" data-node-id="message">UTF-8 文件用 DSH read。PPTX、XLSX 等按路径交给相应的 Skill 程序。</text><text x="78" y="2396" class="sub" id="message-delivery-title" data-node-id="message">下载完成后交给 Worker 的 input</text><rect x="78" y="2414" width="1040" height="158" rx="7" fill="#f1f5f6" id="message-delivery-bg" data-node-id="message" /><text x="94" y="2443" class="code" data-api="receiveNotificationReceipt" data-example-id="worker_download_input" data-example-format="json" data-example-row="1" id="message-delivery-1" data-node-id="message">{</text><text x="94" y="2469" class="code" data-api="receiveNotificationReceipt" data-example-id="worker_download_input" data-example-format="json" data-example-row="2" id="message-delivery-2" data-node-id="message">  "kind": "download", "notification_id": "notice-dl-020", "operation_id": "u-dl-020",</text><text x="94" y="2495" class="code" data-api="receiveNotificationReceipt" data-example-id="worker_download_input" data-example-format="json" data-example-row="3" id="message-delivery-3" data-node-id="message">  "input_node_id": "C/4", "blocked_node_id": "C/3", "raw_id": "raw-020",</text><text x="94" y="2521" class="code" data-api="receiveNotificationReceipt" data-example-id="worker_download_input" data-example-format="json" data-example-row="4" id="message-delivery-4" data-node-id="message">  "file_path": "/hnu/superdot/downloads/raw-020/活动名单.xlsx"</text><text x="94" y="2547" class="code" data-api="receiveNotificationReceipt" data-example-id="worker_download_input" data-example-format="json" data-example-row="5" id="message-delivery-5" data-node-id="message">}</text></g>
+      <text x="94" y="407" class="code" data-api="notify" data-example-id="batch_signal" data-example-format="json" data-example-row="1" id="message-notify-signal-1" data-node-id="message">{"batch_id":"watch-042","package_refs":[{"id":"pkg-017"},{"id":"pkg-020"}]}</text>
+      <text x="94" y="434" class="code" data-api="notify" data-example-id="batch_ack" data-example-format="json" data-example-row="1" id="message-notify-ack-1" data-node-id="message" style="font-size:19px">{"code":"OK","batch_id":"watch-042","package_refs":[{"id":"pkg-017"},{"id":"pkg-020"}]}</text>
+      <text x="78" y="492" class="prose" id="message-notify-save" data-node-id="message">按原序完整回显。相同批号原样重投回 REPLAYED，换序或换内容回 409。</text>
+      <text x="78" y="527" class="prose" id="message-notify-retry" data-node-id="message">允许单项批，不得空批或重复。重叠只派新包；旧 package_ref 请求与回执不变。</text>
+      <text x="78" y="570" class="sub" id="message-qq-title" data-node-id="message">按包 ID 直接读取原文 · QQ 示例</text><rect x="78" y="588" width="1040" height="465" rx="7" fill="#f1f5f6" id="message-qq-bg" data-node-id="message" /><text x="94" y="618" class="code" data-api="readPackage" data-example-id="package_raw_q" data-example-format="call" data-example-row="1" id="message-qq-request" data-node-id="message">readPackage({"package_id":"pkg-017"})</text><text x="94" y="655" class="code" data-api="readPackage" data-example-id="package_batch" data-example-format="json" data-example-row="1" id="message-qq-record-1" data-node-id="message">{"code": "OK", "records": [</text><text x="94" y="681" class="code" data-api="readPackage" data-example-id="package_batch" data-example-format="json" data-example-row="2" id="message-qq-record-2" data-node-id="message">  {"ref": {"id": "raw-016"}, "type": "text", "source": "qq",</text><text x="94" y="707" class="code" data-api="readPackage" data-example-id="package_batch" data-example-format="json" data-example-row="3" id="message-qq-record-3" data-node-id="message">   "account_id": "qq-1", "conversation_id": "volunteer-1", "message_id": "msg-094",</text><text x="94" y="733" class="code" data-api="readPackage" data-example-id="package_batch" data-example-format="json" data-example-row="4" id="message-qq-record-4" data-node-id="message">   "sender_id": "teacher-liu", "sent_at": "2026-11-17T20:29:50+08:00",</text><text x="94" y="759" class="code" data-api="readPackage" data-example-id="package_batch" data-example-format="json" data-example-row="5" id="message-qq-record-5" data-node-id="message">   "reply_to_message_id": null, "content": "这次志愿活动在体育馆北门集合。"},</text><text x="94" y="785" class="code" data-api="readPackage" data-example-id="package_batch" data-example-format="json" data-example-row="6" id="message-qq-record-6" data-node-id="message">  {"ref": {"id": "raw-017"}, "type": "text", "source": "qq",</text><text x="94" y="811" class="code" data-api="readPackage" data-example-id="package_batch" data-example-format="json" data-example-row="7" id="message-qq-record-7" data-node-id="message">   "account_id": "qq-1", "conversation_id": "volunteer-1", "message_id": "msg-095",</text><text x="94" y="837" class="code" data-api="readPackage" data-example-id="package_batch" data-example-format="json" data-example-row="8" id="message-qq-record-8" data-node-id="message">   "sender_id": "teacher-liu", "sent_at": "2026-11-17T20:30:00+08:00",</text><text x="94" y="863" class="code" data-api="readPackage" data-example-id="package_batch" data-example-format="json" data-example-row="9" id="message-qq-record-9" data-node-id="message">   "reply_to_message_id": null, "content": "请做志愿活动 PPT，以后这类 PPT 都按学校模板。"},</text><text x="94" y="889" class="code" data-api="readPackage" data-example-id="package_batch" data-example-format="json" data-example-row="10" id="message-qq-record-10" data-node-id="message">  {"ref": {"id": "raw-018"}, "type": "file", "source": "qq",</text><text x="94" y="915" class="code" data-api="readPackage" data-example-id="package_batch" data-example-format="json" data-example-row="11" id="message-qq-record-11" data-node-id="message">   "account_id": "qq-1", "conversation_id": "volunteer-1", "message_id": "msg-096",</text><text x="94" y="941" class="code" data-api="readPackage" data-example-id="package_batch" data-example-format="json" data-example-row="12" id="message-qq-record-12" data-node-id="message">   "sender_id": "teacher-liu", "sent_at": "2026-11-17T20:30:01+08:00",</text><text x="94" y="967" class="code" data-api="readPackage" data-example-id="package_batch" data-example-format="json" data-example-row="13" id="message-qq-record-13" data-node-id="message">   "reply_to_message_id": "msg-095", "content": "志愿活动模板.pptx",</text><text x="94" y="993" class="code" data-api="readPackage" data-example-id="package_batch" data-example-format="json" data-example-row="14" id="message-qq-record-14" data-node-id="message">   "download_state": "NOT_DOWNLOADED"}</text><text x="94" y="1019" class="code" data-api="readPackage" data-example-id="package_batch" data-example-format="json" data-example-row="15" id="message-qq-record-15" data-node-id="message">], "missing_refs": []}</text><text x="78" y="1092" class="prose" id="message-package-note" data-node-id="message">文字和文件记录按发送时刻排列。包内缺失原件放进 missing_refs。</text><text x="78" y="1151" class="sub" id="message-new-task-title" data-node-id="message">从全局输入框布置的任务</text><rect x="78" y="1169" width="1040" height="257" rx="7" fill="#f1f5f6" id="message-new-task-bg" data-node-id="message" /><text x="94" y="1199" class="code" data-api="readPackage" data-example-id="package_new_q" data-example-format="call" data-example-row="1" id="message-new-task-request" data-node-id="message">readPackage({"package_id":"pkg-018"})</text><text x="94" y="1236" class="code" data-api="readPackage" data-example-id="global_batch" data-example-format="json" data-example-row="1" id="message-new-task-record-1" data-node-id="message">{"code": "OK", "records": [</text><text x="94" y="1262" class="code" data-api="readPackage" data-example-id="global_batch" data-example-format="json" data-example-row="2" id="message-new-task-record-2" data-node-id="message">  {"ref": {"id": "raw-019"}, "type": "text", "source": "frontend",</text><text x="94" y="1288" class="code" data-api="readPackage" data-example-id="global_batch" data-example-format="json" data-example-row="3" id="message-new-task-record-3" data-node-id="message">   "account_id": "hnu-1", "conversation_id": "global-input",</text><text x="94" y="1314" class="code" data-api="readPackage" data-example-id="global_batch" data-example-format="json" data-example-row="4" id="message-new-task-record-4" data-node-id="message">   "message_id": "input-018",</text><text x="94" y="1340" class="code" data-api="readPackage" data-example-id="global_batch" data-example-format="json" data-example-row="5" id="message-new-task-record-5" data-node-id="message">   "sender_id": "student-1", "sent_at": "2026-11-17T20:45:00+08:00",</text><text x="94" y="1366" class="code" data-api="readPackage" data-example-id="global_batch" data-example-format="json" data-example-row="6" id="message-new-task-record-6" data-node-id="message">   "reply_to_message_id": null, "content": "帮我整理实验报告。"}</text><text x="94" y="1392" class="code" data-api="readPackage" data-example-id="global_batch" data-example-format="json" data-example-row="7" id="message-new-task-record-7" data-node-id="message">], "missing_refs": []}</text><text x="78" y="1462" class="prose" id="message-frontend-note" data-node-id="message">原话的 source 为 frontend，conversation_id 为 global-input。</text><text x="78" y="1521" class="sub" id="message-known-title" data-node-id="message">已有原始记录 ID 时批读 · 缺项示例</text><rect x="78" y="1539" width="1040" height="231" rx="7" fill="#f1f5f6" id="message-known-bg" data-node-id="message" /><text x="94" y="1569" class="code" data-api="readRawInBatch" data-example-id="batch_partial_q" data-example-format="positional-call" data-example-row="1" id="message-known-request" data-node-id="message">readRawInBatch(["raw-404", "raw-017", "raw-017"])</text><text x="94" y="1606" class="code" data-api="readRawInBatch" data-example-id="batch_partial" data-example-format="json" data-example-row="1" id="message-known-record-1" data-node-id="message">{"code": "OK", "records": [</text><text x="94" y="1632" class="code" data-api="readRawInBatch" data-example-id="batch_partial" data-example-format="json" data-example-row="2" id="message-known-record-2" data-node-id="message">  {"ref": {"id": "raw-017"}, "type": "text", "source": "qq",</text><text x="94" y="1658" class="code" data-api="readRawInBatch" data-example-id="batch_partial" data-example-format="json" data-example-row="3" id="message-known-record-3" data-node-id="message">   "account_id": "qq-1", "conversation_id": "volunteer-1", "message_id": "msg-095",</text><text x="94" y="1684" class="code" data-api="readRawInBatch" data-example-id="batch_partial" data-example-format="json" data-example-row="4" id="message-known-record-4" data-node-id="message">   "sender_id": "teacher-liu", "sent_at": "2026-11-17T20:30:00+08:00",</text><text x="94" y="1710" class="code" data-api="readRawInBatch" data-example-id="batch_partial" data-example-format="json" data-example-row="5" id="message-known-record-5" data-node-id="message">   "reply_to_message_id": null, "content": "请做志愿活动 PPT，以后这类 PPT 都按学校模板。"}</text><text x="94" y="1736" class="code" data-api="readRawInBatch" data-example-id="batch_partial" data-example-format="json" data-example-row="6" id="message-known-record-6" data-node-id="message">], "missing_refs": [{"id": "raw-404"}]}</text><text x="78" y="1808" class="prose" id="message-raw-key-note" data-node-id="message">单条只传一个 ID。记录的 ref.id 用于回读，message_id 用于对应来源消息。</text><text x="78" y="1872" class="sub" id="message-download-title" data-node-id="message">从文件记录 ID 找到本地副本</text><rect x="78" y="1891" width="1040" height="140" rx="7" fill="#f1f5f6" id="message-download-states-bg" data-node-id="message" /><text x="94" y="1929" class="code" id="message-available" data-node-id="message">DOWNLOADED      已有路径可直接用。只有 raw_id 时用 askDownloadFile 取路径。</text><text x="94" y="1968" class="code" id="message-download-needed" data-node-id="message">NOT_DOWNLOADED  先请求用户许可，再由宿主按同一个 raw_id 下载。</text><text x="94" y="2007" class="code" id="message-download-expired" data-node-id="message">UNAVAILABLE     告知文件失效，请用户补发。</text><text x="78" y="2094" class="sub" id="message-download-ack-title" data-node-id="message">下载返回实际绝对路径</text><rect x="78" y="2113" width="1040" height="96" rx="7" fill="#f1f5f6" id="message-download-path-bg" data-node-id="message" /><text x="94" y="2151" class="code" data-api="askDownloadFile" data-example-id="download_raw_q" data-example-format="positional-call" data-example-row="1" id="message-download-call" data-node-id="message">askDownloadFile("raw-020")</text><text x="94" y="2181" class="code" data-api="askDownloadFile" data-example-id="activity_list_path" data-example-format="json" data-example-row="1" id="message-download-path" data-node-id="message">"/hnu/superdot/downloads/raw-020/活动名单.xlsx"</text><text x="78" y="2255" class="prose" id="message-download-path-consume" data-node-id="message">宿主把 file_path 和原 blocked_node_id 一起交给 Worker。</text><text x="78" y="2293" class="prose" id="message-download-error" data-node-id="message">缺授权回 AUTHORIZATION_REQUIRED，确认文件失效回 CONFLICT。</text><text x="78" y="2339" class="prose" id="message-download-bin" data-node-id="message">UTF-8 文件用 DSH read。PPTX、XLSX 等按路径交给相应的 Skill 程序。</text><text x="78" y="2396" class="sub" id="message-delivery-title" data-node-id="message">下载完成后交给 Worker 的 input</text><rect x="78" y="2414" width="1040" height="158" rx="7" fill="#f1f5f6" id="message-delivery-bg" data-node-id="message" /><text x="94" y="2443" class="code" data-api="receiveNotificationReceipt" data-example-id="worker_download_input" data-example-format="json" data-example-row="1" id="message-delivery-1" data-node-id="message">{</text><text x="94" y="2469" class="code" data-api="receiveNotificationReceipt" data-example-id="worker_download_input" data-example-format="json" data-example-row="2" id="message-delivery-2" data-node-id="message">  "kind": "download", "notification_id": "notice-dl-020", "operation_id": "u-dl-020",</text><text x="94" y="2495" class="code" data-api="receiveNotificationReceipt" data-example-id="worker_download_input" data-example-format="json" data-example-row="3" id="message-delivery-3" data-node-id="message">  "input_node_id": "C/4", "blocked_node_id": "C/3", "raw_id": "raw-020",</text><text x="94" y="2521" class="code" data-api="receiveNotificationReceipt" data-example-id="worker_download_input" data-example-format="json" data-example-row="4" id="message-delivery-4" data-node-id="message">  "file_path": "/hnu/superdot/downloads/raw-020/活动名单.xlsx"</text><text x="94" y="2547" class="code" data-api="receiveNotificationReceipt" data-example-id="worker_download_input" data-example-format="json" data-example-row="5" id="message-delivery-5" data-node-id="message">}</text></g>
     <g id="knowledge" data-node-id="knowledge" data-kind="node" data-label="Skills、模板与记忆" data-node-type="input" data-parent="inputs">
       <rect x="48" y="2664" width="1100" height="742" rx="15" fill="white" stroke="#6f593b" stroke-width="2.6" id="knowledge-box" data-node-id="knowledge" />
       <rect x="50" y="2666" width="1096" height="74" rx="13" fill="#f5f1e9" id="knowledge-band" data-node-id="knowledge" />
@@ -7996,24 +8803,24 @@ text {font-family:'PingFang SC','Noto Sans CJK SC','Microsoft YaHei',Arial,sans-
       <text x="94" y="3306" class="code" id="knowledge-17" data-node-id="knowledge">  [第一版证据](../notes/n-017.json)</text>
       <text x="78" y="3360" class="prose" id="knowledge-18" data-node-id="knowledge" data-api="read">原操作读 operations/{operation_id}.json。会话按 ID 读明文 JSONL。</text>
     </g>
-    <g id="candidates" data-node-id="candidates" data-kind="node" data-label="工单合并匹配检索" data-node-type="input" data-parent="inputs">
+    <g id="candidates" data-node-id="candidates" data-kind="node" data-label="先分组，再核对候选" data-node-type="input" data-parent="inputs">
       <rect x="48" y="3450" width="1100" height="576" rx="15" fill="white" stroke="#6d5940" stroke-width="2.6" id="candidates-box" data-node-id="candidates" />
       <rect x="50" y="3452" width="1096" height="74" rx="13" fill="#f6f1e7" id="candidates-band" data-node-id="candidates" />
       <rect x="50" y="3503" width="1096" height="21" fill="#f6f1e7" id="candidates-band-base" data-node-id="candidates" />
-      <text x="78" y="3499" class="card" style="fill:#6d5940" id="candidates-label" data-node-id="candidates">工单合并匹配检索</text>
-      <text x="78" y="3564" class="sub" id="candidates-summary" data-node-id="candidates">① 每个包先读原文，再查全部可见简述</text>
+      <text x="78" y="3499" class="card" style="fill:#6d5940" id="candidates-label" data-node-id="candidates">先分组，再核对候选</text>
+      <text x="78" y="3564" class="sub" id="candidates-summary" data-node-id="candidates">① 逐一读完新包，按交付目标初分组，再查候选</text>
       <rect x="78" y="3584" width="1040" height="178" rx="7" fill="#f1f5f6" id="candidates-summaries-bg" data-node-id="candidates" />
       <text x="94" y="3612" class="code" data-api="readCandidateTickets" id="candidates-read" data-node-id="candidates" data-example-id="no_args" data-example-format="call" data-example-row="1">readCandidateTickets({})</text>
       <text x="94" y="3647" class="code" data-api="readCandidateTickets" data-example-id="candidate_list" data-example-row="1" data-example-format="json" id="candidates-list-1" data-node-id="candidates">[{"ticket_id": "B", "title": "志愿活动 PPT",</text>
       <text x="94" y="3673" class="code" data-api="readCandidateTickets" data-example-id="candidate_list" data-example-row="2" data-example-format="json" id="candidates-list-2" data-node-id="candidates">  "description": {"text": "按学校模板制作活动说明。", "visible": 1}},</text>
-      <text x="94" y="3699" class="code" data-api="readCandidateTickets" data-example-id="candidate_list" data-example-row="3" data-example-format="json" id="candidates-list-3" data-node-id="candidates"> {"ticket_id": "D", "title": "英语演讲报名",</text>
-      <text x="94" y="3725" class="code" data-api="readCandidateTickets" data-example-id="candidate_list" data-example-row="4" data-example-format="json" id="candidates-list-4" data-node-id="candidates">  "description": {"text": "填好英语演讲比赛报名表。", "visible": 1}}]</text>
-      <text x="78" y="3803" class="prose" id="candidates-all" data-node-id="candidates">只展示 description.visible == 1 的工单项。没有符合条件的工单时返回 []。</text>
-      <text x="78" y="3854" class="sub" id="candidates-detail" data-node-id="candidates">② 查相近工单详情，再判断新建、归入或请用户确认</text>
+      <text x="94" y="3699" class="code" data-api="readCandidateTickets" data-example-id="candidate_list" data-example-row="3" data-example-format="json" id="candidates-list-3" data-node-id="candidates"> {"ticket_id":"D","pending":true,</text>
+      <text x="94" y="3725" class="code" data-api="readCandidateTickets" data-example-id="candidate_list" data-example-row="4" data-example-format="json" id="candidates-list-4" data-node-id="candidates">  "package_refs":[{"id":"pkg-023"},{"id":"pkg-024"}]}]</text>
+      <text x="78" y="3803" class="prose" id="candidates-all" data-node-id="candidates">B 已提交且可见。D 已派工未写单，只沿 package_refs 读包，不读工单路径。</text>
+      <text x="78" y="3854" class="sub" id="candidates-detail" data-node-id="candidates">② 按需查相关工单，区分已派工组与未决询问</text>
       <rect x="78" y="3871" width="1040" height="57" rx="7" fill="#f1f5f6" id="candidates-detail-bg" data-node-id="candidates" />
       <text x="94" y="3907" class="code" data-api="read" id="candidates-one-1" data-node-id="candidates" data-example-id="read_ticket" data-example-row="1" data-example-format="call">read({"file_path":"/hnu/superdot/tickets/B.jsonl"})</text>
-      <text x="78" y="3962" class="prose" id="candidates-compare" data-node-id="candidates">pkg-021 要补 PPT 的集合时间。Router 查 B 的原始要求和成果节点，确认后交给 B。</text>
-      <text x="78" y="3997" class="prose" id="candidates-hidden" data-node-id="candidates">投递前复核目标可见性。隐藏工单仍可按路径读取。</text>
+      <text x="78" y="3962" class="prose" id="candidates-compare" data-node-id="candidates">核实 B 后可按组归入；未决事项另查 pending_reviews，相关新包可加入原卡。</text>
+      <text x="78" y="3997" class="prose" id="candidates-hidden" data-node-id="candidates">派工前复核目标。没有候选返回 []，不妨碍继续判断。</text>
     </g>
     <g id="user" data-node-id="user" data-kind="node" data-label="用户对已有工单的操作" data-node-type="input" data-parent="inputs">
       <rect x="48" y="4070" width="1100" height="1641" rx="15" fill="white" stroke="#9c4464" stroke-width="2.6" id="user-box" data-node-id="user" />
@@ -8064,38 +8871,38 @@ text {font-family:'PingFang SC','Noto Sans CJK SC','Microsoft YaHei',Arial,sans-
       <text x="94" y="5625" class="code" id="user-41" data-node-id="user" data-api="ticketView">GET /api/tickets      →    宿主读取全部工单文件</text>
       <text x="78" y="5679" class="prose" id="user-42" data-node-id="user">单张返回组装后的 ticket。全量刷新返回 items，每项含一张完整工单，包括隐藏项。</text>
     </g>
-    <g id="router" data-node-id="router" data-kind="node" data-label="Router" data-node-type="process" data-parent="execution" data-available-tools="read,skill,bash,job_output,readPackage,readRawInBatch,readCandidateTickets,createTicket,attachToTicket,recordNotification">
+    <g id="router" data-node-id="router" data-kind="node" data-label="Router" data-node-type="process" data-parent="execution" data-available-tools="read,skill,bash,job_output,readPackage,readRawInBatch,readCandidateTickets,createTicket,attachToTicket,recordNotification,extendReview">
       <rect x="1360" y="308" width="680" height="507" rx="15" fill="white" stroke="#326d4c" stroke-width="2.6" id="router-box" data-node-id="router" />
       <rect x="1362" y="310" width="676" height="74" rx="13" fill="#eaf4ed" id="router-band" data-node-id="router" />
       <rect x="1362" y="361" width="676" height="21" fill="#eaf4ed" id="router-band-base" data-node-id="router" />
       <text x="1390" y="357" class="card" id="router-label" data-node-id="router" style="fill:#326d4c">Router</text>
-      <text x="1390" y="425" class="sub" id="router-0" data-node-id="router">解析消息包</text>
-      <text x="1390" y="465" class="prose" id="router-1" data-node-id="router">每个待判定的包新开 Router Session，加载模板和顶层记忆。</text>
-      <text x="1390" y="498" class="prose" id="router-2" data-node-id="router" data-api="readPackage">调用 readPackage 读包内原文，按发送时间理解要求。</text>
-      <text x="1390" y="531" class="prose" id="router-3" data-node-id="router">需要时再打开 Skill、能力说明或相关历史。</text>
-      <text x="1390" y="584" class="sub" id="router-4" data-node-id="router">与已有工单核对</text>
-      <text x="1390" y="624" class="prose" id="router-5" data-node-id="router" data-api="readCandidateTickets">先调用 readCandidateTickets，再读命中的工单。</text>
-      <text x="1390" y="657" class="prose" id="router-6" data-node-id="router" data-api="routerPackageDelivery">归入用 attachToTicket，经 steer 派给目标 Worker。</text>
-      <text x="1390" y="690" class="prose" id="router-7" data-node-id="router" data-api="createTicket">新建用 createTicket。只有用户能选择忽略整包。</text>
-      <text x="1390" y="743" class="sub" id="router-8" data-node-id="router">建单回执与用户确认</text>
-      <text x="1390" y="783" class="prose" id="router-9" data-node-id="router">建单回 ID 后派工。存疑时保留原包并通知用户。</text>
+      <text x="1390" y="425" class="sub" id="router-0" data-node-id="router">长期会话 · 宿主 queue 串行</text>
+      <text x="1390" y="465" class="prose" id="router-1" data-node-id="router">空闲即唤醒，忙时逐批排队，不拼批。</text>
+      <text x="1390" y="498" class="prose" id="router-2" data-node-id="router" data-api="readPackage">DSH 原生压缩。逐一 readPackage 读完新包，</text>
+      <text x="1390" y="531" class="prose" id="router-3" data-node-id="router" data-api="readCandidateTickets">先按事项分组，再 readCandidateTickets({})。</text>
+      <text x="1390" y="584" class="sub" id="router-4" data-node-id="router">按组判断，不填写工单内容</text>
+      <text x="1390" y="624" class="prose" id="router-5" data-node-id="router" data-api="read">已落盘按需 read；未落盘只沿引用读包。</text>
+      <text x="1390" y="657" class="prose" id="router-6" data-node-id="router" data-api="createTicket,attachToTicket">createTicket 预定 ID；attachToTicket 归入。</text>
+      <text x="1390" y="690" class="prose" id="router-7" data-node-id="router" data-api="recordNotification,extendReview">recordNotification 异步问，extendReview 扩卡。</text>
+      <text x="1390" y="743" class="sub" id="router-8" data-node-id="router">问完继续，直到 remaining 为空</text>
+      <text x="1390" y="783" class="prose" id="router-9" data-node-id="router">用户指定有效目标或忽略，由宿主处理整组。</text>
     </g>
-    <g id="worker" data-node-id="worker" data-kind="node" data-label="Worker" data-node-type="process" data-parent="execution" data-available-tools="read,glob,grep,skill,write,edit,bash,job_output,readPackage,readRawInBatch,readNoteWithEvidence,askDownloadFile,appendTicketNote,publishResult,mergeTickets,recordNotification">
+    <g id="worker" data-node-id="worker" data-kind="node" data-label="Worker" data-node-type="process" data-parent="execution" data-available-tools="read,glob,grep,skill,write,edit,bash,job_output,readPackage,readRawInBatch,readNoteWithEvidence,askDownloadFile,fusePackages,appendTicketNote,publishResult,mergeTickets,recordNotification">
       <rect x="1360" y="2112" width="680" height="666" rx="15" fill="white" stroke="#66558d" stroke-width="2.6" id="worker-box" data-node-id="worker" />
       <rect x="1362" y="2114" width="676" height="74" rx="13" fill="#f1edf7" id="worker-band" data-node-id="worker" />
       <rect x="1362" y="2165" width="676" height="21" fill="#f1edf7" id="worker-band-base" data-node-id="worker" />
       <text x="1390" y="2161" class="card" id="worker-label" data-node-id="worker" style="fill:#66558d">Worker</text>
-      <text x="1390" y="2229" class="sub" id="worker-0" data-node-id="worker">接到工单输入</text>
-      <text x="1390" y="2269" class="prose" id="worker-1" data-node-id="worker">宿主按工单 ID 找到正在执行的 Worker，交付输入。</text>
-      <text x="1390" y="2302" class="prose" id="worker-2" data-node-id="worker">首次绑定 Session，后续执行续用本单原 Session。</text>
-      <text x="1390" y="2335" class="prose" id="worker-3" data-node-id="worker" data-api="routerPackageDelivery">宿主登记归入包后交给本单 Worker。</text>
+      <text x="1390" y="2229" class="sub" id="worker-0" data-node-id="worker">整组交付 · 每单一个固定会话</text>
+      <text x="1390" y="2269" class="prose" id="worker-1" data-node-id="worker" data-api="readPackage">依次读取 package_refs 中每个包的原文。</text>
+      <text x="1390" y="2302" class="prose" id="worker-2" data-node-id="worker" data-api="fusePackages">先 fusePackages，提交成功再开始办理。</text>
+      <text x="1390" y="2335" class="prose" id="worker-3" data-node-id="worker">首组建单；每个后续组只写一个 input。</text>
       <text x="1390" y="2388" class="sub" id="worker-4" data-node-id="worker">终止与恢复</text>
       <text x="1390" y="2428" class="prose" id="worker-5" data-node-id="worker">终止时宿主记节点、停派新工作，并取消当前执行。</text>
       <text x="1390" y="2461" class="prose" id="worker-6" data-node-id="worker">恢复已终止工单时重新显示简述，旧执行退出后续跑。</text>
       <text x="1390" y="2494" class="prose" id="worker-7" data-node-id="worker">异常恢复按中断节点核对，回到本单原 Session。</text>
       <text x="1390" y="2547" class="sub" id="worker-8" data-node-id="worker">指定 A 合并至 B</text>
       <text x="1390" y="2587" class="prose" id="worker-9" data-node-id="worker" data-api="mergeTickets">B 的 Worker 读取原操作，再调用 mergeTickets。</text>
-      <text x="1390" y="2620" class="prose" id="worker-10" data-node-id="worker">写完 B 的 merge_in 和 A 的 merge_out，返回 B。</text>
+      <text x="1390" y="2620" class="prose" id="worker-10" data-node-id="worker">保留 merge_in 和 merge_out，整合两单内容。</text>
       <text x="1390" y="2673" class="sub" id="worker-11" data-node-id="worker">等待、收尾与临时文件</text>
       <text x="1390" y="2713" class="prose" id="worker-12" data-node-id="worker" data-api="bash">等答复先登记。临时草稿在本单工作区清理。</text>
       <text x="1390" y="2746" class="prose" id="worker-13" data-node-id="worker">成果确认后由原 Worker 经 steer 筛选 Note。</text>
@@ -8105,7 +8912,7 @@ text {font-family:'PingFang SC','Noto Sans CJK SC','Microsoft YaHei',Arial,sans-
       <rect x="1362" y="3848" width="676" height="74" rx="13" fill="#f4f0e9" id="ticket-band" data-node-id="ticket" />
       <rect x="1362" y="3899" width="676" height="21" fill="#f4f0e9" id="ticket-band-base" data-node-id="ticket" />
       <text x="1390" y="3895" class="card" id="ticket-label" data-node-id="ticket" style="fill:#6d5940">工单与节点</text>
-      <text id="ticket-create-title" data-node-id="ticket" x="1390" y="3963" class="sub">Router 新建工单</text><rect id="ticket-create-bg" data-node-id="ticket" x="1390" y="3980" width="620" height="218" fill="#f1f5f6" rx="7" /><text id="ticket-create-1" data-node-id="ticket" x="1406" y="4007" class="code" data-api="createTicket" data-example-id="create_ticket" data-example-row="1" data-example-format="call">createTicket({</text><text id="ticket-create-2" data-node-id="ticket" x="1406" y="4034" class="code" data-api="createTicket" data-example-id="create_ticket" data-example-row="2" data-example-format="call">  "package_id":"pkg-017", "ticket_id":"B",</text><text id="ticket-create-3" data-node-id="ticket" x="1406" y="4061" class="code" data-api="createTicket" data-example-id="create_ticket" data-example-row="3" data-example-format="call">  "title":"志愿活动 PPT",</text><text id="ticket-create-4" data-node-id="ticket" x="1406" y="4088" class="code" data-api="createTicket" data-example-id="create_ticket" data-example-row="4" data-example-format="call">  "description":"按学校模板制作活动说明。",</text><text id="ticket-create-5" data-node-id="ticket" x="1406" y="4115" class="code" data-api="createTicket" data-example-id="create_ticket" data-example-row="5" data-example-format="call">  "requirement":"请做志愿活动 PPT，以后这类 PPT 都按学校模板。"</text><text id="ticket-create-6" data-node-id="ticket" x="1406" y="4142" class="code" data-api="createTicket" data-example-id="create_ticket" data-example-row="6" data-example-format="call">})</text><text id="ticket-created-result" data-node-id="ticket" x="1406" y="4173" class="code" data-api="createTicket" data-example-id="ticket_created" data-example-row="1" data-example-format="json">{"code": "OK", "ticket_id": "B"}</text><text id="ticket-merge-title" data-node-id="ticket" x="1390" y="4236" class="sub">目标 Worker 合并两张工单</text><rect id="ticket-merge-bg" data-node-id="ticket" x="1390" y="4250" width="620" height="125" fill="#f1f5f6" rx="7" /><text id="ticket-merge-1" data-node-id="ticket" x="1406" y="4274" class="code" data-api="mergeTickets" data-example-id="merge_tickets" data-example-row="1" data-example-format="call">mergeTickets({"source_ticket_id":"A",</text><text id="ticket-merge-2" data-node-id="ticket" x="1406" y="4298" class="code" data-api="mergeTickets" data-example-id="merge_tickets" data-example-row="2" data-example-format="call">  "target_ticket_id":"B",</text><text id="ticket-merge-3" data-node-id="ticket" x="1406" y="4322" class="code" data-api="mergeTickets" data-example-id="merge_tickets" data-example-row="3" data-example-format="call">  "operation_id":"u-024"})</text><text id="ticket-merged-result" data-node-id="ticket" x="1406" y="4350" class="code" data-api="mergeTickets" data-example-id="tickets_merged" data-example-row="1" data-example-format="json">{"code": "OK", "ticket_id": "B"}</text><text id="ticket-visibility" data-node-id="ticket" x="1390" y="4410" class="prose">建单可见。终止、并出后从候选中移除。</text></g>
+      <text id="ticket-create-title" data-node-id="ticket" x="1390" y="3963" class="sub">Worker 首次融合 · 宿主落盘</text><rect id="ticket-create-bg" data-node-id="ticket" x="1390" y="3980" width="620" height="218" fill="#f1f5f6" rx="7" /><text id="ticket-create-1" data-node-id="ticket" x="1406" y="4007" class="code" data-api="fusePackages" data-example-id="fuse_first" data-example-row="1" data-example-format="call">fusePackages({</text><text id="ticket-create-2" data-node-id="ticket" x="1406" y="4034" class="code" data-api="fusePackages" data-example-id="fuse_first" data-example-row="2" data-example-format="call">  "title":"志愿活动 PPT",</text><text id="ticket-create-3" data-node-id="ticket" x="1406" y="4061" class="code" data-api="fusePackages" data-example-id="fuse_first" data-example-row="3" data-example-format="call">  "description":"按学校模板制作活动说明。",</text><text id="ticket-create-4" data-node-id="ticket" x="1406" y="4088" class="code" data-api="fusePackages" data-example-id="fuse_first" data-example-row="4" data-example-format="call">  "requirement":</text><text id="ticket-create-5" data-node-id="ticket" x="1406" y="4115" class="code" data-api="fusePackages" data-example-id="fuse_first" data-example-row="5" data-example-format="call" style="font-size:18px">  "按学校模板制作志愿活动 PPT，写明集合地点为体育馆北门。"</text><text id="ticket-create-6" data-node-id="ticket" x="1406" y="4142" class="code" data-api="fusePackages" data-example-id="fuse_first" data-example-row="6" data-example-format="call">})</text><text id="ticket-created-result" data-node-id="ticket" x="1406" y="4173" class="code" data-api="fusePackages" data-example-id="fused_ok" data-example-row="1" data-example-format="json">{"code":"OK"}</text><text id="ticket-merge-title" data-node-id="ticket" x="1390" y="4236" class="sub">目标 Worker 合并两张工单</text><rect id="ticket-merge-bg" data-node-id="ticket" x="1390" y="4250" width="620" height="125" fill="#f1f5f6" rx="7" /><text id="ticket-merge-1" data-node-id="ticket" x="1406" y="4274" class="code" data-api="mergeTickets" data-example-id="merge_tickets" data-example-row="1" data-example-format="call">mergeTickets({"source_ticket_id":"A",</text><text id="ticket-merge-2" data-node-id="ticket" x="1406" y="4298" class="code" data-api="mergeTickets" data-example-id="merge_tickets" data-example-row="2" data-example-format="call">  "target_ticket_id":"B",</text><text id="ticket-merge-3" data-node-id="ticket" x="1406" y="4322" class="code" data-api="mergeTickets" data-example-id="merge_tickets" data-example-row="3" data-example-format="call">  "operation_id":"u-024"})</text><text id="ticket-merged-result" data-node-id="ticket" x="1406" y="4350" class="code" data-api="mergeTickets" data-example-id="tickets_merged" data-example-row="1" data-example-format="json">{"code": "OK", "ticket_id": "B"}</text><text id="ticket-visibility" data-node-id="ticket" x="1390" y="4410" class="prose">首组写头和首需求。归入只提交 requirement。</text></g>
     <g id="contexts" data-node-id="contexts" data-kind="node" data-label="上下文与新增轨迹" data-node-type="output" data-parent="outputs">
       <rect x="2252" y="212" width="1100" height="1771" rx="15" fill="white" stroke="#4a6175" stroke-width="2.6" id="contexts-box" data-node-id="contexts" />
       <rect x="2254" y="214" width="1096" height="74" rx="13" fill="#edf3f7" id="contexts-band" data-node-id="contexts" />
@@ -8113,7 +8920,7 @@ text {font-family:'PingFang SC','Noto Sans CJK SC','Microsoft YaHei',Arial,sans-
       <text x="2282" y="261" class="card" id="contexts-label" data-node-id="contexts" style="fill:#4a6175">上下文与新增轨迹</text>
       <text x="2282" y="329" class="sub" id="contexts-0" data-node-id="contexts">按工单引用回查 Session</text>
       <rect x="2282" y="348" width="1040" height="101" rx="7" fill="#f1f5f6" id="contexts-1" data-node-id="contexts" />
-      <text x="2298" y="376" class="code" id="contexts-2" data-node-id="contexts">{"kind": "session", "id": "r-017", "role": "router"}</text>
+      <text x="2298" y="376" class="code" id="contexts-2" data-node-id="contexts">{"kind": "session", "id": "r-demo", "role": "router"}</text>
       <text x="2298" y="430" class="code" id="contexts-3" data-node-id="contexts">{"kind": "session", "id": "worker-B", "role": "worker"}</text>
       <text x="2298" y="484" class="code" id="contexts-4" data-node-id="contexts" data-api="read" data-example-id="read_session_file" data-example-row="1" data-example-format="call">read({"file_path":"/hnu/superdot/sessions/worker-B.jsonl",</text>
       <text x="2298" y="517" class="code" id="contexts-5" data-node-id="contexts" data-api="read" data-example-id="read_session_file" data-example-row="2" data-example-format="call">  "offset":1,"limit":10})</text>
@@ -8130,7 +8937,7 @@ text {font-family:'PingFang SC','Noto Sans CJK SC','Microsoft YaHei',Arial,sans-
       <text x="2298" y="833" class="code" id="contexts-16" data-node-id="contexts">      "content": [</text>
       <text x="2298" y="860" class="code" id="contexts-17" data-node-id="contexts">        {</text>
       <text x="2298" y="887" class="code" id="contexts-18" data-node-id="contexts">          "type": "text",</text>
-      <text x="2298" y="914" class="code" id="contexts-19" data-node-id="contexts">          "text": "你是工单 B 的 Worker。先记录新输入，交付时附上文件引用。"</text>
+      <text x="2298" y="914" class="code" id="contexts-19" data-node-id="contexts">          "text": "你是工单 B 的 Worker。逐包查证，先融合再办理。"</text>
       <text x="2298" y="941" class="code" id="contexts-20" data-node-id="contexts">        }</text>
       <text x="2298" y="968" class="code" id="contexts-21" data-node-id="contexts">      ]</text>
       <text x="2298" y="995" class="code" id="contexts-22" data-node-id="contexts">    }</text>
@@ -8171,20 +8978,20 @@ text {font-family:'PingFang SC','Noto Sans CJK SC','Microsoft YaHei',Arial,sans-
       <text x="2282" y="2076" class="card" id="notices-label" data-node-id="notices" style="fill:#914860">给前端的通知</text>
       <text x="2282" y="2144" class="sub" id="notices-publish-title" data-node-id="notices">发通知 · Worker 请求下载文件</text>
       <rect x="2282" y="2163" width="1040" height="293" rx="7" fill="#f1f5f6" id="notices-publish-bg" data-node-id="notices" />
-      <text x="2298" y="2192" class="code" data-api="recordNotification" data-example-id="download_notice" data-example-row="1" data-example-format="json" id="notices-publish-1" data-node-id="notices">{</text>
-      <text x="2298" y="2219" class="code" data-api="recordNotification" id="notices-publish-2" data-node-id="notices" data-example-id="download_notice" data-example-row="2" data-example-format="json">  "notification_id": "notice-dl-020", "origin": "worker", "code": "INPUT_NEEDED",</text>
-      <text x="2298" y="2246" class="code" data-api="recordNotification" data-example-id="download_notice" data-example-row="3" data-example-format="json" id="notices-publish-3" data-node-id="notices">  "content": "做 PPT 需要活动名单。允许下载群里的《活动名单.xlsx》吗？",</text>
-      <text x="2298" y="2273" class="code" data-api="recordNotification" data-example-id="download_notice" data-example-row="4" data-example-format="json" id="notices-publish-4" data-node-id="notices">  "occurred_at": "2026-11-17T20:55:01+08:00", "state": "pending",</text>
-      <text x="2298" y="2300" class="code" data-api="recordNotification" data-example-id="download_notice" data-example-row="5" data-example-format="json" id="notices-publish-5" data-node-id="notices">  "ticket_id": "C", "node_id": "C/3",</text>
-      <text x="2298" y="2327" class="code" data-api="recordNotification" data-example-id="download_notice" data-example-row="6" data-example-format="json" id="notices-publish-6" data-node-id="notices">  "options": [</text>
-      <text x="2298" y="2354" class="code" data-api="recordNotification" data-example-id="download_notice" data-example-row="7" data-example-format="json" id="notices-publish-7" data-node-id="notices">    {"value": "allow", "label": "允许下载"},</text>
-      <text x="2298" y="2381" class="code" data-api="recordNotification" data-example-id="download_notice" data-example-row="8" data-example-format="json" id="notices-publish-8" data-node-id="notices">    {"value": "decline", "label": "暂不下载"}</text>
-      <text x="2298" y="2408" class="code" data-api="recordNotification" data-example-id="download_notice" data-example-row="9" data-example-format="json" id="notices-publish-9" data-node-id="notices">  ]</text>
-      <text x="2298" y="2435" class="code" data-api="recordNotification" data-example-id="download_notice" data-example-row="10" data-example-format="json" id="notices-publish-10" data-node-id="notices">}</text>
+      <text x="2298" y="2192" class="code" data-api="notificationStore" data-example-id="download_notice" data-example-row="1" data-example-format="json" id="notices-publish-1" data-node-id="notices">{</text>
+      <text x="2298" y="2219" class="code" data-api="notificationStore" id="notices-publish-2" data-node-id="notices" data-example-id="download_notice" data-example-row="2" data-example-format="json">  "notification_id": "notice-dl-020", "origin": "worker", "code": "INPUT_NEEDED",</text>
+      <text x="2298" y="2246" class="code" data-api="notificationStore" data-example-id="download_notice" data-example-row="3" data-example-format="json" id="notices-publish-3" data-node-id="notices">  "content": "做 PPT 需要活动名单。允许下载群里的《活动名单.xlsx》吗？",</text>
+      <text x="2298" y="2273" class="code" data-api="notificationStore" data-example-id="download_notice" data-example-row="4" data-example-format="json" id="notices-publish-4" data-node-id="notices">  "occurred_at": "2026-11-17T20:55:01+08:00", "state": "pending",</text>
+      <text x="2298" y="2300" class="code" data-api="notificationStore" data-example-id="download_notice" data-example-row="5" data-example-format="json" id="notices-publish-5" data-node-id="notices">  "ticket_id": "C", "node_id": "C/3",</text>
+      <text x="2298" y="2327" class="code" data-api="notificationStore" data-example-id="download_notice" data-example-row="6" data-example-format="json" id="notices-publish-6" data-node-id="notices">  "options": [</text>
+      <text x="2298" y="2354" class="code" data-api="notificationStore" data-example-id="download_notice" data-example-row="7" data-example-format="json" id="notices-publish-7" data-node-id="notices">    {"value": "allow", "label": "允许下载"},</text>
+      <text x="2298" y="2381" class="code" data-api="notificationStore" data-example-id="download_notice" data-example-row="8" data-example-format="json" id="notices-publish-8" data-node-id="notices">    {"value": "decline", "label": "暂不下载"}</text>
+      <text x="2298" y="2408" class="code" data-api="notificationStore" data-example-id="download_notice" data-example-row="9" data-example-format="json" id="notices-publish-9" data-node-id="notices">  ]</text>
+      <text x="2298" y="2435" class="code" data-api="notificationStore" data-example-id="download_notice" data-example-row="10" data-example-format="json" id="notices-publish-10" data-node-id="notices">}</text>
       <text x="2282" y="2493" class="prose" id="notices-origins" data-node-id="notices">实际来源有 router、worker、Dreamer、DataBase 等。content 由发起方逐条填写。</text>
       <text x="2282" y="2527" class="prose" id="notices-publish-rule" data-node-id="notices">发起方先确定 notification_id。重投沿用原 ID，成功返回确认码。</text>
       <rect x="2282" y="2544" width="1040" height="51" rx="7" fill="#f1f5f6" id="notices-publish-ack-bg" data-node-id="notices" />
-      <text x="2298" y="2577" class="code" data-api="recordNotification" id="notices-publish-ack-1" data-node-id="notices" data-example-id="download_saved" data-example-row="1" data-example-format="json">{"code": "OK"}</text>
+      <text x="2298" y="2577" class="code" data-api="notificationStore" id="notices-publish-ack-1" data-node-id="notices" data-example-id="download_saved" data-example-row="1" data-example-format="json">{"code": "OK"}</text>
       <text x="2282" y="2648" class="sub" id="notices-pending-title" data-node-id="notices">前台持续展示待处理通知</text>
       <rect x="2282" y="2665" width="1040" height="57" rx="7" fill="#f1f5f6" id="notices-query-bg" data-node-id="notices" />
       <text x="2298" y="2700" class="code" data-api="listNotifications" data-example-id="pending_filter" data-example-row="1" data-example-format="query" id="notices-query-1" data-node-id="notices">GET /api/notifications?state=pending</text>
@@ -8215,7 +9022,7 @@ text {font-family:'PingFang SC','Noto Sans CJK SC','Microsoft YaHei',Arial,sans-
       <rect x="2254" y="4005" width="1096" height="74" rx="13" fill="#f6f2e9" id="tickets-band" data-node-id="tickets" />
       <rect x="2254" y="4056" width="1096" height="21" fill="#f6f2e9" id="tickets-band-base" data-node-id="tickets" />
       <text x="2282" y="4052" class="card" id="tickets-label" data-node-id="tickets" style="fill:#705d40">工单及其节点流</text>
-      <text x="2282" y="4120" class="sub" id="tickets-0" data-node-id="tickets">建单后刷新 B 的完整响应</text>
+      <text x="2282" y="4120" class="sub" id="tickets-0" data-node-id="tickets">Worker 首次融合后刷新 B · 首需求引用两包及 Router 会话</text>
       <rect x="2282" y="4139" width="1040" height="533" rx="7" fill="#f1f5f6" id="tickets-1" data-node-id="tickets" />
       <text x="2298" y="4167" class="code" id="tickets-2" data-node-id="tickets" data-api="ticketView" data-example-id="ticket_get" data-example-row="1" data-example-format="json">{</text>
       <text x="2298" y="4194" class="code" id="tickets-3" data-node-id="tickets" data-api="ticketView" data-example-id="ticket_get" data-example-row="2" data-example-format="json">  "code": "OK",</text>
@@ -8223,14 +9030,14 @@ text {font-family:'PingFang SC','Noto Sans CJK SC','Microsoft YaHei',Arial,sans-
       <text x="2298" y="4248" class="code" id="tickets-5" data-node-id="tickets" data-api="ticketView" data-example-id="ticket_get" data-example-row="4" data-example-format="json">    "ticket_id": "B", "title": "志愿活动 PPT",</text>
       <text x="2298" y="4275" class="code" id="tickets-6" data-node-id="tickets" data-api="ticketView" data-example-id="ticket_get" data-example-row="5" data-example-format="json">    "description": {"text": "按学校模板制作活动说明。", "visible": 1},</text>
       <text x="2298" y="4302" class="code" id="tickets-7" data-node-id="tickets" data-api="ticketView" data-example-id="ticket_get" data-example-row="6" data-example-format="json">    "created_at": "2026-11-17T20:30:02+08:00",</text>
-      <text x="2298" y="4329" class="code" id="tickets-8" data-node-id="tickets" data-api="ticketView" data-example-id="ticket_get" data-example-row="7" data-example-format="json">    "package_refs": [{"id": "pkg-017"}], "note_refs": [],</text>
+      <text x="2298" y="4329" class="code" id="tickets-8" data-node-id="tickets" data-api="ticketView" data-example-id="ticket_get" data-example-row="7" data-example-format="json">    "package_refs":[{"id":"pkg-017"},{"id":"pkg-020"}], "note_refs":[],</text>
       <text x="2298" y="4356" class="code" id="tickets-9" data-node-id="tickets" data-api="ticketView" data-example-id="ticket_get" data-example-row="8" data-example-format="json">    "nodes": [</text>
       <text x="2298" y="4383" class="code" id="tickets-10" data-node-id="tickets" data-api="ticketView" data-example-id="ticket_get" data-example-row="9" data-example-format="json">      {</text>
       <text x="2298" y="4410" class="code" id="tickets-11" data-node-id="tickets" data-api="ticketView" data-example-id="ticket_get" data-example-row="10" data-example-format="json">        "node_id": "B/1", "created_at": "2026-11-17T20:30:02+08:00",</text>
-      <text x="2298" y="4437" class="code" id="tickets-12" data-node-id="tickets" data-api="ticketView" data-example-id="ticket_get" data-example-row="11" data-example-format="json">        "kind": "requirement", "text": "请做志愿活动 PPT，以后这类 PPT 都按学校模板。",</text>
+      <text x="2298" y="4437" class="code" id="tickets-12" data-node-id="tickets" data-api="ticketView" data-example-id="ticket_get" data-example-row="11" data-example-format="json" style="font-size:19px">        "kind":"requirement","text":"按学校模板制作志愿活动 PPT，写明集合地点为体育馆北门。",</text>
       <text x="2298" y="4464" class="code" id="tickets-13" data-node-id="tickets" data-api="ticketView" data-example-id="ticket_get" data-example-row="12" data-example-format="json">        "refs": [</text>
-      <text x="2298" y="4491" class="code" id="tickets-14" data-node-id="tickets" data-api="ticketView" data-example-id="ticket_get" data-example-row="13" data-example-format="json">          {"kind": "package", "id": "pkg-017"},</text>
-      <text x="2298" y="4518" class="code" id="tickets-15" data-node-id="tickets" data-api="ticketView" data-example-id="ticket_get" data-example-row="14" data-example-format="json">          {"kind": "session", "id": "r-017", "role": "router"}</text>
+      <text x="2298" y="4491" class="code" id="tickets-14" data-node-id="tickets" data-api="ticketView" data-example-id="ticket_get" data-example-row="13" data-example-format="json">          {"kind":"package","id":"pkg-017"},{"kind":"package","id":"pkg-020"},</text>
+      <text x="2298" y="4518" class="code" id="tickets-15" data-node-id="tickets" data-api="ticketView" data-example-id="ticket_get" data-example-row="14" data-example-format="json">          {"kind":"session","id":"r-demo","role":"router"}</text>
       <text x="2298" y="4545" class="code" id="tickets-16" data-node-id="tickets" data-api="ticketView" data-example-id="ticket_get" data-example-row="15" data-example-format="json">        ]</text>
       <text x="2298" y="4572" class="code" id="tickets-17" data-node-id="tickets" data-api="ticketView" data-example-id="ticket_get" data-example-row="16" data-example-format="json">      }</text>
       <text x="2298" y="4599" class="code" id="tickets-18" data-node-id="tickets" data-api="ticketView" data-example-id="ticket_get" data-example-row="17" data-example-format="json">    ]</text>
@@ -8246,8 +9053,8 @@ text {font-family:'PingFang SC','Noto Sans CJK SC','Microsoft YaHei',Arial,sans-
     </g>
   </g>
   <g id="explicit-ports">
-    <circle id="in-message-out" data-kind="port" data-node-id="message" data-direction="out" data-label="看门狗交付包 ID，宿主保存待办后回执。Router 凭该 ID 一次读取包内原文。" cx="1148" cy="448" r="1.5" fill="none" stroke="none" />
-    <circle id="in-message-in" data-kind="port" data-node-id="router" data-direction="in" data-label="看门狗交付包 ID，宿主保存待办后回执。Router 凭该 ID 一次读取包内原文。" cx="1360" cy="448" r="1.5" fill="none" stroke="none" />
+    <circle id="in-message-out" data-kind="port" data-node-id="message" data-direction="out" data-label="看门狗后续每 5 秒整批投递，兼容旧单包。原序全量回执，重叠仅派新包。宿主不设定时器，queue 串行交付长期 Router。" cx="1148" cy="448" r="1.5" fill="none" stroke="none" />
+    <circle id="in-message-in" data-kind="port" data-node-id="router" data-direction="in" data-label="看门狗后续每 5 秒整批投递，兼容旧单包。原序全量回执，重叠仅派新包。宿主不设定时器，queue 串行交付长期 Router。" cx="1360" cy="448" r="1.5" fill="none" stroke="none" />
     <circle id="in-worker-evidence-out" data-kind="port" data-node-id="message" data-direction="out" data-label="Worker 按包 ID 读整包原文，按 ref.id 回查指定原件。下载后沿实际路径打开文件。" cx="1148" cy="1808" r="1.5" fill="none" stroke="none" />
     <circle id="in-worker-evidence-in" data-kind="port" data-node-id="worker" data-direction="in" data-label="Worker 按包 ID 读整包原文，按 ref.id 回查指定原件。下载后沿实际路径打开文件。" cx="1360" cy="2257" r="1.5" fill="none" stroke="none" />
     <circle id="in-knowledge-router-out" data-kind="port" data-node-id="knowledge" data-direction="out" data-label="Router 用 read 或 skill 读资料，按会话 ID 用 read 或 bash 读原生 JSONL。" cx="1148" cy="2758" r="1.5" fill="none" stroke="none" />
@@ -8258,33 +9065,86 @@ text {font-family:'PingFang SC','Noto Sans CJK SC','Microsoft YaHei',Arial,sans-
     <circle id="in-user-steer-in" data-kind="port" data-node-id="steer" data-direction="in" data-label="用户的补充、反馈、终止、恢复已终止工单、恢复异常中断及指定合并，均按目标工单直接交到 steer。" cx="1656" cy="1989" r="1.5" fill="none" stroke="none" />
     <circle id="in-user-ticket-out" data-kind="port" data-node-id="user" data-direction="out" data-label="工单程序追加确认节点。刷新由前端宿主直接读取已提交工单。" cx="1148" cy="4308" r="1.5" fill="none" stroke="none" />
     <circle id="in-user-ticket-in" data-kind="port" data-node-id="ticket" data-direction="in" data-label="工单程序追加确认节点。刷新由前端宿主直接读取已提交工单。" cx="1360" cy="4308" r="1.5" fill="none" stroke="none" />
-    <circle id="router-dispatch-out" data-kind="port" data-node-id="router" data-direction="out" data-label="建单成功后，宿主交付本单路径、Worker Session ID 和首个包引用。" cx="1480" cy="815" r="1.5" fill="none" stroke="none" />
-    <circle id="router-dispatch-in" data-kind="port" data-node-id="worker" data-direction="in" data-label="建单成功后，宿主交付本单路径、Worker Session ID 和首个包引用。" cx="1480" cy="2112" r="1.5" fill="none" stroke="none" />
-    <circle id="router-existing-out" data-kind="port" data-node-id="router" data-direction="out" data-label="Router 把目标工单 ID 和新包引用交给对应 Worker 的补充入口。" cx="1848" cy="815" r="1.5" fill="none" stroke="none" />
-    <circle id="router-existing-in" data-kind="port" data-node-id="steer" data-direction="in" data-label="Router 把目标工单 ID 和新包引用交给对应 Worker 的补充入口。" cx="1848" cy="1956" r="1.5" fill="none" stroke="none" />
-    <circle id="router-ticket-out" data-kind="port" data-node-id="router" data-direction="out" data-label="新建分支调用 createTicket。写入工单头与首节点后返回工单 ID。" cx="1980" cy="815" r="1.5" fill="none" stroke="none" />
-    <circle id="router-ticket-in" data-kind="port" data-node-id="ticket" data-direction="in" data-label="新建分支调用 createTicket。写入工单头与首节点后返回工单 ID。" cx="1960" cy="3846" r="1.5" fill="none" stroke="none" />
-    <circle id="steer-worker-out" data-kind="port" data-node-id="steer" data-direction="out" data-label="宿主登记归入包的 input，再从 steer 派工。用户指定两单合并时投递原操作。" cx="1848" cy="2020" r="1.5" fill="none" stroke="none" />
-    <circle id="steer-worker-in" data-kind="port" data-node-id="worker" data-direction="in" data-label="宿主登记归入包的 input，再从 steer 派工。用户指定两单合并时投递原操作。" cx="1848" cy="2112" r="1.5" fill="none" stroke="none" />
-    <circle id="worker-ticket-out" data-kind="port" data-node-id="worker" data-direction="out" data-label="Worker 用 appendTicketNote 追加本单节点，用 mergeTickets 合并两张指定工单并取得目标单 ID。" cx="1620" cy="2778" r="1.5" fill="none" stroke="none" />
-    <circle id="worker-ticket-in" data-kind="port" data-node-id="ticket" data-direction="in" data-label="Worker 用 appendTicketNote 追加本单节点，用 mergeTickets 合并两张指定工单并取得目标单 ID。" cx="1620" cy="3846" r="1.5" fill="none" stroke="none" />
-    <circle id="out-router-session-out" data-kind="port" data-node-id="router" data-direction="out" data-label="DSH 追加 Router 的原生事件。宿主确认本轮轨迹已保存前须完成 flush。" cx="2040" cy="453" r="1.5" fill="none" stroke="none" />
-    <circle id="out-router-session-in" data-kind="port" data-node-id="contexts" data-direction="in" data-label="DSH 追加 Router 的原生事件。宿主确认本轮轨迹已保存前须完成 flush。" cx="2252" cy="453" r="1.5" fill="none" stroke="none" />
+    <circle id="router-dispatch-out" data-kind="port" data-node-id="router" data-direction="out" data-label="按首包预定 ID 后，每组向固定 Worker 交付一次全部有序引用。" cx="1480" cy="815" r="1.5" fill="none" stroke="none" />
+    <circle id="router-dispatch-in" data-kind="port" data-node-id="worker" data-direction="in" data-label="按首包预定 ID 后，每组向固定 Worker 交付一次全部有序引用。" cx="1480" cy="2112" r="1.5" fill="none" stroke="none" />
+    <circle id="router-existing-out" data-kind="port" data-node-id="router" data-direction="out" data-label="attachToTicket 按组选择目标，宿主保存关联，不预写 input。" cx="1848" cy="815" r="1.5" fill="none" stroke="none" />
+    <circle id="router-existing-in" data-kind="port" data-node-id="steer" data-direction="in" data-label="attachToTicket 按组选择目标，宿主保存关联，不预写 input。" cx="1848" cy="1956" r="1.5" fill="none" stroke="none" />
+    <circle id="router-ticket-out" data-kind="port" data-node-id="router" data-direction="out" data-label="createTicket 仅预定首包派生的工单 ID；Worker 首次融合前不落盘。" cx="1980" cy="815" r="1.5" fill="none" stroke="none" />
+    <circle id="router-ticket-in" data-kind="port" data-node-id="ticket" data-direction="in" data-label="createTicket 仅预定首包派生的工单 ID；Worker 首次融合前不落盘。" cx="1960" cy="3846" r="1.5" fill="none" stroke="none" />
+    <circle id="steer-worker-out" data-kind="port" data-node-id="steer" data-direction="out" data-label="归入整组经 steer 交付，Worker 先逐包读取再融合；用户手动合并仍交付原操作。" cx="1848" cy="2020" r="1.5" fill="none" stroke="none" />
+    <circle id="steer-worker-in" data-kind="port" data-node-id="worker" data-direction="in" data-label="归入整组经 steer 交付，Worker 先逐包读取再融合；用户手动合并仍交付原操作。" cx="1848" cy="2112" r="1.5" fill="none" stroke="none" />
+    <circle id="worker-ticket-out" data-kind="port" data-node-id="worker" data-direction="out" data-label="Worker 先 fusePackages，首组写头与引用全组及 Router 会话的首需求，后续每组写一个 input。手动合并仍用 mergeTickets。" cx="1620" cy="2778" r="1.5" fill="none" stroke="none" />
+    <circle id="worker-ticket-in" data-kind="port" data-node-id="ticket" data-direction="in" data-label="Worker 先 fusePackages，首组写头与引用全组及 Router 会话的首需求，后续每组写一个 input。手动合并仍用 mergeTickets。" cx="1620" cy="3846" r="1.5" fill="none" stroke="none" />
+    <circle id="out-router-session-out" data-kind="port" data-node-id="router" data-direction="out" data-label="每个 superdot 复用一个 Router Session，DSH 原生压缩并持久化事件。" cx="2040" cy="453" r="1.5" fill="none" stroke="none" />
+    <circle id="out-router-session-in" data-kind="port" data-node-id="contexts" data-direction="in" data-label="每个 superdot 复用一个 Router Session，DSH 原生压缩并持久化事件。" cx="2252" cy="453" r="1.5" fill="none" stroke="none" />
     <circle id="out-worker-session-out" data-kind="port" data-node-id="worker" data-direction="out" data-label="DSH 追加 Worker 的消息、工具调用及返回。本轮正常收尾时确认 flush 成功。" cx="2040" cy="2238" r="1.5" fill="none" stroke="none" />
     <circle id="out-worker-session-in" data-kind="port" data-node-id="contexts" data-direction="in" data-label="DSH 追加 Worker 的消息、工具调用及返回。本轮正常收尾时确认 flush 成功。" cx="2252" cy="1843" r="1.5" fill="none" stroke="none" />
-    <circle id="out-router-notify-out" data-kind="port" data-node-id="router" data-direction="out" data-label="Router 以自己的来源发布问题或故障。前端查询 pending 通知并持续展示。" cx="2040" cy="640" r="1.5" fill="none" stroke="none" />
-    <circle id="out-router-notify-in" data-kind="port" data-node-id="notices" data-direction="in" data-label="Router 以自己的来源发布问题或故障。前端查询 pending 通知并持续展示。" cx="2252" cy="2185" r="1.5" fill="none" stroke="none" />
+    <circle id="out-router-notify-out" data-kind="port" data-node-id="router" data-direction="out" data-label="初分组后按事项异步发 ROUTE_REVIEW，宿主自动编号，对外引用首包。extendReview 可追加新包，不阻塞后续判断。" cx="2040" cy="640" r="1.5" fill="none" stroke="none" />
+    <circle id="out-router-notify-in" data-kind="port" data-node-id="notices" data-direction="in" data-label="初分组后按事项异步发 ROUTE_REVIEW，宿主自动编号，对外引用首包。extendReview 可追加新包，不阻塞后续判断。" cx="2252" cy="2185" r="1.5" fill="none" stroke="none" />
     <circle id="out-worker-notify-out" data-kind="port" data-node-id="worker" data-direction="out" data-label="成果发布后自动提供提醒。Worker 登记卡点后可发补材料或下载授权通知。" cx="2040" cy="2362" r="1.5" fill="none" stroke="none" />
     <circle id="out-worker-notify-in" data-kind="port" data-node-id="notices" data-direction="in" data-label="成果发布后自动提供提醒。Worker 登记卡点后可发补材料或下载授权通知。" cx="2252" cy="2797" r="1.5" fill="none" stroke="none" />
     <circle id="out-notes-out" data-kind="port" data-node-id="worker" data-direction="out" data-label="按确认时保存的延迟，从 steer 投递给原工单 Worker。有内容时发布正式 Note。" cx="2040" cy="2730" r="1.5" fill="none" stroke="none" />
     <circle id="out-notes-in" data-kind="port" data-node-id="notes" data-direction="in" data-label="按确认时保存的延迟，从 steer 投递给原工单 Worker。有内容时发布正式 Note。" cx="2252" cy="3577" r="1.5" fill="none" stroke="none" />
     <circle id="out-tickets-out" data-kind="port" data-node-id="ticket" data-direction="out" data-label="固定头与节点按 JSONL 保存。刷新直接读取已提交工单并组装 nodes。" cx="2040" cy="4141" r="1.5" fill="none" stroke="none" />
     <circle id="out-tickets-in" data-kind="port" data-node-id="tickets" data-direction="in" data-label="固定头与节点按 JSONL 保存。刷新直接读取已提交工单并组装 nodes。" cx="2252" cy="4141" r="1.5" fill="none" stroke="none" />
-  <circle id="in-candidates-router-out" data-kind="port" data-node-id="candidates" data-direction="out" data-label="每个包先查全部可见简述，再读命中工单详情，然后判断新建、归入或请用户确认。" cx="1148" cy="3670" r="1.5" fill="none" stroke="none" />
-    <circle id="in-candidates-router-in" data-kind="port" data-node-id="router" data-direction="in" data-label="每个包先查全部可见简述，再读命中工单详情，然后判断新建、归入或请用户确认。" cx="1360" cy="752" r="1.5" fill="none" stroke="none" />
-    <circle id="notice-receipt-router-out" data-kind="port" data-node-id="notices" data-direction="out" data-label="通知存储保存用户答复后送回原 Router，宿主按 notification_id 找回待判断的包。" cx="2252" cy="2116" r="1.5" fill="none" stroke="none" />
-    <circle id="notice-receipt-router-in" data-kind="port" data-node-id="router" data-direction="in" data-label="通知存储保存用户答复后送回原 Router，宿主按 notification_id 找回待判断的包。" cx="2040" cy="548" r="1.5" fill="none" stroke="none" />
+  <circle id="in-candidates-router-out" data-kind="port" data-node-id="candidates" data-direction="out" data-label="读完新包并初分组后查候选。按需 read 已写工单；pending:true 仅沿 package_refs 读包。" cx="1148" cy="3670" r="1.5" fill="none" stroke="none" />
+    <circle id="in-candidates-router-in" data-kind="port" data-node-id="router" data-direction="in" data-label="读完新包并初分组后查候选。按需 read 已写工单；pending:true 仅沿 package_refs 读包。" cx="1360" cy="752" r="1.5" fill="none" stroke="none" />
+    <circle id="notice-receipt-router-out" data-kind="port" data-node-id="notices" data-direction="out" data-label="宿主按通知号取整组，直接处理有效目标或 ignore；仅需复判的答复带 notification 排入原会话。" cx="2252" cy="2116" r="1.5" fill="none" stroke="none" />
+    <circle id="notice-receipt-router-in" data-kind="port" data-node-id="router" data-direction="in" data-label="宿主按通知号取整组，直接处理有效目标或 ignore；仅需复判的答复带 notification 排入原会话。" cx="2040" cy="548" r="1.5" fill="none" stroke="none" />
     <circle id="notice-receipt-worker-out" data-kind="port" data-node-id="notices" data-direction="out" data-label="通知 ID 定位原工单、卡点和文件引用。宿主持久接收结果，仅安排一次后续工作。" cx="2252" cy="2307" r="1.5" fill="none" stroke="none" />
     <circle id="notice-receipt-worker-in" data-kind="port" data-node-id="worker" data-direction="in" data-label="通知 ID 定位原工单、卡点和文件引用。宿主持久接收结果，仅安排一次后续工作。" cx="2040" cy="2307" r="1.5" fill="none" stroke="none" />
+    </g>
+<g id="handoff-examples" aria-label="批次交接示例">
+    <text class="column" x="48" y="5868">交接示例　｜　看门狗决定批次，Router 判断分组，Worker 融合内容</text>
+    <rect x="48" y="5910" rx="18" width="1080" height="660" fill="#f1f7f3" />
+    <text x="78" y="5968" class="card" style="fill:#326d4c">01   接管与唤醒</text>
+    <text x="78" y="6018" class="prose">session_id = "r-" + key("router", superdot)　·　示例简写为 r-demo。</text>
+    <text x="78" y="6066" class="code" id="handoff-router_binding-1" data-node-id="router" data-example-id="router_binding" data-example-row="1" data-example-format="json">{</text>
+    <text x="78" y="6094" class="code" id="handoff-router_binding-2" data-node-id="router" data-example-id="router_binding" data-example-row="2" data-example-format="json">  "kind":"package_batch", "batch_id":"watch-042",</text>
+    <text x="78" y="6122" class="code" id="handoff-router_binding-3" data-node-id="router" data-example-id="router_binding" data-example-row="3" data-example-format="json">  "session_id":"r-demo", "superdot":"/hnu/superdot",</text>
+    <text x="78" y="6150" class="code" id="handoff-router_binding-4" data-node-id="router" data-example-id="router_binding" data-example-row="4" data-example-format="json">  "package_refs":[{"id":"pkg-017"},{"id":"pkg-020"}],</text>
+    <text x="78" y="6178" class="code" id="handoff-router_binding-5" data-node-id="router" data-example-id="router_binding" data-example-row="5" data-example-format="json">  "pending_reviews":[{</text>
+    <text x="78" y="6206" class="code" id="handoff-router_binding-6" data-node-id="router" data-example-id="router_binding" data-example-row="6" data-example-format="json">    "notification_id":"notice-021", "package_refs":[{"id":"pkg-012"}],</text>
+    <text x="78" y="6234" class="code" id="handoff-router_binding-7" data-node-id="router" data-example-id="router_binding" data-example-row="7" data-example-format="json">    "content":"是否跟进这次比赛报名？",</text>
+    <text x="78" y="6262" class="code" id="handoff-router_binding-8" data-node-id="router" data-example-id="router_binding" data-example-row="8" data-example-format="json">    "options":[{"value":"create","label":"建单"},</text>
+    <text x="78" y="6290" class="code" id="handoff-router_binding-9" data-node-id="router" data-example-id="router_binding" data-example-row="9" data-example-format="json">               {"value":"ignore","label":"忽略"}]</text>
+    <text x="78" y="6318" class="code" id="handoff-router_binding-10" data-node-id="router" data-example-id="router_binding" data-example-row="10" data-example-format="json">  }]</text>
+    <text x="78" y="6346" class="code" id="handoff-router_binding-11" data-node-id="router" data-example-id="router_binding" data-example-row="11" data-example-format="json">}</text>
+    <text x="78" y="6417" class="sub">新包与未决卡分开传递</text>
+    <text x="78" y="6460" class="prose">重叠包只回显，不重派。未决卡里的旧包不计入本轮新包。</text>
+    <text x="78" y="6503" class="prose">复判时传整组，并附 notification：</text>
+    <text x="78" y="6540" class="code">notification_id / code / content / answer</text>
+    <rect x="1160" y="5910" rx="18" width="1080" height="660" fill="#f1f7f3" />
+    <text x="1190" y="5968" class="card" style="fill:#326d4c">02   分组与异步确认</text>
+    <text x="1190" y="6018" class="prose">一次接收可产生多组。以下为不同决定的独立示例。</text>
+    <text x="1190" y="6066" class="code" id="handoff-create_ticket-1" data-node-id="router" data-example-id="create_ticket" data-example-row="1" data-example-format="call" data-api="createTicket">createTicket({"package_ids":["pkg-017","pkg-020"]})</text>
+    <text x="1190" y="6114" class="code" id="handoff-ticket_created-1" data-node-id="router" data-example-id="ticket_created" data-example-row="1" data-example-format="json" data-api="createTicket">{"code":"OK","ticket_id":"B","remaining":[]}</text>
+    <text x="1190" y="6160" class="prose">B 代指 key("ticket", 首包id)。此时只预定，不写工单。</text>
+    <text x="1190" y="6210" class="code" id="handoff-attach_ticket-1" data-node-id="router" data-example-id="attach_ticket" data-example-row="1" data-example-format="call" data-api="attachToTicket">attachToTicket({"package_ids":["pkg-021","pkg-022"],"ticket_id":"B"})</text>
+    <text x="1190" y="6266" class="code" id="handoff-open_review-1" data-node-id="router" data-example-id="open_review" data-example-row="1" data-example-format="call" data-api="recordNotification">recordNotification({"package_ids":["pkg-012"],</text>
+    <text x="1190" y="6294" class="code" id="handoff-open_review-2" data-node-id="router" data-example-id="open_review" data-example-row="2" data-example-format="call" data-api="recordNotification">  "content":"是否跟进这次比赛报名？",</text>
+    <text x="1190" y="6322" class="code" id="handoff-open_review-3" data-node-id="router" data-example-id="open_review" data-example-row="3" data-example-format="call" data-api="recordNotification">  "options":[{"value":"create","label":"建单"},</text>
+    <text x="1190" y="6350" class="code" id="handoff-open_review-4" data-node-id="router" data-example-id="open_review" data-example-row="4" data-example-format="call" data-api="recordNotification">             {"value":"ignore","label":"忽略"}]})</text>
+    <text x="1190" y="6404" class="code" id="handoff-extend_review-1" data-node-id="router" data-example-id="extend_review" data-example-row="1" data-example-format="call" data-api="extendReview">extendReview({"package_ids":["pkg-013"],"notification_id":"notice-021"})</text>
+    <text x="1190" y="6460" class="prose">宿主自动编号，ROUTE_REVIEW 对外只引用首包。</text>
+    <text x="1190" y="6503" class="prose">扩卡只传新增包号。未答复不阻塞；不允许自行忽略。</text>
+    <text x="1190" y="6540" class="prose">四种决定均返回 remaining，列出本轮仍需判断的包号。</text>
+    <rect x="2272" y="5910" rx="18" width="1080" height="660" fill="#f6f3fa" />
+    <text x="2302" y="5968" class="card" style="fill:#66558d">03   交给固定 Worker</text>
+    <text x="2302" y="6018" class="prose">每组交付一次。首包沿用原 ID 规则，不代替完整引用。</text>
+    <text x="2302" y="6066" class="code" id="handoff-worker_binding-1" data-node-id="worker" data-example-id="worker_binding" data-example-row="1" data-example-format="json">{</text>
+    <text x="2302" y="6094" class="code" id="handoff-worker_binding-2" data-node-id="worker" data-example-id="worker_binding" data-example-row="2" data-example-format="json">  "ticket_id":"B", "session_id":"worker-B",</text>
+    <text x="2302" y="6122" class="code" id="handoff-worker_binding-3" data-node-id="worker" data-example-id="worker_binding" data-example-row="3" data-example-format="json">  "superdot":"/hnu/superdot", "workspace":"/hnu/work/B",</text>
+    <text x="2302" y="6150" class="code" id="handoff-worker_binding-4" data-node-id="worker" data-example-id="worker_binding" data-example-row="4" data-example-format="json">  "ticket_path":"/hnu/superdot/tickets/B.jsonl", "note_id":"n-017",</text>
+    <text x="2302" y="6178" class="code" id="handoff-worker_binding-5" data-node-id="worker" data-example-id="worker_binding" data-example-row="5" data-example-format="json">  "input":{"kind":"package","package_ref":{"id":"pkg-017"},</text>
+    <text x="2302" y="6206" class="code" id="handoff-worker_binding-6" data-node-id="worker" data-example-id="worker_binding" data-example-row="6" data-example-format="json">    "package_refs":[{"id":"pkg-017"},{"id":"pkg-020"}],</text>
+    <text x="2302" y="6234" class="code" id="handoff-worker_binding-7" data-node-id="worker" data-example-id="worker_binding" data-example-row="7" data-example-format="json">    "input_node_id":"B/1"}</text>
+    <text x="2302" y="6262" class="code" id="handoff-worker_binding-8" data-node-id="worker" data-example-id="worker_binding" data-example-row="8" data-example-format="json">}</text>
+    <text x="2302" y="6324" class="sub">归入原工单 · input 示例</text>
+    <text x="2302" y="6370" class="code" id="handoff-worker_attach_input-1" data-node-id="worker" data-example-id="worker_attach_input" data-example-row="1" data-example-format="json">{"kind":"package","package_ref":{"id":"pkg-021"},</text>
+    <text x="2302" y="6398" class="code" id="handoff-worker_attach_input-2" data-node-id="worker" data-example-id="worker_attach_input" data-example-row="2" data-example-format="json"> "package_refs":[{"id":"pkg-021"},{"id":"pkg-022"}],</text>
+    <text x="2302" y="6426" class="code" id="handoff-worker_attach_input-3" data-node-id="worker" data-example-id="worker_attach_input" data-example-row="3" data-example-format="json"> "input_node_id":"B/package-pkg-021"}</text>
+    <text x="2302" y="6480" class="code" id="handoff-fuse_more-1" data-node-id="worker" data-example-id="fuse_more" data-example-row="1" data-example-format="call" data-api="fusePackages">fusePackages({"requirement":"补充集合时间并附上路线图。"})</text>
+    <text x="2302" y="6540" class="prose">宿主只追加一个引用全组的 input。旧单不重写。</text>
     </g>
 </svg>
