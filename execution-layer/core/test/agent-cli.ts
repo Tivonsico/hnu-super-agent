@@ -15,7 +15,7 @@ const HELP = `HNU 执行层 Benchmark 工具（Agent / 开发者 CLI）
   --stats                   打印「模块 × 侧重点」覆盖矩阵统计
 
 筛选与抽样:
-  -m, --module <list>       按模块筛选（逗号分隔）：router,worker,actions,notices-dl,timing,boundary,dsh-stack
+  -m, --module <list>       按模块筛选（逗号分隔）：router,worker,actions,notices-dl,timing,boundary,dsh-stack,router-stress
   -f, --focus <list>        按侧重点筛选：happy-path,timing-conflict,outlandish,boundary-input,security-guard,fault-recovery
   --family <list>           按差分场景族或前缀筛选（如 R2,B1,N1）
   -e, --engine <list>       按引擎筛选：core,dsh

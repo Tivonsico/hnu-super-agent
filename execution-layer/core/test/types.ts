@@ -9,6 +9,7 @@ export type BenchModule =
   | "timing"
   | "boundary"
   | "dsh-stack"
+  | "router-stress"
 
 export type BenchFocus =
   | "happy-path"

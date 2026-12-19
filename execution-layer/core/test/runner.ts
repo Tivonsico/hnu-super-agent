@@ -9,6 +9,7 @@ import { actions } from "./scenarios/actions.ts"
 import { notices } from "./scenarios/notices.ts"
 import { timing } from "./scenarios/timing.ts"
 import { boundaries } from "./scenarios/boundaries.ts"
+import { stress } from "./scenarios/stress.ts"
 import { dsh } from "./scenarios/dsh.ts"
 
 const DATASET_PATH = new URL("./dataset.json", import.meta.url)
@@ -38,7 +39,7 @@ export function filterCases(cases: BenchCase[], f: FilterOptions = {}): BenchCas
   return out
 }
 
-const SCENARIOS = { ...router, ...worker, ...actions, ...notices, ...timing, ...boundaries, ...dsh }
+const SCENARIOS = { ...router, ...worker, ...actions, ...notices, ...timing, ...boundaries, ...dsh, ...stress }
 
 export async function runCase(c: BenchCase, mode: RunMode = "offline"): Promise<CaseResult> {
   const s = performance.now()

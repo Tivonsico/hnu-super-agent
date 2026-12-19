@@ -1,6 +1,6 @@
 {
-  "version": "2.1.0",
-  "updated_at": "2026-11-30",
+  "version": "2.2.0",
+  "updated_at": "2026-12-19",
   "modules": [
     { "id": "router", "label": "路由分流与复判" },
     { "id": "worker", "label": "工单执行与交付" },
@@ -8,7 +8,8 @@
     { "id": "notices-dl", "label": "通知往返与附件三态" },
     { "id": "timing", "label": "时机冲突与并发竞态" },
     { "id": "boundary", "label": "出格对抗与边界防护" },
-    { "id": "dsh-stack", "label": "真实 DSH 栈集成" }
+    { "id": "dsh-stack", "label": "真实 DSH 栈集成" },
+    { "id": "router-stress", "label": "长期 Router 压力测试" }
   ],
   "focuses": [
     { "id": "happy-path", "label": "主干流程" },
@@ -1734,6 +1735,20 @@
         "templates": { "ticket.md": "工单模板要求列出成果和待确认项。" }
       },
       "expectedSummary": ["收取后台 Bash 输出", "压缩生成会话检查点", "自动补发模板和记忆"]
+    },
+    {
+      "id": "RS-01",
+      "family": "RS1-长期会话与上下文压缩",
+      "title": "跨 4 次原生压缩连续分流：12 张相似工单轮换更新与未决卡回流",
+      "module": "router-stress",
+      "focus": "timing-conflict",
+      "engine": "dsh",
+      "liveReady": true,
+      "tags": ["router", "stress", "compaction", "replay", "fusion"],
+      "description": "同一会话，6 个活动各分甲乙班，5 轮交错投递。真实模型模式每轮之间调用 DSH compactNow，核对压缩前后归属、成品、续卡与重放。离线只查队列和归属记录。",
+      "scenario": "longRouter",
+      "input": { "params": { "topics": ["图书馆参观", "新生入学培训", "实验室安全讲座", "英语演讲排练", "校史馆参观", "志愿者岗前培训"] } },
+      "expectedSummary": ["固定会话、63 次有序投递、61 次派工", "逐轮对应 12 张工单，不混入过期地点", "真实模式核对四次原生压缩", "跨轮未决卡只处理一次"]
     }
   ]
 }

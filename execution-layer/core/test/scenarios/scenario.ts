@@ -42,7 +42,7 @@ export async function makeCoreEnv(
     files, loop,
     store: new MessageTools(store),
     ...(opts.loadDiskPrompts ? {} : { prompts: { router: "R", worker: "W" } }),
-    clock: () => `2026-11-26T10:30:${String(tick++).padStart(2, "0")}+08:00`,
+    clock: () => new Date(Date.UTC(2026, 10, 26, 10, 30, tick++)).toISOString().replace(".000Z", "+08:00"),
   })
   return { root, dot, files, rawLoop, o, http: new Http(o) }
 }
