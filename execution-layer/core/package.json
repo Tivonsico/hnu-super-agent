@@ -7,6 +7,7 @@
   "scripts": {
     "test": "node --test --experimental-strip-types \"test/*.test.ts\"",
     "bench": "node --experimental-strip-types test/agent-cli.ts",
+    "bench:baseline": "node live/benchmark.mjs",
     "bench:ui": "node --experimental-strip-types test/viewer.ts"
   },
   "peerDependencies": {

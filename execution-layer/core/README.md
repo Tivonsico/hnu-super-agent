@@ -35,7 +35,7 @@ Worker 首组使用[首次派工](prompts/turns/worker/package.md)，追加使�
 
 验证前检查数据目录的 `resources/templates/` 是否覆盖默认角色。已有会话会保留开头的系统提示，因此先用新工单验证共用说明和角色，再在同一张单上验证补充、反馈和确认。
 
-离线用例验证流程，不评价模型的写作质量。真实模型验收还需确认每轮正常结束，对照原始要求检查成品、回执、追问和笔记。文件类场景应在测试环境清理前查看实物。只有完整通过验收的真实模型结果才用于更新 HTML 报告。
+离线用例验证流程，不评价模型的写作质量。真实模型验收还需确认每轮正常结束，对照原始要求检查成品、回执、追问和笔记。文件类场景应在测试环境清理前查看实物。复测单独导出，保留所有失败、跳过和实际断言结果，不覆盖历史报告。
 
 ## 本地验证
 
@@ -49,10 +49,29 @@ npm test
 
 `npm test` 包含完整离线回归。按需用 `npm run bench -- --list` 查看场景。真实模型使用当前环境中的 DeepSeek 配置或上一级目录的 `API_KEY.txt`。
 
+### 与 12 月 15 日的原版报告比较
+
+在 `core/` 执行 `npm run bench:baseline`。该命令从 Git 提交 `efc60172` 读取完整原版 `test/`，用当时的 12 个样本、断言、运行器和可视化工具测试**当前**源码与提示词。需要本地有该提交及真实模型配置。输出保存在 `execution-layer/` 下独立的带时间戳 HTML 中；即使断言失败也导出并返回非零状态。比较时逐项核对原报告的 39 条断言，不只看用例通过数。
+
+### 长期 Router 压力测试
+
+`router-stress` 是独立的 Benchmark 类别。`RS-01` 是一个连续场景，不把单次投递或单条断言算成独立样本。它让同一 Router 连续处理 99 个不同的包，逐轮核对 12 张相似工单的归属、原文引用和最新成果，并在最后处理首轮留下的待确认卡。重复投递或重复答复都不应增加派工。
+
 ```sh
-# 同一会话连续办理 12 个场景；真实模型，原件为虚构数据
-node --experimental-strip-types live/router.mjs
-# 通用基准样本，省略 --live 可离线检查流程
+npm run bench -- --module router-stress --live --json router-stress.json
+npm run bench:ui -- --report router-stress.json --export router-stress.html
+```
+
+真实模式在五轮之间主动调用四次 DSH `compactNow`，核对摘要和上下文长度，再检查下一轮判断。去掉 `--live` 只用模拟决策检查队列、工单归属和通知，不验证模型内容或压缩效果。参见[长期 Router 压力测试报告](../长期Router压力测试报告.html)。
+
+### 当前协议的离线回归和专项检查
+
+`npm test` 采用当前批次协议的离线脚本，不能等同于上述真实模型基线。`live/router.mjs` 保留原有三个冒烟场景。`live/batch.mjs` 是连续批次专项，和基准题分开记录。
+
+```sh
+# 同一会话连续办理 12 个批次专项场景
+node --experimental-strip-types live/batch.mjs
+# 当前工作区的基准脚本，省略 --live 可离线检查流程
 npm run bench -- --live --id RT-06,RT-09,RT-10,RT-12,WK-01,WK-02,WK-04,WK-11,WK-18,AC-08,ND-04,DSH-07 --json sample.json
 # 从已保存的抽测结果导出，不再请求模型
 npm run bench:ui -- --report sample.json --export report.html
@@ -67,4 +86,4 @@ npm run bench:ui -- --open
 - 已关闭且没有待筛选 Note 的工作区满 30 天后移入 `work-archive/`。用户恢复主动终止的工单时取回对应草稿。
 - 角色预设由 DSH 解析插件。独立测试安装并挂载 Bash、后台作业和压缩模块，桌面部署的依赖由消息层与 DSH 配套管理。
 
-详见[执行层工作汇报](../执行层工作汇报.md)、[真实模型抽测报告](../执行层提示词测试报告.html)和[接口契约](../PRD初稿_2026-11-16/流程图/README.md)。
+详见[执行层工作汇报](../执行层工作汇报.md)、[12 月 15 日原版报告](../执行层提示词测试报告.html)、[12 月 19 日原版复测](../执行层提示词测试报告_2026-12-19_原版复测.html)、[批次专项报告](../Router批量分流专项测试报告.html)和[接口契约](../PRD初稿_2026-11-16/流程图/README.md)。

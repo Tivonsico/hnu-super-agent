@@ -340,3 +340,5 @@ export const NATIVE_TOOLS = {
   dreamer: [],
   note: [],
 } as const
+
+export { routerTools } from "./router.ts"
