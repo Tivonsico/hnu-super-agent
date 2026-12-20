@@ -856,9 +856,21 @@ class Store(WorkOrderRepository):
         with self._connect() as connection:
             return package_delivery.next_pending(connection, iso(now if now is not None else now_local()))
 
+    def next_package_delivery_batch(self, now: Any = None, limit: int = 100) -> tuple[str, list[str]] | None:
+        with self._connect() as connection:
+            return package_delivery.next_pending_batch(connection, iso(now if now is not None else now_local()), limit)
+
     def acknowledge_package_delivery(self, package_id: str, receipt: dict, now: Any) -> bool:
         with self._connect(write=True) as connection:
             return package_delivery.acknowledge(connection, package_id, receipt, iso(now))
+
+    def acknowledge_package_delivery_batch(self, batch_id: str, package_ids: list[str], receipt: dict, now: Any) -> bool:
+        with self._connect(write=True) as connection:
+            return package_delivery.acknowledge_batch(connection, batch_id, package_ids, receipt, iso(now))
+
+    def complete_package_delivery_batch(self, batch_id: str, package_ids: list[str], now: Any) -> bool:
+        with self._connect(write=True) as connection:
+            return package_delivery.complete_batch(connection, batch_id, package_ids, iso(now))
 
     def record_package_delivery_failure(self, package_id: str, error: str, now: Any) -> None:
         with self._connect(write=True) as connection:

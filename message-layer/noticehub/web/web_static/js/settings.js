@@ -315,6 +315,7 @@ function bindChaoxingSettings(card) {
     const label = button.textContent;
     button.textContent = waiting;
     report.textContent = '';
+    if (report === result) button.after(report);
     try {
       await action();
     } catch (error) {
@@ -350,11 +351,17 @@ function bindChaoxingSettings(card) {
     } else if (connection.expired) {
       setState('warn', '登录已过期', connection.last_sync_at ? '上次同步 ' + connection.last_sync_at : '');
       hint.textContent = '请点击「检测并连接学习通」。';
+    } else if (connection.last_error && !connection.ok) {
+      setState('error', '上次同步失败', connection.last_sync_at ? '上次成功同步 ' + connection.last_sync_at : '');
+      hint.textContent = friendlyError(connection.last_error);
     } else {
       setState(connected ? 'ready' : 'idle', connected ? '已连接' : '已有登录信息，待验证', connection.last_sync_at ? '最近同步 ' + connection.last_sync_at : '');
       hint.textContent = '';
     }
-  }).catch(() => setState('error', '状态读取失败', ''));
+  }).catch(error => {
+    setState('error', '状态读取失败', '');
+    hint.textContent = error.message;
+  });
 
   function filterCourses() {
     const query = search.value.trim().toLowerCase();
@@ -403,7 +410,7 @@ function bindChaoxingSettings(card) {
       const data = await send('/api/settings', {chaoxing_enabled: checked});
       if (!data.ok) throw Error(data.error || '设置未保存，请重试。');
       sync.hidden = !checked;
-      result.textContent = checked ? '已开启接收。' : '已暂停接收。';
+      result.textContent = '';
     } catch (error) {
       enabled.checked = !checked;
       throw error;
@@ -519,13 +526,12 @@ function loadSettings() {
   syncBox.innerHTML = `<div class="section-head">
     <h2 id="sync-title" class="section-title">用 iPhone 日历看截止时间（测试功能）</h2>
   </div>
-  <p class="setting-note">测试功能：日历订阅尚在试验阶段，不影响电脑端正常使用。订阅一次，日历 App 就会定期更新工单的截止时间。</p>
   <div class="sync-layout">
     <div class="sync-qr-wrap"><img id="sync-qr" class="sync-qr" alt="iPhone 日历订阅二维码" hidden>
       <p id="sync-qr-message" class="sync-status" role="status" aria-live="polite">正在生成二维码…</p>
     </div>
     <div class="sync-copy">
-      <p>用 iPhone 相机扫码订阅，也可以复制链接手动订阅。</p>
+      <p>用 iPhone 扫码或复制链接订阅，截止时间会自动更新。</p>
       <label for="sync-url">订阅地址</label>
       <input id="sync-url" class="sync-url" type="url" autocomplete="off">
       <div class="sync-actions"><button id="sync-copy" class="btn primary" type="button">复制订阅链接</button></div>
@@ -702,6 +708,7 @@ function loadSettings() {
       // 真实原因优先：只显示 hint 的话，用户拿到的永远是「去授权」四个字，
       // 看不到「授权没走通（-60007）」这种能直接定位的原文。
       var reason=String(payload.error||'').trim();
+      if(reason)reason=friendlyError(reason);
       var hint=String(payload.error_hint||'').trim();
       if(!reason)reason=hint;
       else if(hint&&reason.indexOf(hint)<0)reason+='（'+hint+'）';
@@ -890,7 +897,7 @@ function loadSettings() {
       groupUpdateCount(box);
     }
    var dtBox=el('section','surface hosting-settings dingtalk-settings');dtBox.id='dingtalk-settings-card';dtBox.dataset.settingAnchor='dingtalk';
-    dtBox.innerHTML='<h2 class="section-title">钉钉接入</h2><p class="setting-note"></p><label class="preference"><input id="dt-enabled" type="checkbox"><span><strong>启用钉钉</strong><small>请先登录本机钉钉。</small></span></label><p id="dt-status" class="setting-note" role="status" aria-live="polite">正在检测…</p><p class="setting-note"><button id="dt-reconnect" class="btn" type="button" hidden>重连监听</button></p><p id="dt-scan" class="setting-note" role="status" aria-live="polite"></p><button id="dt-scan-now" class="btn" type="button">扫描新消息</button><div class="field"><span>我的群</span><button id="dt-load-groups" class="btn" type="button">刷新群列表</button><button id="dt-cancel-groups" class="btn" type="button" hidden>取消拉取</button></div><div id="dt-suggest-source" class="group-source" hidden></div><div id="dt-groups" class="setting-note">尚未选择群聊。</div><button id="dt-save" class="btn primary" type="button">保存群订阅</button><p id="dt-result" class="setting-note" role="status" aria-live="polite"></p>';
+    dtBox.innerHTML='<h2 class="section-title">钉钉接入</h2><label class="preference"><input id="dt-enabled" type="checkbox"><span><strong>启用钉钉</strong></span></label><p id="dt-status" class="setting-note" role="status" aria-live="polite">正在检测…</p><p class="setting-note"><button id="dt-reconnect" class="btn" type="button" hidden>重连监听</button></p><p id="dt-scan" class="setting-note" role="status" aria-live="polite"></p><button id="dt-scan-now" class="btn" type="button">扫描新消息</button><div class="field"><span>我的群</span><button id="dt-load-groups" class="btn" type="button">刷新群列表</button><button id="dt-cancel-groups" class="btn" type="button" hidden>取消拉取</button></div><div id="dt-suggest-source" class="group-source" hidden></div><div id="dt-groups" class="setting-note">尚未选择群聊。</div><button id="dt-save" class="btn primary" type="button">保存群订阅</button><p id="dt-result" class="setting-note" role="status" aria-live="polite"></p>';
     root.appendChild(dtBox);
     var dtSelected=[];var dtLoaded=false;
     function renderDingtalkGroups(payload){if(connectingDingtalk)enableAfterRead('dt');dtLoaded=true;renderGroupPicker('dingtalk',payload);}
@@ -907,14 +914,22 @@ function loadSettings() {
         clearInterval(dingtalkScanTimer);
         dingtalkScanTimer = null;
       }
+      if (v.scan_state === 'error' && v.last_error) v.last_error = friendlyError(v.last_error);
       if(v.scan_state==='running')target.textContent='⟳ '+(v.scan_stage||'正在扫描…')+' 已用 '+Number(v.scan_elapsed_seconds||0).toFixed(1)+' 秒';else if(v.scan_state==='error'){var scanMsg=v.error_hint||v.last_error||v.scan_stage||'未知错误';if(v.detail)scanMsg+='（'+v.detail+'）';target.textContent='扫描失败：'+scanMsg;}else if(v.last_read_at)target.textContent='最近读取：'+v.last_read_at+(v.last_read_seconds?'，用时 '+Number(v.last_read_seconds).toFixed(1)+' 秒':'');else target.textContent=v.scan_state==='disabled'?'':'等待扫描';}).catch(function(e){var target=document.getElementById(source==='dingtalk'?'dt-scan':'wx-scan');if(target)target.textContent='状态读取失败：'+e.message;});}
  function refreshDingtalkStatus(){api('/api/dingtalk/status').then(function(v){var node=document.getElementById('dt-status');node.textContent=v.state==='未启用'?'未连接':v.state||'状态未知';node.dataset.state=v.running?'ok':(v.enabled?'warn':'');var reconnect=document.getElementById('dt-reconnect');const scanButton=document.getElementById('dt-scan-now');if(scanButton)scanButton.hidden=!v.enabled;if(reconnect)reconnect.hidden=!(v.enabled&&!v.running&&Number(v.groups||0)>0);updateScanStatus('dingtalk');}).catch(function(e){document.getElementById('dt-status').textContent='状态读取失败：'+e.message;});}
     refreshDingtalkStatus();
-    setupGroupPull({path:'/api/dingtalk/groups',boxId:'dt-groups',buttonId:'dt-load-groups',cancelButtonId:'dt-cancel-groups',idleButtonText:'刷新群列表',busyButtonText:'正在拉取…',busyCopy:'正在读取钉钉群…',longWaitCopy:function(){return '首次读取可能较久，正在扫描数据库…';},render:renderDingtalkGroups});
+    setupGroupPull({path:'/api/dingtalk/groups',boxId:'dt-groups',buttonId:'dt-load-groups',cancelButtonId:'dt-cancel-groups',idleButtonText:'刷新群列表',busyButtonText:'正在拉取…',busyCopy:'正在读取钉钉群…',longWaitCopy:function(){return '首次读取可能较久，正在扫描数据库…';},render:renderDingtalkGroups,
+      onFailure:function(message){
+        if(connectingDingtalk) document.getElementById('dt-result').textContent=message;
+      }
+    });
      document.getElementById('dt-scan-now').onclick=function(){var button=this;button.disabled=true;api('/api/dingtalk/scan',{method:'POST',body:'{}'}).then(function(v){if(v.started===false){var box=document.getElementById('dt-scan');if(v.already_running){box.textContent=v.message||'扫描正在进行中，等这一轮跑完会自动刷新。';updateScanStatus('dingtalk');}else if(v.ok){box.textContent='未开始扫描：'+(v.error||'先勾选并保存群，或先启用钉钉');}else{box.textContent='扫描启动失败：'+(v.error||'未知原因');}return;}if(!v.ok)throw new Error(v.error||'扫描失败');updateScanStatus('dingtalk');}).catch(function(e){document.getElementById('dt-scan').textContent='扫描启动失败：'+e.message;}).then(function(){button.disabled=false;});};
 // 「重连监听」与「保存群订阅」走同一条链路：重新提交当前配置，后端就会重连监听。
 function saveDingtalkSettings(options){
+  var result = document.getElementById(options?.currentTarget?.id === 'dt-reconnect' ? 'dt-result' : 'dt-subscription-result');
   options=options&&options.type?{}:(options||{});
+  document.getElementById('dt-manual-result').textContent = '';
+  result.textContent = options.quiet ? '' : '正在保存…';
   var button=document.getElementById('dt-save');
   if(button)button.disabled=true;
   var dtGroupsBox=document.getElementById('dt-groups');
@@ -929,19 +944,21 @@ function saveDingtalkSettings(options){
   return api('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({dingtalk_enabled:!!(toggle&&toggle.checked),dingtalk_group_whitelist:finalGroups})}).then(function(v){
     if(!v.ok)throw new Error(v.error||'保存失败');
     if(boxes.length)dtSelected=groups.slice();
-    if(!options.quiet)document.getElementById('dt-result').textContent='已保存，正在重新连接监听…';
+    if(!options.quiet)result.textContent='已保存，正在重新连接监听…';
     refreshDingtalkStatus();
     return v;
   }).catch(function(e){
     dtLoaded=false;
-    if(!options.quiet)document.getElementById('dt-result').textContent='保存失败：'+e.message;
+    if(!options.quiet)result.textContent='保存失败：'+e.message;
     if(options.quiet)throw e;
   }).finally(function(){if(button)button.disabled=false;});
 }
 document.getElementById('dt-save').onclick=saveDingtalkSettings;
 document.getElementById('dt-reconnect').onclick=saveDingtalkSettings;
     var wxBox=el('section','surface hosting-settings wechat-settings');wxBox.id='wechat-settings-card';wxBox.dataset.settingAnchor='wechat';
-    wxBox.innerHTML='<h2 class="section-title">微信接入</h2><p id="wx-status" class="setting-note" role="status"></p><label class="preference"><input type="checkbox" id="wx-enabled"><span>自动读取已订阅会话</span></label><div class="wb-actions"><button id="wx-load-groups" class="btn primary" type="button">检测本机微信并连接</button><button id="wx-cancel-groups" class="btn" type="button" hidden>取消读取</button></div><div id="wx-suggest-source" class="group-source" hidden></div><div id="wx-groups"></div><button id="wx-save" class="btn primary" type="button">保存订阅</button><p id="wx-result" class="setting-note" role="status"></p><details id="wx-connection"><summary>连接参数</summary><p class="cx-hint">Windows 上不用填密钥，点「检测本机微信并连接」就能一键读取。macOS 上暂时读不了微信进程：先用 <a href="https://github.com/TANGandXUE/wcdb-key-tool" target="_blank" rel="noreferrer">wcdb-key-tool</a> 取出密钥（需要管理员密码，按它的说明操作），再粘贴到下面；填了密钥就只用密钥。</p><label class="field"><span>数据库解密密钥</span><input id="wx-key" type="password" autocomplete="off"></label><button id="wx-key-save" class="btn" type="button">保存密钥</button><p id="wx-key-status" class="setting-note" role="status"></p><label class="field"><span>微信数据目录（默认自动查找）</span><input id="wx-dir-input" type="text"></label><button id="wx-dir-save" class="btn" type="button">保存目录</button><p id="wx-dir-status" class="setting-note" role="status"></p></details>';
+    wxBox.innerHTML='<h2 class="section-title">微信接入</h2><p id="wx-status" class="setting-note" role="status"></p><label class="preference"><input type="checkbox" id="wx-enabled"><span>自动读取已订阅会话</span></label><div class="wb-actions"><button id="wx-load-groups" class="btn primary" type="button">检测本机微信并连接</button><button id="wx-cancel-groups" class="btn" type="button" hidden>取消读取</button></div><div id="wx-suggest-source" class="group-source" hidden></div><div id="wx-groups"></div><button id="wx-save" class="btn primary" type="button">保存订阅</button><p id="wx-result" class="setting-note" role="status"></p><details id="wx-connection"><summary>连接参数</summary><p class="cx-hint">Windows 上不用填密钥，点「检测本机微信并连接」就能一键读取。macOS 上暂时读不了微信进程：先用 <a href="https://github.com/TANGandXUE/wcdb-key-tool" target="_blank" rel="noreferrer">wcdb-key-tool</a> 取出密钥（需要管理员密码，按它的说明操作），再粘贴到下面；填了密钥就只用密钥。</p><label class="field"><span>数据库解密密钥</span>' +
+      '<input id="wx-key" type="text" data-secret autocapitalize="off" autocorrect="off" data-1p-ignore data-lpignore="true" autocomplete="off" spellcheck="false">' +
+      '</label><button id="wx-key-save" class="btn" type="button">保存密钥</button><p id="wx-key-status" class="setting-note" role="status"></p><label class="field"><span>微信数据目录（默认自动查找）</span><input id="wx-dir-input" type="text"></label><button id="wx-dir-save" class="btn" type="button">保存目录</button><p id="wx-dir-status" class="setting-note" role="status"></p></details>';
     root.appendChild(wxBox);
     var wxSelected=[];var wxAliases={};
     // 最近一次点「检测本机微信并连接」没读成的原因：按钮在「微信接入」卡片，错误节点在「微信监听与规则」卡片，
@@ -1027,7 +1044,7 @@ document.getElementById('dt-reconnect').onclick=saveDingtalkSettings;
     function renderWechatGroups(payload){
       enableAfterRead('wx');
       renderGroupPicker('wechat',payload);
-      document.getElementById('wx-result').textContent=payload.notice||'勾选要接收的会话，再保存订阅。';
+      document.getElementById('wx-subscription-result').textContent=payload.notice||'';
     }
     function refreshWechatStatus() {
       return api('/api/wechat/status').then(function (value) {
@@ -1039,12 +1056,15 @@ document.getElementById('dt-reconnect').onclick=saveDingtalkSettings;
         var cancel = document.getElementById('wx-cancel-groups');
         // 读取进行中按钮归 setupGroupPull 管，这里不把它点亮。
         if (load && !(cancel && !cancel.hidden)) load.disabled = blocked;
-        status.textContent = value.supported === false
+        if (value.scan_state === 'error') {
+          value.state = friendlyError(value.last_error || value.state);
+        }
+        status.textContent = lastWechatError || (value.supported === false
           ? '本机微信读取支持 macOS 和 Windows。'
           : (value.scan_state === 'error' ? (value.error_hint || value.state)
             : (value.running ? value.state
               : (blocked ? '打开「连接参数」填写数据库密钥后即可连接。'
-                : (connected ? '已连接本机微信。勾选要读取的会话，再点「保存订阅」。' : lastWechatError))));
+                : (connected ? '已连接本机微信' : value.hint || value.state || '未连接')))));
         var keyText = value.manual_key ? '解密密钥已配置。'
           : (value.saved_key ? '密钥已自动读取并存在本机，下次连接不用再授权。' : '');
         setWechatKeyStatus(keyText, keyText ? 'ok' : '');
@@ -1436,7 +1456,7 @@ function saveWechatKey() {
         +'<label class="field"><span>指定发件人</span><input class="lab-rule-senders" type="text" placeholder="QQ 号或昵称，留空不限" autocomplete="off"></label>'
         +'</div>'
         +'<label class="preference"><input class="lab-rule-atme" type="checkbox"><span><strong>只处理 @我 的消息</strong></span></label>'
-        +'<label class="preference"><input class="lab-rule-useregex" type="checkbox"><span><strong>使用正则（高级）</strong><small>开启后，条件按正则表达式匹配。</small></span></label>'
+        +'<label class="preference"><input class="lab-rule-useregex" type="checkbox"><span><strong>使用正则（高级）</strong></span></label>'
         +'<label class="field lab-rule-regex" hidden><span>正则（逗号分隔多条）</span><input class="lab-rule-regextext" type="text" placeholder="如 ^【通知】" autocomplete="off"></label>'
         +'<p class="setting-note lab-rule-hint">关键词、正则、指定发件人、只处理 @我 —— 至少填一项。</p>'
         +'</div>'
@@ -1553,6 +1573,10 @@ function saveWechatKey() {
         if(subscription)subscription.click();
       },
       after:refreshWechatStatus,
+      onFailure:function(message){
+        lastWechatError=message;
+        wxBox.querySelector('#wx-status').textContent=message;
+      },
       renderError:function(result){
         var box=document.getElementById('wx-groups');
         box.replaceChildren(groupEmptyNode('wechat',result));
@@ -1566,6 +1590,9 @@ function saveWechatKey() {
     document.getElementById('wx-key').addEventListener('keydown',function(event){if(event.key==='Enter'){event.preventDefault();saveWechatKey();}});
 function saveWechatSettings(options){
   options=options||{};
+  var result = document.getElementById('wx-subscription-result');
+  document.getElementById('wx-manual-result').textContent = '';
+  result.textContent = options.quiet ? '' : '正在保存…';
   var wxGroupsBox=document.getElementById('wx-groups');
   var savedState=wxGroupsBox?wxGroupsBox._gselCheckState:null;
   var boxes=document.querySelectorAll('#wx-groups input[type=checkbox]');
@@ -1582,11 +1609,11 @@ function saveWechatSettings(options){
     if(!v.ok)throw new Error(v.error||'保存失败');
     if(boxes.length)wxSelected=groups.slice();
     wxAliases=aliases;
-    if(!options.quiet)document.getElementById('wx-result').textContent='订阅已保存。';
+    if(!options.quiet)result.textContent='订阅已保存。';
     refreshWechatStatus();
     return v;
   }).catch(function(e){
-    if(!options.quiet)document.getElementById('wx-result').textContent='保存失败：'+e.message;
+    if(!options.quiet)result.textContent='保存失败：'+e.message;
     throw e;
   });
 }
@@ -1626,11 +1653,24 @@ document.getElementById('wx-save').onclick=function(){saveWechatSettings().catch
         groupUpdateCount(box);
         if (!groupSelectionIds(kind).includes(id)) groupSelectionIds(kind).push(id);
         input.value = '';
-        document.getElementById(kind === 'wechat' ? 'wx-result' : 'dt-result').textContent = '已添加，保存后生效。';
+        document.getElementById(prefix + '-subscription-result').textContent = '';
+        feedback.textContent = '已添加，保存后生效。';
       };
       input.onkeydown = event => { if (event.key === 'Enter') { event.preventDefault(); add.click(); } };
       field.append(input, add);
-      return field;
+      const prefix = kind === 'wechat' ? 'wx' : 'dt';
+      const feedback = el('p', 'setting-note');
+      feedback.id = prefix + '-manual-result';
+      feedback.setAttribute('role', 'status');
+      const group = el('div');
+      group.append(field, feedback);
+      return group;
+    }
+    function subscriptionResult(prefix) {
+      const feedback = el('p', 'setting-note');
+      feedback.id = prefix + '-subscription-result';
+      feedback.setAttribute('role', 'status');
+      return feedback;
     }
     function selectAllGroups(selector) {
       const button = el('button', 'btn', '全选');
@@ -1641,11 +1681,11 @@ document.getElementById('wx-save').onclick=function(){saveWechatSettings().catch
     // 「检测本机微信并连接」留在「微信接入」卡片里，和 QQ 接入的「查找本机 QQ」对齐；这里只挪订阅相关的控件。
     placeSubscriptionCard('wechat-subscriptions', '微信监听与规则', wxBox, [
       document.getElementById('wx-enabled').closest('label'), manualGroup('wechat'), selectAllGroups('#wx-groups'), document.getElementById('wx-suggest-source'), document.getElementById('wx-groups'),
-      document.getElementById('wx-save'), document.getElementById('wx-result')
+      document.getElementById('wx-save'), subscriptionResult('wx')
     ]);
     placeSubscriptionCard('dingtalk-subscriptions', '钉钉监听与规则', dtBox, [
       document.getElementById('dt-enabled').closest('label'), manualGroup('dingtalk'), document.getElementById('dt-load-groups').parentElement, selectAllGroups('#dt-groups'), document.getElementById('dt-suggest-source'),
-      document.getElementById('dt-groups'), document.getElementById('dt-save'), document.getElementById('dt-result')
+      document.getElementById('dt-groups'), document.getElementById('dt-save'), subscriptionResult('dt')
     ]);
     placeSubscriptionCard('chaoxing-subscriptions', '学习通监听与规则', cxBox, [
       document.getElementById('cx-subscriptions')
@@ -1693,15 +1733,11 @@ document.getElementById('wx-save').onclick=function(){saveWechatSettings().catch
       const load=document.getElementById(prefix+'-load-groups');
       if(prefix==='dt'){
         const connect=el('button','btn primary','检测本机钉钉并连接');connect.type='button';
-        connect.onclick=()=>{connectingDingtalk=true;load.click();};
+        connect.onclick=()=>{connectingDingtalk=true;result.textContent='';load.click();};
         bar.append(connect);
         new MutationObserver(()=>{
           connect.disabled=load.disabled;
-          if(!load.disabled && connectingDingtalk){
-            connectingDingtalk=false;
-            const text=document.getElementById('dt-groups').textContent;
-            if(/失败|取消/.test(text))document.getElementById('dt-result').textContent=text;
-          }
+          if(!load.disabled) connectingDingtalk=false;
         }).observe(load,{attributes:true,attributeFilter:['disabled']});
       }else bar.append(load,document.getElementById('wx-cancel-groups'));
       const result=document.getElementById(prefix+'-result');
@@ -1878,16 +1914,20 @@ document.getElementById('wx-save').onclick=function(){saveWechatSettings().catch
   })();
   var themeBox = document.createElement('section'); themeBox.className='surface hosting-settings'; themeBox.dataset.settingAnchor='appearance';
   themeBox.innerHTML='<h2 class="section-title">主题与动效</h2><img class="whale-preview" src="/whale/done.png" width="76" height="76" alt="">'
-    +'<fieldset id="pref-theme" class="theme-choice-list"><legend>整体配色</legend>'
+    +'<fieldset id="pref-theme" class="theme-choice-list"><legend>界面风格</legend>'
     +Object.entries(CONSOLE_THEMES).map(function (entry) {
-      return '<label class="theme-option"><input type="radio" name="pref-theme" value="'+entry[0]+'"><span class="theme-option-body"><strong>'+entry[1][0]+'</strong></span></label>';
+      var preview = window.superdotArt?.illustration(entry[0], 'report')
+        || (entry[0] === 'cream' ? '<span class="classic-paper"></span>' : '');
+      return '<label class="theme-option"><input type="radio" name="pref-theme" value="'+entry[0]+'">'
+        + '<span class="theme-option-body"><span class="theme-preview" aria-hidden="true">'+preview+'</span>'
+        + '<strong>'+entry[1][0]+'</strong></span></label>';
     }).join('')+'</fieldset>'
     +'<fieldset id="pref-font-scale" class="theme-choice-list"><legend>字号</legend>'
     +'<label class="theme-option"><input name="pref-font-scale" type="radio" value="default"><span class="theme-option-body"><strong>默认</strong></span></label>'
     +'<label class="theme-option"><input name="pref-font-scale" type="radio" value="large"><span class="theme-option-body"><strong>偏大</strong></span></label>'
     +'<label class="theme-option"><input name="pref-font-scale" type="radio" value="xlarge"><span class="theme-option-body"><strong>很大</strong></span></label>'
-    +'<p id="pref-font-scale-note" class="setting-note">保存在本机 SuperDot</p></fieldset>'
-    +'<fieldset class="preference-list local-preferences"><legend>界面动效</legend><label class="preference"><input id="pref-motion-enabled" type="checkbox"><span><strong>轻微动效</strong><small id="pref-motion-note"></small></span></label></fieldset>'
+    +'</fieldset>'
+    +'<label class="preference motion-row"><span><strong>轻微动效</strong></span><input id="pref-motion-enabled" type="checkbox" role="switch"></label>'
     +'<fieldset id="pref-notice-tint" class="theme-choice-list"><legend>通知颜色</legend>'
     +'<div class="accent-swatches" role="radiogroup" aria-label="通知颜色">'
     +'<button type="button" class="accent-swatch" role="radio" aria-checked="true" data-tint="" aria-label="跟随纸面" title="跟随纸面" style="background:var(--paper-raise)"></button>'
@@ -1896,7 +1936,7 @@ document.getElementById('wx-save').onclick=function(){saveWechatSettings().catch
     +'<button type="button" class="accent-swatch" role="radio" aria-checked="false" data-tint="#B0713F" aria-label="赭橙" title="赭橙" style="background:color-mix(in srgb,#B0713F 30%,var(--paper-raise))"></button>'
     +'<button type="button" class="accent-swatch" role="radio" aria-checked="false" data-tint="#5E7B8B" aria-label="黛蓝" title="黛蓝" style="background:color-mix(in srgb,#5E7B8B 30%,var(--paper-raise))"></button>'
     +'<button type="button" class="accent-swatch" role="radio" aria-checked="false" data-tint="#6E6A5E" aria-label="石墨" title="石墨" style="background:color-mix(in srgb,#6E6A5E 30%,var(--paper-raise))"></button>'
-    +'</div><p class="setting-note">右上角悬浮通知那层磨砂玻璃的底色。</p></fieldset>';
+    +'</div></fieldset>';
   function petSwitches(pairs, attribute) {
     return pairs.map(function (pair) {
       return '<label class="preference"><input type="checkbox" '+attribute+'="'+pair[0]+'"> '+pair[1]+'</label>';
@@ -2052,31 +2092,30 @@ document.getElementById('wx-save').onclick=function(){saveWechatSettings().catch
   pushPanel.className = 'surface hosting-settings';
   pushPanel.dataset.settingAnchor = 'push';
   pushPanel.innerHTML = `<h2 class="section-title">手机接收工单提醒（测试功能）</h2>
-    <div id="push-settings" class="push-settings">
-      <p>测试功能：手机消息推送尚在试验阶段，不影响电脑端正常使用。选择你平时用的通知渠道，例如微信或工作群。保存后可以发一条测试消息。</p>
-      <details class="push-channel" data-channel="wxpusher"><summary>WxPusher 微信推送 <small class="setting-note">发给指定微信用户</small></summary>
+    <div id="push-settings" class="push-settings" role="group" aria-label="推送渠道" aria-description="选择你平时用的通知渠道，例如微信或工作群。">
+      <details class="push-channel" data-channel="wxpusher"><summary>WxPusher 微信推送</summary>
         <p>在官网创建标准推送应用，填写应用密钥。接收人关注应用后，在「用户管理」中获取接收人 UID。</p>
         <a class="push-help" data-help="wxpusher" target="_blank" rel="noreferrer">打开 WxPusher</a>
-        <label class="field"><span>应用密钥</span><input id="push-wxpusher_key" type="password" autocomplete="off" spellcheck="false"></label>
+        <label class="field"><span>应用密钥</span><input id="push-wxpusher_key" type="text" data-secret autocapitalize="off" autocorrect="off" data-1p-ignore data-lpignore="true" autocomplete="off" spellcheck="false"></label>
         <label class="field"><span>接收人 UID</span><input id="push-wxpusher_uids" type="text" autocomplete="off" aria-label="WxPusher UID" placeholder="多个 UID 用逗号分隔"></label>
         <details class="settings-extra"><summary>群发设置</summary>
           <p>填写话题 ID，把同一条提醒发给订阅该话题的人。</p>
           <label class="field"><span>话题 ID</span><input id="push-wxpusher_topic_ids" type="text" autocomplete="off"></label>
         </details>
       </details>
-      <details class="push-channel" data-channel="serverchan"><summary>Server 酱 <small class="setting-note">用已有的 Server 酱收提醒</small></summary>
+      <details class="push-channel" data-channel="serverchan"><summary>Server 酱</summary>
         <p>登录官网，在发送密钥页面获取密钥。</p>
         <a class="push-help" data-help="serverchan" target="_blank" rel="noreferrer">打开 Server 酱</a>
-        <label class="field"><span>发送密钥</span><input id="push-serverchan_keys" type="password" autocomplete="off" spellcheck="false"></label>
+        <label class="field"><span>发送密钥</span><input id="push-serverchan_keys" type="text" data-secret autocapitalize="off" autocorrect="off" data-1p-ignore data-lpignore="true" autocomplete="off" spellcheck="false"></label>
       </details>
-      <details class="push-channel" data-channel="pushplus"><summary>PushPlus <small class="setting-note">收一对一通知</small></summary>
+      <details class="push-channel" data-channel="pushplus"><summary>PushPlus</summary>
         <p>登录官网，在「一对一消息」中获取用户密钥。</p>
         <a class="push-help" data-help="pushplus" target="_blank" rel="noreferrer">打开 PushPlus</a>
-        <label class="field"><span>用户密钥</span><input id="push-pushplus_key" type="password" autocomplete="off" spellcheck="false"></label>
+        <label class="field"><span>用户密钥</span><input id="push-pushplus_key" type="text" data-secret autocapitalize="off" autocorrect="off" data-1p-ignore data-lpignore="true" autocomplete="off" spellcheck="false"></label>
       </details>
-      <details class="push-channel" data-channel="custom"><summary>群机器人 <small class="setting-note">发到工作群</small></summary>
+      <details class="push-channel" data-channel="custom"><summary>群机器人</summary>
         <p>在企业微信、钉钉或飞书的群里添加机器人，再把地址填到这里。钉钉机器人启用加签时，按「地址|签名密钥」填写。</p>
-        <label class="field"><span>机器人地址</span><input id="push-robot-urls" type="password" autocomplete="off" spellcheck="false"></label>
+        <label class="field"><span>机器人地址</span><input id="push-robot-urls" type="text" data-secret autocapitalize="off" autocorrect="off" data-1p-ignore data-lpignore="true" autocomplete="off" spellcheck="false"></label>
       </details>
       <div class="settings-row-actions">
 
@@ -2110,7 +2149,7 @@ document.getElementById('wx-save').onclick=function(){saveWechatSettings().catch
           <div class="llm-label"><label for="llm-key">API Key</label>
             <a id="llm-help-link" target="_blank" rel="noreferrer" hidden>获取 API Key</a>
           </div>
-          <input id="llm-key" type="password" data-draft-on-edit autocomplete="off" spellcheck="false" disabled>
+          <input id="llm-key" type="text" data-secret autocapitalize="off" autocorrect="off" data-1p-ignore data-lpignore="true" data-draft-on-edit autocomplete="off" spellcheck="false" disabled>
         </div>
         <img class="llm-key-art" src="/whale/key-token.png" width="148" height="148" alt="" decoding="async">
       </div>
@@ -2125,7 +2164,7 @@ document.getElementById('wx-save').onclick=function(){saveWechatSettings().catch
       </div>
     </form>`;
   root.appendChild(aiBox);
-   var motionToggle = document.getElementById('pref-motion-enabled');
+  var motionToggle = document.getElementById('pref-motion-enabled');
   motionToggle.checked = !motionPreferencePaused;
   motionToggle.addEventListener('change', function () { setMotionPreference(motionToggle.checked); });
   updateMotionNote();
@@ -2261,7 +2300,7 @@ document.getElementById('wx-save').onclick=function(){saveWechatSettings().catch
     var readyUrl = state === 'ready' ? String(snap.url || '') : '';
     function message(fallback) {
       var text = document.createElement('span');
-      text.textContent = String(snap.message || fallback);
+      text.textContent = state === 'error' ? friendlyError(snap.message || fallback) : String(snap.message || fallback);
       return text.innerHTML;
     }
     var body;
@@ -2276,17 +2315,18 @@ document.getElementById('wx-save').onclick=function(){saveWechatSettings().catch
       body = '<p class="setting-note tunnel-error">' + message('开通没有成功。') + '</p>'
         + '<button id="tunnel-retry" class="btn" type="button">重试</button>';
     } else if (state === 'waiting_login') {
-      body = '<p class="setting-note">' + message('请在打开的浏览器里登录 Tailscale，登录完会自动继续。') + '</p>';
+      body = '<p class="setting-note">' + message('请在浏览器中登录 Tailscale。') + '</p>';
       var authUrl = safeUrl(snap.auth_url || '');
       if (authUrl) {
         body += '<p><a href="' + authUrl.replace(/"/g, '&quot;') + '" target="_blank" rel="noreferrer">打开 Tailscale 登录页</a></p>';
       }
-      body += '<p class="setting-note">登录完成后这里会自动变成公网地址，不用刷新页面。</p>';
+      body += '<p class="setting-note">登录后自动显示公网地址。</p>';
     } else if (busy) {
-      body = '<p class="setting-note">' + message('正在开通公网入口…') + '</p>'
+      var progress = message('');
+      body = (progress && !/^正在开通(公网入口)?…$/.test(progress) ? '<p class="setting-note">' + progress + '</p>' : '')
         + '<button id="tunnel-start" class="btn primary" type="button" disabled>正在开通…</button>';
     } else if (provider === 'cloudflare') {
-      body = '<p class="setting-note">Cloudflare 无需注册，首次开通时会下载连接组件。</p>'
+      body = '<p class="setting-note">首次开通时会下载连接组件。</p>'
         + '<button id="tunnel-start" class="btn primary" type="button">开通公网</button>';
     } else {
       body = '<p class="setting-note">电脑需安装并登录 Tailscale。</p>'
@@ -2435,7 +2475,20 @@ document.getElementById('wx-save').onclick=function(){saveWechatSettings().catch
   };
   document.getElementById('push-clear').onclick=function(){if(!window.confirm('确定清空全部推送通道配置吗？清空后「截止提醒」将发不出去。'))return;savePushSettings(true);};
   function applyPushHelp(map){if(!map)return;var links=document.querySelectorAll('a.push-help[data-help]');for(var i=0;i<links.length;i++){var url=safeUrl(map[links[i].getAttribute('data-help')]);if(url){links[i].href=url;links[i].rel='noreferrer';}}}
-  function testPush(){var box=document.getElementById('push-result');box.textContent='正在发送测试消息…';return api('/api/settings/test-push',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(function(result){var list=result.results||[];if(!list.length){box.textContent=result.error||'还没有配置任何推送通道：先在上面填好并保存。';return;}var text=list.map(function(item){return (item.ok?'收到：':'失败：')+item.channel+(item.ok?'':(' · '+(item.error||'原因不明')));}).join('；');box.textContent=result.ok?('测试消息已发送：'+text):('部分渠道发送失败：'+text);if(result.ok)showFeedback('测试消息已发出','success');}).catch(function(error){box.textContent='测试失败：'+error.message;});}
+  function testPush() {
+    const box = document.getElementById('push-result');
+    box.textContent = '正在发送测试消息…';
+    return api('/api/settings/test-push', {method:'POST', body:'{}'}).then(result => {
+      const list = result.results || [];
+      if (!list.length) {
+        box.textContent = result.error || '请先填写并保存推送通道。';
+        return;
+      }
+      box.textContent = list.map(item => pushChannelName(item.channel) + ' · ' +
+        (item.ok ? '测试消息已发送' : friendlyError(item.error || '发送失败，请检查通道配置。'))).join('\n');
+      if (result.ok) showFeedback('测试消息已发出', 'success');
+    }).catch(error => { box.textContent = '测试失败：' + error.message; });
+  }
   document.getElementById('push-test').onclick=function(){testPush();};
   var llmProviders = [], llmState = null;
   var llmForm = aiBox.querySelector('#llm-form');

@@ -14,7 +14,7 @@ from urllib.error import HTTPError
 from urllib.parse import quote
 from urllib.request import ProxyHandler, Request, build_opener, urlopen
 
-from noticehub.queue.watchdog import deliver_next_package
+from noticehub.queue.watchdog import deliver_next_package, deliver_package_batch
 from noticehub.runtime.service import DigestService
 from noticehub.storage.sqlite.store import Store
 from noticehub.platform.config import Settings
@@ -22,6 +22,84 @@ from noticehub.web.webapp import TaskWebServer
 
 
 class PackageDeliveryTest(TestCase):
+    def test_watchdog_submits_all_ready_packages_as_one_strict_batch(self):
+        with TemporaryDirectory() as directory:
+            store = Store(Path(directory) / "messages.sqlite3")
+            stamp = datetime(2026, 11, 23, 9)
+            package_ids = [
+                store.submit_frontend_package(
+                    {"kind": "new_task", "operation_id": key, "text": key}, stamp,
+                )["package_ref"]["id"]
+                for key in ("first", "second", "third")
+            ]
+            calls = []
+
+            class BatchExecution:
+                base_url = "http://fixture"
+                configured = True
+
+                def request(self, path, payload):
+                    calls.append((path, payload))
+                    return 200, {
+                        "code": "OK",
+                        "batch_id": payload["batch_id"],
+                        "package_refs": payload["package_refs"],
+                    }
+
+            self.assertEqual(deliver_package_batch(store, BatchExecution()), "ACCEPTED")
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0][0], "/api/router/notify")
+            self.assertEqual(set(calls[0][1]), {"batch_id", "package_refs"})
+            self.assertTrue(calls[0][1]["batch_id"].startswith("batch-"))
+            self.assertEqual(calls[0][1]["package_refs"], [{"id": item} for item in package_ids])
+            self.assertIsNone(store.next_package_delivery())
+
+    def test_watchdog_rejects_partial_batch_receipt_without_acknowledging_any_package(self):
+        with TemporaryDirectory() as directory:
+            store = Store(Path(directory) / "messages.sqlite3")
+            stamp = datetime(2026, 11, 23, 9)
+            package_ids = [
+                store.submit_frontend_package(
+                    {"kind": "new_task", "operation_id": key, "text": key}, stamp,
+                )["package_ref"]["id"]
+                for key in ("first", "second")
+            ]
+
+            class PartialExecution:
+                base_url = "http://fixture"
+                configured = True
+
+                def request(self, _path, payload):
+                    return 200, {
+                        "code": "OK",
+                        "batch_id": payload["batch_id"],
+                        "package_refs": [{"id": package_ids[0]}],
+                    }
+
+            self.assertEqual(deliver_package_batch(store, PartialExecution()), "ACK_UNKNOWN")
+            self.assertIsNone(store.next_package_delivery())
+            self.assertEqual(store.package_delivery_status()["pending_count"], 2)
+            self.assertIsNone(store.next_package_delivery_batch())
+
+    def test_retry_keeps_batch_id_and_members_when_a_new_package_arrives(self):
+        with TemporaryDirectory() as directory:
+            store = Store(Path(directory) / "messages.sqlite3")
+            stamp = datetime(2026, 11, 23, 9)
+            first = [
+                store.submit_frontend_package(
+                    {"kind": "new_task", "operation_id": key, "text": key}, stamp,
+                )["package_ref"]["id"]
+                for key in ("first", "second")
+            ]
+            batch = store.next_package_delivery_batch(stamp)
+            for package_id in first:
+                store.record_package_delivery_failure(package_id, "HTTP_503", stamp)
+            store.submit_frontend_package(
+                {"kind": "new_task", "operation_id": "third", "text": "third"}, stamp,
+            )
+            self.assertEqual(store.next_package_delivery_batch(stamp + timedelta(seconds=5)), batch)
+            self.assertEqual(batch[1], first)
+
     def test_frontend_packages_are_listed_and_show_retry_then_acceptance(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "messages.sqlite3"
@@ -134,6 +212,7 @@ class Day2HttpTest(TestCase):
         self.handled_notices = []
         self.pending_notices = [{"id": "notice-1"}]
         self.execution_posts = []
+        self.batch_ids = set()
         test = self
 
         class ExecutionFixture(BaseHTTPRequestHandler):
@@ -142,23 +221,34 @@ class Day2HttpTest(TestCase):
                 self.assert_authorized()
                 test.execution_posts.append(self.path)
                 if self.path == "/api/router/notify":
-                    ref = payload["package_ref"]
-                    test.received.append(ref)
-                    if ref["id"] not in test.tickets:
-                        status, original = test.request("/api/packages/" + ref["id"])
-                        test.assertEqual(status, 200)
-                        ticket = {
-                            "ticket_id": "B", "title": original["records"][0]["content"],
-                            "description": {"text": "实验报告", "visible": 1},
-                            "package_refs": [ref], "note_refs": [],
-                            "nodes": [{"node_id": "B/1", "kind": "result", "text": "报告已生成",
-                                       "refs": [{"kind": "package", "id": ref["id"]},
-                                                {"kind": "artifact", "id": "B/报告.txt"}]}],
-                        }
-                        test.tickets[ref["id"]] = ticket
+                    refs = payload.get("package_refs")
+                    batch_id = payload.get("batch_id")
+                    package_refs = refs if refs is not None and batch_id is not None else [payload["package_ref"]]
+                    test.received.extend(package_refs)
+                    if any(ref["id"] not in test.tickets for ref in package_refs):
+                        for ref in package_refs:
+                            if ref["id"] in test.tickets:
+                                continue
+                            status, original = test.request("/api/packages/" + ref["id"])
+                            test.assertEqual(status, 200)
+                            ticket = {
+                                "ticket_id": "B", "title": original["records"][0]["content"],
+                                "description": {"text": "实验报告", "visible": 1},
+                                "package_refs": [ref], "note_refs": [],
+                                "nodes": [{"node_id": "B/1", "kind": "result", "text": "报告已生成",
+                                           "refs": [{"kind": "package", "id": ref["id"]},
+                                                    {"kind": "artifact", "id": "B/报告.txt"}]}],
+                            }
+                            test.tickets[ref["id"]] = ticket
+                        if batch_id:
+                            test.batch_ids.add(batch_id)
                         self.close_connection = True  # 已接管，但调用方没有收到回执
                         return
-                    self.respond(200, {"code": "REPLAYED", "package_ref": ref})
+                    if batch_id:
+                        self.respond(200, {"code": "REPLAYED", "batch_id": batch_id, "package_refs": package_refs})
+                    else:
+                        ref = package_refs[0]
+                        self.respond(200, {"code": "REPLAYED", "package_ref": ref})
                     test.replayed.set()
                 elif self.path == "/api/router/package-status":
                     self.respond(404, {"code": "REF_NOT_FOUND"})

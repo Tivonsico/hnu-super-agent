@@ -311,7 +311,7 @@ test("DSH 在 publishResult 后追加总结引导，由模型输出对话框总�
     await using history = await ctx.sessionPersistence.open("worker-finish", "read")
     const { events } = await history.read(0, 256)
     const synthetic = events.filter(event => event.type === "assistant/message" && event.data.message.source.model === "publishResult")
-    assert.equal(synthetic.length, 0)
+    assert.equal(synthetic.length, 1)
     const cards = events.filter(event => event.type === "deliverables/presented")
     assert.equal(cards.length, 1)
     assert.equal(await readFile(cards[0].data.files[0].path, "utf8"), "本次交付的版本")

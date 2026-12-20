@@ -82,7 +82,13 @@
     record.timer = window.setTimeout(function () { dismiss(id); }, ttl);
   }
 
+  function distinctBody(options) {
+    var text = String(options.body || '');
+    return text.trim() === String(options.title || '').trim() ? '' : text;
+  }
+
   function push(options) {
+    var message = distinctBody(options);
     ensure();
     if (!stack) return null;
     var id = String(options.id || 'notice-' + Date.now());
@@ -94,12 +100,12 @@
       // 之前每画一次就重开 6 秒计时，用户会看到「通知又出现了」）；内容变了才重开。
       var changed = existing.el.dataset.level !== level
         || existing.el.querySelector('.notice-title').textContent !== (options.title || '')
-        || existing.el.querySelector('.notice-body').textContent !== (options.body || '')
+        || existing.el.querySelector('.notice-body').textContent !== message
         || existing.el.querySelector('.notice-open').textContent !== (options.actionLabel || '');
       existing.el.dataset.level = level;
       existing.el.querySelector('.notice-title').textContent = options.title || '';
-      existing.el.querySelector('.notice-body').textContent = options.body || '';
-      existing.el.querySelector('.notice-body').hidden = !options.body;
+      existing.el.querySelector('.notice-body').textContent = message;
+      existing.el.querySelector('.notice-body').hidden = !message;
       existing.el.querySelector('.notice-open').hidden = !options.actionLabel;
       existing.el.querySelector('.notice-open').textContent = options.actionLabel || '';
       existing.onOpen = options.onOpen || null;
@@ -133,8 +139,8 @@
     main.appendChild(title);
     var body = document.createElement('p');
     body.className = 'notice-body';
-    body.textContent = options.body || '';
-    body.hidden = !options.body;
+    body.textContent = message;
+    body.hidden = !message;
     main.appendChild(body);
     card.appendChild(main);
     var side = document.createElement('div');
@@ -236,7 +242,7 @@
     modalTitle.textContent = options.title || '';
     modalBody.textContent = '';
     if (options.bodyNode) modalBody.appendChild(options.bodyNode);
-    else if (options.body) modalBody.textContent = options.body;
+    else modalBody.textContent = distinctBody(options);
     modalActions.textContent = '';
     (options.actions || []).forEach(function (action) {
       var button = document.createElement('button');

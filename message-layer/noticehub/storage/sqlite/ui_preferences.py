@@ -4,7 +4,8 @@ import re
 import sqlite3
 
 OPTIONS = {
-    "theme": {"cream", "light", "dark", "sage"},
+    # Retain legacy values for older clients. The console maps removed palettes to classic.
+    "theme": {"cream", "doodle", "pixel", "atelier", "light", "dark", "sage"},
     "motion": {"on", "paused"},
     "font_scale": {"default", "large", "xlarge"},
     "feed_width": {"standard", "narrow", "wide", "full"},

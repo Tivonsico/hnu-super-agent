@@ -1163,7 +1163,10 @@ window.superdotWorkbench = (function () {
     var origin = order.source_conversation || {};
     var provenance = [source(order), origin.sender, dateLabel(origin.sent_at)].filter(Boolean);
     if (provenance.length) head.append(node('p', 'wb-meta', provenance.join(' · ')));
-    if (ticket.description.text) head.append(node('p', 'wb-description', ticket.description.text));
+    var description = String(ticket.description.text || '').trim();
+    if (description && description !== heading.textContent.trim()) {
+      head.append(node('p', 'wb-description', description));
+    }
     var actions = node('div', 'wb-actions wb-toolbar');
     appendWorkerSession(actions, order);
     if (order.state === 'terminated') actions.append(button('恢复执行', 'btn primary', function () {
@@ -1846,6 +1849,7 @@ window.superdotWorkbench = (function () {
           id: node.node_id, kind: node.kind, text: node.text, at: node.created_at
         })),
         request: latest('requirement')?.text || ticket.description.text,
+        artifactCount: latest('result')?.refs?.filter(ref => ref.kind === 'artifact').length || 0,
         reason: reason?.text || '', updated: order.updated_at, packageId: order.availablePackages[0]
       };
     });

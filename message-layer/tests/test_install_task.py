@@ -208,6 +208,14 @@ class UninstallAndStatusTests(unittest.TestCase):
         self.assertIn("$repeat[0].Repetition.Interval", source)
         # 没有重复触发时要说清后果，不能只显示「已注册」。
         self.assertIn("没有重复触发：服务退出后不会自动拉起", source)
+        self.assertIn("NOTICEHUB_WEB_PORT", source)
+        self.assertIn("$webPort = Read-WebPort", source)
+        self.assertIn("('http://127.0.0.1:{0}/health' -f $webPort)", source)
+
+    def test_firewall_uses_current_or_legacy_port_name(self):
+        source = read("install-task.ps1")
+        self.assertIn("@('NOTICEHUB_WEB_PORT', 'QQ_DIGEST_WEB_PORT')", source)
+        self.assertIn("$firewallRuleName = \"群务台 $webPort\"", source)
 
 
 class WikiTests(unittest.TestCase):
@@ -272,6 +280,20 @@ class ScriptEncodingTests(unittest.TestCase):
             with self.subTest(script=name):
                 data = read_bytes(name)
                 self.assertEqual(data[:3], b"\xef\xbb\xbf", f"{name} 丢了 UTF-8 BOM")
+
+
+class RepositoryWindowsEntryTests(unittest.TestCase):
+    def test_root_cmd_uses_repository_local_bootstrap(self):
+        source = (ROOT.parent / "SuperDot.cmd").read_text(encoding="utf-8")
+        self.assertIn('%~dp0message-layer\\packaging\\source\\bootstrap.ps1', source)
+        self.assertIn('SUPERDOT_DOWNLOAD_MIRROR=cn', source)
+        self.assertNotIn('面试项目一键启动', source)
+
+    def test_bootstrap_ps1_is_relative_to_the_checkout(self):
+        source = (ROOT / "packaging" / "source" / "bootstrap.ps1").read_text(encoding="utf-8-sig")
+        self.assertIn("Set-Location -LiteralPath (Join-Path $PSScriptRoot '..\\..')", source)
+        self.assertIn("packaging/source/bootstrap.py", source)
+        self.assertNotIn("/Users/", source)
 
 
 if __name__ == "__main__":

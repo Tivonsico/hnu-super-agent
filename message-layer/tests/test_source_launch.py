@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import unittest
+import os
 from unittest.mock import Mock, patch
 
 SOURCE = Path(__file__).resolve().parents[1] / "packaging/source"
@@ -118,6 +119,49 @@ class SourceLaunchTest(unittest.TestCase):
 
         popen.assert_not_called()
         self.assertTrue(open_browser.call_args.args[0].startswith(f"http://127.0.0.1:{settings.web_port}/"))
+
+    def test_source_startup_moves_a_profile_to_a_free_port(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(launch, "PROJECT", Path(folder)), \
+                patch.object(launch.os, "chdir"):
+            profile, settings = self._fresh_profile(folder)
+            process = Mock()
+            process.poll.return_value = None
+            with patch.object(launch, "probe", side_effect=["occupied", "free", "ready"]), \
+                    patch.object(launch, "_free_port", return_value=settings.web_port + 1), \
+                    patch.object(launch.subprocess, "Popen", return_value=process), \
+                    patch.object(launch.time, "sleep"), \
+                    patch.object(launch.webbrowser, "open", return_value=True):
+                launch.open_workbench(profile)
+
+            self.assertIn(f"NOTICEHUB_WEB_PORT={settings.web_port + 1}",
+                          (profile / ".env").read_text(encoding="utf-8"))
+
+    def test_windows_source_startup_uses_hidden_process_creation(self):
+        """Windows 源码入口要传 CREATE_NO_WINDOW，双击启动后不应留下黑色控制台。"""
+        with tempfile.TemporaryDirectory() as folder:
+            profile = Path(folder) / "profile"
+            profile.mkdir()
+            path_type = type(profile)
+            env_file = launch.profile_env(profile)
+            settings = launch.Settings.from_env(env_file=env_file)
+            process = Mock()
+            process.poll.return_value = None
+            service_lock = Mock()
+            with patch.object(launch, "PROJECT", Path(folder)), \
+                    patch.object(launch, "Path", path_type), \
+                    patch.object(launch.os, "name", "nt"), \
+                    patch.dict(os.environ, {"LOCALAPPDATA": folder + "/LocalAppData", "USERPROFILE": folder}), \
+                    patch.object(launch.os, "chdir"), \
+                    patch.object(launch, "profile_env", return_value=env_file), \
+                    patch.object(launch.Settings, "from_env", return_value=settings), \
+                    patch.object(launch, "acquire_lock", return_value=service_lock), \
+                    patch.object(launch.subprocess, "CREATE_NO_WINDOW", 0x08000000, create=True), \
+                    patch.object(launch, "probe", side_effect=["free", "ready"]), \
+                    patch.object(launch.subprocess, "Popen", return_value=process) as popen, \
+                    patch.object(launch.webbrowser, "open", return_value=True):
+                launch.open_workbench(profile)
+
+        self.assertEqual(popen.call_args.kwargs["creationflags"], 0x08000000)
 
     def test_second_launch_keeps_user_configuration(self):
         with tempfile.TemporaryDirectory() as folder:

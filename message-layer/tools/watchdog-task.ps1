@@ -57,14 +57,23 @@ if (Test-Path -LiteralPath $manualFlag) {
 }
 
 $exe = Join-Path $InstallRoot 'QQ-Notice-Hub.exe'
-if (-not (Test-Path -LiteralPath $exe)) {
-    Write-WatchdogLog ('没找到启动器，无法拉起：' + $exe)
+$runScript = Join-Path $InstallRoot 'run.ps1'
+if ((Test-Path -LiteralPath $exe) -or (Test-Path -LiteralPath $runScript)) {
+    if (Test-Path -LiteralPath $exe) {
+        $startFile = $exe
+        $startArguments = @('--no-browser', '--from-watchdog')
+    } else {
+        $startFile = 'powershell.exe'
+        $startArguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', $runScript)
+    }
+} else {
+    Write-WatchdogLog ('没找到启动器或源码启动脚本，无法拉起：' + $exe + ' / ' + $runScript)
     exit 2
 }
 
 Write-WatchdogLog ('服务没有应答（端口 ' + $port + '），正在拉起')
 try {
-    Start-Process -FilePath $exe -ArgumentList '--no-browser','--from-watchdog' -WorkingDirectory $InstallRoot -WindowStyle Hidden | Out-Null
+    Start-Process -FilePath $startFile -ArgumentList $startArguments -WorkingDirectory $InstallRoot -WindowStyle Hidden | Out-Null
 } catch {
     Write-WatchdogLog ('拉起启动器失败：' + $_.Exception.Message)
     exit 2

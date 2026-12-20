@@ -1970,7 +1970,16 @@ class _Handler(
         scan = dict(getattr(settings, "dingtalk_status", {}) or {})
         started_at = str(scan.get("scan_started_at") or "")
         elapsed = max(0.0, round(time.monotonic() - float(scan.get("scan_started_monotonic") or 0.0), 1)) if scan.get("scan_state") == "running" else 0.0
-        return {"ok": True, "enabled": enabled, "running": running, "groups": len(settings.dingtalk_group_whitelist), "state": state, "scan_state": str(scan.get("scan_state") or ("idle" if enabled else "disabled")), "scan_stage": str(scan.get("scan_stage") or ""), "scan_started_at": started_at, "scan_elapsed_seconds": elapsed}
+        return {
+            "ok": True, "enabled": enabled, "running": running,
+            "groups": len(settings.dingtalk_group_whitelist), "state": state,
+            "scan_state": str(scan.get("scan_state") or ("idle" if enabled else "disabled")),
+            "scan_stage": str(scan.get("scan_stage") or ""),
+            "scan_started_at": started_at, "scan_elapsed_seconds": elapsed,
+            "last_error": _redact_secrets(str(scan.get("last_error") or "")),
+            "last_read_at": str(scan.get("last_read_at") or ""),
+            "last_read_seconds": scan.get("last_read_seconds") or 0,
+        }
 
     def _wechat_status_payload(self) -> dict[str, Any]:
         settings = self.server.settings  # type: ignore[attr-defined]
@@ -2192,7 +2201,7 @@ class _Handler(
         elif not dingtalk.get("enabled"):
             dingtalk_state = ("off", "", "去设置里开启钉钉")
         elif dingtalk.get("scan_state") == "error":
-            dingtalk_state = ("error", "钉钉读取失败", "去设置查看扫描结果")
+            dingtalk_state = ("error", "钉钉读取失败", dingtalk.get("last_error") or "去设置查看扫描结果")
         elif dingtalk.get("running"):
             dingtalk_state = ("ready", "已连接实时监听 %d 个群" % int(dingtalk.get("groups") or 0), "")
         elif not dingtalk.get("groups"):
@@ -2213,7 +2222,7 @@ class _Handler(
             # Cookie 过期 = 同步必然失败，不能按提醒（黄）算，否则总览比自检轻一档。
             chaoxing_state = ("error", "登录已过期，需重新读取", "重新读取学习通 Cookie")
         elif cx.get("last_error") and not cx.get("ok"):
-            chaoxing_state = ("error", str(cx["last_error"]), "检查 Cookie 后重试")
+            chaoxing_state = ("error", str(cx["last_error"]), "打开学习通课程订阅，点击「立即同步」重试")
         elif cx.get("ok"):
             chaoxing_state = ("ready", "上次同步 %s" % cx.get("last_sync_at") if cx.get("last_sync_at") else "Cookie 有效", "")
         else:
@@ -2625,6 +2634,15 @@ class _Handler(
             return
         self._issue_session_cookie = True
         self._reply(303, b"", "text/plain", "no-store", [("Location", "/")])
+
+    def _route_get_font(self, path: str) -> None:
+        # Only the four exact font URLs in GET_ROUTES reach this handler.
+        try:
+            raw = (_WEB_STATIC / "fonts" / Path(path).name).read_bytes()
+        except OSError:
+            self._json(404, {"ok": False, "error": "字体文件不可用"})
+            return
+        self._reply(200, raw, "font/woff2", "public, max-age=86400")
 
     def _route_get_studio_css(self, path: str) -> None:
         self._reply(200, (_WEB_STATIC / "studio" / "studio.css").read_bytes(), "text/css; charset=utf-8", "no-cache")
@@ -4695,7 +4713,7 @@ class TaskWebServer:
             "last_attempt_at": str(state.get("last_attempt_at") or ""),
             "last_success_at": str(state.get("last_success_at") or ""),
             "group_count": max(0, int(state.get("group_count") or 0)),
-            "last_error": str(state.get("last_error") or ""),
+            "last_error": _redact_secrets(str(state.get("last_error") or "")),
             "is_fetching": bool(state.get("is_fetching")),
             "next_run_at": str(state.get("next_run_at") or ""),
         }

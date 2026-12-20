@@ -6,12 +6,13 @@
   const search = document.querySelector('#settings-search');
   const enabled = () => document.documentElement.dataset.studio === 'magnets';
   const folders = {
-    ai: ['模型与 API Key','服务商、模型与连接凭据'],
-    channels: ['渠道与规则','消息来源、订阅与关键词'],
+    ai: '模型与 API Key',
+    channels: '渠道与规则',
     memory: ['记忆管理','查看长期记忆与整理规则'],
-    push: ['手机通知','提醒、日历与手机端'],
-    appearance: ['主题与动效','颜色、字号与动态效果'],
-    system: ['系统设置','运行状态、备份与使用指南']
+    push: '手机通知',
+    appearance: '主题与动效',
+    system: '系统设置'
+
   };
   let expanded = '';
   function expand(key) {
@@ -55,11 +56,23 @@
       body.id='mag-folder-'+key;
       button.setAttribute('aria-controls',body.id);
       button.setAttribute('aria-expanded',String(key===expanded));
-      const title=document.createElement('strong'), hint=document.createElement('span');
+      const title=document.createElement('strong');
+      const label=Array.isArray(spec)?spec[0]:spec;
+      const subtitle=Array.isArray(spec)?spec[1]:'';
       const graphic=document.createElement('i');
       graphic.className='mag-file-symbol';graphic.setAttribute('aria-hidden','true');
-      title.textContent=spec[0];hint.textContent=spec[1];
-      button.append(graphic,title,hint);
+      title.textContent=label;
+      if(subtitle){
+        const hint=document.createElement('span');
+        hint.textContent=subtitle;
+        button.append(hint);
+      }
+      if(key==='push'){
+        const badge=document.createElement('small');
+        badge.textContent='测试';
+        title.append(badge);
+      }
+      button.append(graphic,title);
       group.prepend(button);group.classList.toggle('mag-expanded',key===expanded);
       button.onclick=()=>{
         const opening=expanded!==key;
@@ -99,7 +112,7 @@
   sourcePanel.append(dates);
   const view=new URL(location.href).searchParams.get('view');
   if(enabled() && !location.hash && ['inbox','settings'].includes(view)){
-    const navigate=()=>document.querySelector('#tab-'+view+'-button').click();
+    const navigate=()=>{ if (!location.hash) document.querySelector('#tab-'+view+'-button').click(); };
     if(document.readyState==='complete')navigate();
     else window.addEventListener('load',navigate,{once:true});
   }

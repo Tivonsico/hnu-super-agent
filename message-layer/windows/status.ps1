@@ -19,6 +19,21 @@ function Format-Moment {
     try { return ([datetime]$Value).ToString('MM-dd HH:mm') } catch { return [string]$Value }
 }
 
+# 工作台端口以当前安装目录的 .env 为准。新配置名优先，旧配置名用于兼容升级包。
+function Read-WebPort {
+    $envFile = Join-Path $root '.env'
+    if (Test-Path -LiteralPath $envFile) {
+        foreach ($key in @('NOTICEHUB_WEB_PORT', 'QQ_DIGEST_WEB_PORT')) {
+            $match = Select-String -LiteralPath $envFile -Pattern ('^\s*' + $key + '\s*=\s*"?(\d+)"?\s*$') -Encoding UTF8 | Select-Object -First 1
+            if ($match) {
+                $candidate = [int]$match.Matches[0].Groups[1].Value
+                if ($candidate -ge 1 -and $candidate -le 65535) { return $candidate }
+            }
+        }
+    }
+    return 8766
+}
+
 # NapCat 的 onebot 配置：先看环境变量，再从任务参数推目录，最后按文件名找。
 function Find-OneBotConfig {
     if ($env:NAPCAT_ONEBOT_CONFIG) { return $env:NAPCAT_ONEBOT_CONFIG }
@@ -75,9 +90,10 @@ if ($watchdog) {
 
 
 Write-Section '[2] 接口端口'
+$webPort = Read-WebPort
 $portRows = @(
     @{ Port = 3001; Label = '    NapCat 接口 (3001)' },
-    @{ Port = 8765; Label = '    摘要服务   (8765)' }
+    @{ Port = $webPort; Label = ('    摘要服务   ({0})' -f $webPort) }
 )
 foreach ($row in $portRows) {
     $listening = [bool](Get-NetTCPConnection -LocalPort $row.Port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1)
@@ -110,7 +126,7 @@ if ($account) {
 Write-Section '[4] 运行统计'
 $health = $null
 try {
-    $health = Invoke-RestMethod -Method Get -Uri 'http://127.0.0.1:8765/health' -TimeoutSec 8
+    $health = Invoke-RestMethod -Method Get -Uri ('http://127.0.0.1:{0}/health' -f $webPort) -TimeoutSec 8
 } catch { }
 
 # 统计来自本地进程：冻结包用同目录的 noticehub.exe，源码检出才回退到 .venv。

@@ -271,7 +271,7 @@ function initOnboarding() {
     const hasCookie = !!(status.has_cookie || data.chaoxing_cookie?.has_cookie);
     const ready = hasCookie && status.validation === '有效' && !status.expired;
     note('guide-chaoxing-status', status.expired ? '登录已过期' : ready ? '已连接' : hasCookie ? '待验证' : '未连接');
-    note('guide-chaoxing-note', status.expired ? '登录已过期，请点击「检测并连接学习通」。' : '');
+    note('guide-chaoxing-note', status.expired ? '请点击「检测并连接学习通」。' : '');
   }
 
   const detectChaoxing = node('guide-chaoxing-detect');
@@ -463,7 +463,7 @@ function initOnboarding() {
   function dismissGuide() {
     if (saving || running) return;
     [node('guide-api-key'), node('guide-qq-token'), ...settingsFields].forEach((input) => {
-      if (input.type !== 'password' && input.tagName !== 'TEXTAREA') return;
+      if (!input.hasAttribute('data-secret') && input.tagName !== 'TEXTAREA') return;
       input.value = '';
       if (input.dataset.guideSetting) delete changes[input.dataset.guideSetting.split('_')[0]][input.dataset.guideSetting];
     });

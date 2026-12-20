@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import socket
 from urllib.parse import urlencode
 import webbrowser
 
@@ -127,6 +128,33 @@ def save_download_preference(profile):
     Path(out.name).replace(preference)
 
 
+def _free_port(start: int) -> int:
+    for port in range(max(1024, start + 1), min(65535, start + 101)):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe_socket:
+            probe_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                probe_socket.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+            return port
+    raise RuntimeError("没有找到可用的工作台端口。请关闭占用端口的程序后重试。")
+
+
+def _save_port(env_file: Path, port: int) -> None:
+    lines = env_file.read_text(encoding="utf-8").splitlines()
+    replaced = False
+    for index, line in enumerate(lines):
+        if line.startswith("NOTICEHUB_WEB_PORT="):
+            lines[index] = f"NOTICEHUB_WEB_PORT={port}"
+            replaced = True
+            break
+    if not replaced:
+        lines.append(f"NOTICEHUB_WEB_PORT={port}")
+    with tempfile.NamedTemporaryFile("w", dir=env_file.parent, delete=False, encoding="utf-8") as out:
+        out.write("\n".join(lines) + "\n")
+    Path(out.name).replace(env_file)
+
+
 def open_workbench(profile):
     env = profile_env(profile)
     # Historical relative data/log paths were relative to the old installation.
@@ -136,9 +164,19 @@ def open_workbench(profile):
     if not settings.web_enabled:
         raise RuntimeError(f"工作台在现有配置中已关闭。请在 {settings.env_file} 启用 NOTICEHUB_WEB。")
     key = instance_key(profile, settings)
+    if port_releaser := launch_env.pop("SUPERDOT_DEMO_PORT_RELEASER", None):
+        if subprocess.call(["/bin/bash", port_releaser, str(settings.web_port)]):
+            raise RuntimeError(f"无法释放工作台端口 {settings.web_port}，请查看上方提示。")
     state = probe(settings, key)
     if state == "occupied":
-        raise RuntimeError(f"端口 {settings.web_port} 已被占用。请退出旧版 SuperDot 或在配置中更换工作台端口。")
+        standard_profile = settings.env_file is not None and settings.env_file.resolve() == (profile / ".env").resolve()
+        if not standard_profile:
+            raise RuntimeError(f"端口 {settings.web_port} 已被占用。请退出旧版 SuperDot 或在配置中更换工作台端口。")
+        previous_port = settings.web_port
+        settings.web_port = _free_port(settings.web_port)
+        _save_port(settings.env_file, settings.web_port)
+        print(f"工作台端口 {previous_port} 已被占用，已切换到 {settings.web_port}。")
+        state = probe(settings, key)
     if state == "free":
         log = profile / "logs/source-launch.log"
         log.parent.mkdir(parents=True, exist_ok=True)
@@ -192,6 +230,28 @@ def open_workbench(profile):
         raise RuntimeError("工作台已启动，但未能打开默认浏览器。请设置默认浏览器后重新打开 SuperDot。")
 
 
+def start_source_watchdog(profile):
+    """Keep the source install alive on macOS after the launcher exits."""
+    if sys.platform != "darwin" or os.environ.get("SUPERDOT_DISABLE_SOURCE_WATCHDOG") == "1":
+        return
+    log = profile / "logs/source-watchdog.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    env = os.environ.copy()
+    env["SUPERDOT_SOURCE_LAUNCHER"] = "1"
+    env["SUPERDOT_LAUNCHER_HOME"] = str(profile)
+    env["SUPERDOT_SOURCE_WATCHDOG"] = "1"
+    with open(os.open(log, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600), "ab") as output:
+        process = subprocess.Popen(
+            [sys.executable, str(Path(__file__).with_name("watchdog.py")), "--profile", str(profile)],
+            cwd=PROJECT, env=env, stdin=subprocess.DEVNULL, stdout=output, stderr=output,
+            start_new_session=True,
+        )
+    # Popen 返回只代表进程创建成功。给看门狗一个短暂的启动窗口，尽早暴露路径或配置错误。
+    time.sleep(0.1)
+    if process.poll() is not None:
+        raise RuntimeError(f"看门狗启动失败。请查看 {log}，处理后重新打开 SuperDot。")
+
+
 def main():
     profile = Path(os.environ["SUPERDOT_LAUNCHER_HOME"]).expanduser().resolve()
     profile.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -203,6 +263,7 @@ def main():
     with lock:
         save_download_preference(profile)
         open_workbench(profile)
+        start_source_watchdog(profile)
 
 
 if __name__ == "__main__":
