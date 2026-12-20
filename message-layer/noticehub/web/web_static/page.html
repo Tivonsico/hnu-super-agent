@@ -1846,6 +1846,55 @@ html[data-theme=cream] #pref-accent{display:none}
 .inbox-package-json{white-space:pre-wrap;overflow-wrap:anywhere}
 #memory-settings-form fieldset{margin:0 0 var(--space-2);padding:0;border:0;min-width:0}
 #memory-settings-form legend{padding:0;margin-bottom:var(--space-2);font-weight:600}
+.memory-toolbar{display:flex;align-items:center;justify-content:space-between;gap:var(--space-2);flex-wrap:wrap;margin-bottom:var(--space-3);padding-bottom:var(--space-2);border-bottom:1px solid var(--line)}
+.memory-tabs{display:inline-flex;align-items:center;gap:4px;padding:3px;border-radius:var(--r-2);background:var(--paper-sink);border:1px solid var(--line)}
+.memory-tabs [role=tab]{border:0;background:transparent;color:var(--dim);font:inherit;font-size:var(--fs-3);font-weight:600;padding:6px 14px;border-radius:calc(var(--r-2) - 2px);cursor:pointer;min-height:32px}
+.memory-tabs [role=tab][aria-selected=true]{background:var(--paper-raise);color:var(--ink);box-shadow:0 1px 2px rgba(22,32,50,.10)}
+.memory-tabs [role=tab]:hover:not([aria-selected=true]){color:var(--ink)}
+.memory-panel[hidden]{display:none}
+.memory-status-banner{margin:0 0 var(--space-2)}
+.memory-status-banner:empty{display:none}
+.memory-section{display:grid;gap:var(--space-2);padding:var(--space-3);border:1px solid var(--line);border-radius:var(--r-2);background:var(--layer-subtle)}
+.memory-section+.memory-section{margin-top:var(--space-3)}
+.memory-section-head{display:flex;align-items:flex-start;justify-content:space-between;gap:var(--space-2);flex-wrap:wrap}
+.memory-section-head h3{margin:0;font-size:var(--fs-4);font-weight:700;color:var(--ink)}
+.memory-section-hint{margin:2px 0 0;font-size:var(--fs-2);color:var(--dim)}
+.memory-entry-list,.memory-abilities-list{display:grid;gap:var(--space-2)}
+.memory-entry-card{display:grid;gap:8px;padding:12px 14px;border:1px solid var(--line);border-radius:var(--r-2);background:var(--paper-raise)}
+.memory-entry-card.is-inactive{opacity:.82;background:var(--paper)}
+.memory-entry-main{display:flex;align-items:flex-start;justify-content:space-between;gap:var(--space-2);flex-wrap:wrap}
+.memory-entry-body{flex:1 1 220px;min-width:0;display:grid;gap:6px}
+.memory-entry-badges{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.memory-badge{display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600;background:var(--amber-soft);color:var(--amber)}
+.memory-badge.is-muted{background:var(--paper-sink);color:var(--dim)}
+.memory-entry-text{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55;color:var(--ink)}
+.memory-entry-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;flex:none}
+.memory-entry-status{margin:0;font-size:var(--fs-2);color:var(--dim)}
+.memory-entry-status:empty{display:none}
+.memory-entry-status.is-error,.memory-status-banner.is-error,#memory-raw-status.is-error{color:var(--bad)}
+.memory-inline-editor{display:grid;gap:8px}
+.memory-inline-editor textarea,.memory-raw-editor textarea{width:100%;box-sizing:border-box;resize:vertical;padding:10px 12px;border:1px solid var(--line-strong);border-radius:var(--r-2);background:var(--paper-raise);color:var(--ink);font:inherit;line-height:1.55}
+.memory-raw-editor{display:grid;gap:var(--space-2)}
+.memory-raw-editor[hidden]{display:none}
+.memory-raw-editor textarea{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;min-height:220px}
+.memory-editor-hint{margin:0;font-size:var(--fs-2);color:var(--dim)}
+.memory-sources{border-top:1px dashed var(--line);padding-top:6px;font-size:var(--fs-2);color:var(--dim)}
+.memory-sources>summary{cursor:pointer;user-select:none;font-weight:600;color:var(--dim)}
+.memory-sources-list{list-style:none;margin:8px 0 0;padding:0;display:grid;gap:6px}
+.memory-sources-list li{padding:8px 10px;border-radius:var(--r-1);background:var(--paper);border:1px solid var(--line);display:grid;gap:3px}
+.memory-source-meta{font-size:12px;color:var(--dim)}
+.memory-source-quote{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink)}
+.memory-inactive-group{margin-top:var(--space-2);border-top:1px dashed var(--line);padding-top:var(--space-2)}
+.memory-inactive-group>summary{cursor:pointer;font-size:var(--fs-2);font-weight:600;color:var(--dim);margin-bottom:var(--space-2)}
+.memory-ability-card{border:1px solid var(--line);border-radius:var(--r-2);background:var(--paper-raise);overflow:hidden}
+.memory-ability-card>summary{display:flex;align-items:center;justify-content:space-between;gap:var(--space-2);padding:11px 14px;cursor:pointer;font-weight:650;color:var(--ink);list-style:none}
+.memory-ability-card>summary::-webkit-details-marker{display:none}
+.memory-ability-card>summary:hover{background:var(--layer-subtle)}
+.memory-ability-title{overflow-wrap:anywhere}
+.memory-ability-count{font-size:12px;font-weight:500;color:var(--dim);flex:none}
+.memory-ability-body{padding:0 14px 14px;display:grid;gap:var(--space-2);border-top:1px solid var(--line);padding-top:12px}
+.memory-empty{margin:0;padding:14px;border:1px dashed var(--line);border-radius:var(--r-2);color:var(--dim);display:flex;align-items:center;justify-content:space-between;gap:var(--space-2);flex-wrap:wrap;background:var(--paper-raise)}
+.memory-empty p{margin:0}
 .memory-setting-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));gap:var(--space-2) var(--space-3)}
 .memory-setting-grid :is(input,select){box-sizing:border-box;width:100%;min-width:0}
 .memory-setting-actions{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap}
@@ -2213,36 +2262,84 @@ html[data-theme=cream] #pref-accent{display:none}
         <div class="settings-body"></div>
           <section class="surface hosting-settings" data-setting-anchor="memory" data-setting-static="1" id="settings-memory">
             <h2 class="section-title">记忆管理</h2>
-            <form id="memory-settings-form">
-              <fieldset disabled>
-                <legend>整理规则</legend>
-                <div class="memory-setting-grid">
-                  <label class="field">确认成果后多久提炼 Note（分钟）
-                    <input name="note_delay_minutes" type="number" min="0" max="1440" step="1" required>
-                    <small>设为 0 即立即提炼。此设置适用于之后确认的成果。</small>
-                  </label>
-                  <label class="field">Dreamer 整理策略
-                    <select name="review_strategy">
-                      <option value="either">达到天数或条数时自动整理</option>
-                      <option value="time">仅按等待天数自动整理</option>
-                      <option value="count">仅按累计条数自动整理</option>
-                    </select>
-                  </label>
-                  <label class="field" data-memory-threshold="time">最早待整理 Note 的等待天数
-                    <input name="review_days" type="number" min="1" max="90" step="1" required>
-                  </label>
-                  <label class="field" data-memory-threshold="count">待整理 Note 的累计条数
-                    <input name="review_count" type="number" min="1" max="100" step="1" required>
-                  </label>
-                </div>
-                <p class="connect-hint">达到条件后，Dreamer 会自动整理尚未处理的 Note。</p>
-              </fieldset>
-              <div class="memory-setting-actions">
-                <button class="btn primary" type="submit" disabled>保存整理规则</button>
-                <button class="btn" id="memory-settings-retry" type="button" hidden>重新读取</button>
-                <p class="connect-hint" id="memory-settings-status" role="status"></p>
+            <div class="memory-toolbar">
+              <div class="memory-tabs" role="tablist" aria-label="记忆管理分区">
+                <button type="button" role="tab" id="memory-tab-overview" aria-selected="true" aria-controls="memory-panel-overview" data-memory-tab="overview">我的记忆</button>
+                <button type="button" role="tab" id="memory-tab-rules" aria-selected="false" aria-controls="memory-panel-rules" data-memory-tab="rules">整理规则</button>
               </div>
-            </form>
+              <button class="btn" id="memory-refresh" type="button">重新读取</button>
+            </div>
+            <div id="memory-panel-overview" class="memory-panel" role="tabpanel" aria-labelledby="memory-tab-overview">
+              <p class="connect-hint memory-status-banner" id="memory-overview-status" role="status"></p>
+              <section class="memory-section" aria-labelledby="memory-global-heading">
+                <div class="memory-section-head">
+                  <div>
+                    <h3 id="memory-global-heading">全局记忆</h3>
+                    <p class="memory-section-hint">所有任务都会参考的日常偏好与长期习惯。</p>
+                  </div>
+                  <button class="btn" id="memory-raw-toggle" type="button">编辑原文</button>
+                </div>
+                <div id="memory-global-view">
+                  <div id="memory-global-list" class="memory-entry-list"></div>
+                  <details id="memory-global-inactive" class="memory-inactive-group" hidden>
+                    <summary id="memory-global-inactive-summary">已停用的例外</summary>
+                    <div id="memory-global-inactive-list" class="memory-entry-list"></div>
+                  </details>
+                </div>
+                <form id="memory-raw-editor" class="memory-raw-editor" hidden>
+                  <p class="memory-editor-hint">保留 <code>&lt;!-- ... --&gt;</code> 标记可维持系统追踪，删除整段即可移除对应记忆。</p>
+                  <label class="sr-only" for="memory-raw-textarea">全局记忆原文</label>
+                  <textarea id="memory-raw-textarea" rows="12" spellcheck="false"></textarea>
+                  <div class="memory-setting-actions">
+                    <button class="btn primary" id="memory-raw-save" type="submit">保存原文</button>
+                    <button class="btn" id="memory-raw-cancel" type="button">取消</button>
+                    <button class="btn" id="memory-raw-reload" type="button" hidden>读取最新原文</button>
+                    <p class="connect-hint" id="memory-raw-status" role="status"></p>
+                  </div>
+                </form>
+              </section>
+              <section class="memory-section" aria-labelledby="memory-abilities-heading">
+                <div class="memory-section-head">
+                  <div>
+                    <h3 id="memory-abilities-heading">专项能力</h3>
+                    <p class="memory-section-hint">针对特定场景的细则，点击名称展开查看或修改。</p>
+                  </div>
+                </div>
+                <div id="memory-abilities-list" class="memory-abilities-list"></div>
+              </section>
+            </div>
+            <div id="memory-panel-rules" class="memory-panel" role="tabpanel" aria-labelledby="memory-tab-rules" hidden>
+              <form id="memory-settings-form">
+                <fieldset disabled>
+                  <legend>自动整理规则</legend>
+                  <div class="memory-setting-grid">
+                    <label class="field">确认成果后多久提炼笔记（分钟）
+                      <input name="note_delay_minutes" type="number" min="0" max="1440" step="1" required>
+                      <small>设为 0 即立即提炼，适用于之后确认的成果。</small>
+                    </label>
+                    <label class="field">自动整理策略
+                      <select name="review_strategy">
+                        <option value="either">达到天数或条数时自动整理</option>
+                        <option value="time">仅按等待天数自动整理</option>
+                        <option value="count">仅按累计条数自动整理</option>
+                      </select>
+                    </label>
+                    <label class="field" data-memory-threshold="time">最早待整理笔记的等待天数
+                      <input name="review_days" type="number" min="1" max="90" step="1" required>
+                    </label>
+                    <label class="field" data-memory-threshold="count">待整理笔记的累计条数
+                      <input name="review_count" type="number" min="1" max="100" step="1" required>
+                    </label>
+                  </div>
+                  <p class="connect-hint">达到条件后，系统会自动整理尚未处理的笔记并更新长期记忆。</p>
+                </fieldset>
+                <div class="memory-setting-actions">
+                  <button class="btn primary" type="submit" disabled>保存整理规则</button>
+                  <button class="btn" id="memory-settings-retry" type="button" hidden>重新读取</button>
+                  <p class="connect-hint" id="memory-settings-status" role="status"></p>
+                </div>
+              </form>
+            </div>
           </section>
 
           <section class="surface hosting-settings" data-setting-anchor="onboarding" data-setting-static="1">
