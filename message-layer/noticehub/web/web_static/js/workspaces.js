@@ -6,7 +6,10 @@
   const health = document.createElement('aside');
   health.setAttribute('role', 'status');
   health.hidden = true;
-  wb.prepend(health, surface);
+  health.className = 'channel-alerts';
+  wb.prepend(health);
+  wb.querySelector('#wb-reconnect').after(surface);
+  const healthReadError = element('p', '');
   let lastHealth = '';
   // 渠道配置出问题的提醒：直接指到设置页里那个渠道的连接卡片（#settings?<卡片名>），和桌宠的提醒同一处。
   const CHANNEL_LINKS = {qq: ['打开 QQ 接入', '#settings?qq'], wechat: ['打开微信接入', '#settings?wechat'],
@@ -17,12 +20,18 @@
       return;
     }
     try {
-      const {alerts} = await window.api('/api/channel-health');
+      const {alerts, error} = await window.api('/api/channel-health');
+      if (!alerts) throw new Error(error || '未收到渠道状态，请稍后重试。');
+      if (healthReadError.isConnected) {
+        healthReadError.remove();
+        health.hidden = !health.childElementCount;
+      }
       const signature = JSON.stringify(alerts);
       if (signature !== lastHealth) {
         health.replaceChildren();
         for (const [channel, incident] of Object.entries(alerts)) {
-          const row = element('p', '', incident.message + ' ');
+          const row = element('p', '');
+          row.append(element('span', '', friendlyError(incident.message)));
           const [label, href] = CHANNEL_LINKS[channel] || ['查看设置', '#settings'];
           const link = element('a', '', label);
           link.href = href;
@@ -32,7 +41,12 @@
         health.hidden = !health.childElementCount;
         lastHealth = signature;
       }
-    } catch (error) { console.debug('渠道状态暂不可用', error); }
+    } catch (error) {
+      const message = '渠道状态暂时无法更新。' + friendlyError(error.message);
+      if (healthReadError.textContent !== message) healthReadError.textContent = message;
+      if (!healthReadError.isConnected) health.prepend(healthReadError);
+      health.hidden = false;
+    }
     window.setTimeout(refreshHealth, 15000);
   }
   refreshHealth();
@@ -43,6 +57,16 @@
   const read = k => storedPreference('sd-concept-'+k) || '';
   const save = (k,v) => { try {localStorage.setItem('sd-concept-'+k,v);} catch {} };
   let pin=read('pin'), filter='all';
+  const art = window.superdotArt;
+  const illustrated = () => document.documentElement.hasAttribute('data-illustrated');
+  const segmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter('zh-CN',{granularity:'word'}) : null;
+  let listView = read('list') === 'true';
+  function iconButton(control, name, label, size=19) {
+    control.title = label;
+    control.setAttribute('aria-label', label);
+    control.innerHTML = art.icon(name, size);
+    return control;
+  }
   let signature='';
   function element(tag, cls, value) {
     const el=document.createElement(tag); if(cls)el.className=cls;
@@ -63,7 +87,9 @@
   }
   function toolbar(){
     const bar=element('div','concept-tools');
-    bar.append(button('concept-new','＋ 新事务',()=>wb.querySelector('#wb-new').click()));
+    const create = button('concept-new','＋ 新事务',()=>wb.querySelector('#wb-new').click());
+    if (illustrated()) iconButton(create, 'add', '新事务', 26);
+    bar.append(create);
     return bar;
   }
   const pad = value => String(value).padStart(2,'0');
@@ -114,6 +140,7 @@
     "持续的专注，远比短暂的爆发更有力量。——卡耐基"
   ];
 
+  let quoteOpen = false;
   let quoteIndex = quotes.indexOf(read('quote'));
   function nextQuote(){
     const offset = quoteIndex < 0 ? Math.floor(Math.random()*quotes.length) :
@@ -139,7 +166,14 @@
     header.querySelector('.mag-epigraph').textContent = quotes[quoteIndex];
     const hour = now.getHours();
     const greeting = hour < 5 ? '夜深了' : hour < 11 ? '早上好' : hour < 14 ? '中午好' : hour < 18 ? '下午好' : '晚上好';
-    header.querySelector('h1').textContent = greeting + '。';
+    const toggle = header.querySelector('.mag-quote-toggle');
+    if (toggle) {
+      toggle.innerHTML = art.sky(hour < 5 || hour >= 18);
+      toggle.append(greeting);
+      toggle.title = quotes[quoteIndex];
+    } else {
+      header.querySelector('h1').textContent = greeting + '。';
+    }
     const clock = header.querySelector('time');
     clock.dateTime = now.toISOString();
     clock.textContent = pad(hour) + ':' + pad(now.getMinutes());
@@ -149,15 +183,30 @@
     const header = element('header','concept-heading mag-greeting');
     const block = element('div'), dateline = element('div','mag-dateline');
     dateline.append(element('time'),element('span','mag-date'));
-    block.append(dateline,element('h1'));
+    const heading = element('h1');
+    block.append(dateline,heading);
     const quote = element('p','mag-epigraph');
+    if (illustrated()) {
+      quote.id='mag-quote';
+      quote.hidden=!quoteOpen;
+      const toggle=button('mag-quote-toggle','',()=>{
+        quoteOpen=!quoteOpen;
+        quote.hidden=!quoteOpen;
+        toggle.setAttribute('aria-expanded',String(quoteOpen));
+      });
+      toggle.setAttribute('aria-expanded',String(quoteOpen));
+      toggle.setAttribute('aria-controls',quote.id);
+      heading.append(toggle);
+    }
     header.append(block,quote,toolbar());
     return header;
   }
   let range = 'year', tableView = false;
   function ledgerHeading(index, title){
     const head = element('div','mag-section-head');
-    head.append(element('span','mag-index',index),element('h2','',title));
+    const mark=element('span','mag-index',index);
+    if (illustrated()) mark.innerHTML=art.icon(index==='05'?'bars':'activity');
+    head.append(mark,element('h2','',title));
     return head;
   }
   function monthPanel(records){
@@ -326,6 +375,7 @@
       expanded = null;
       nativeGrid.append(nativeDetail);
     }
+    updateCounts(orders);
     const grid = ticketRegion.querySelector('.mag-grid');
     if (grid) grid.replaceWith(ticketGrid(orders));
     updateSearchToggle();
@@ -358,11 +408,33 @@
     if(focus)target?.focus();
     return target;
   }
+  function inGroup(order, key) {
+    if (key==='wait') return ['blocked','review','interrupted'].includes(order.state);
+    if (key==='done') return order.state==='completed';
+    if (key==='active') return !captions[order.state];
+    return true;
+  }
+  function updateCounts(orders) {
+    if (!illustrated()) return;
+    const other = api.deskOrders(filter!=='archive',searchField.value.trim().toLocaleLowerCase(),channelField.value);
+    for (const control of surface.querySelectorAll('.mag-controls [data-filter]')) {
+      const key = control.dataset.filter;
+      const pool = (key==='archive') === (filter==='archive') ? orders : other;
+      control.querySelector('.mag-total').textContent = pool.filter(row=>inGroup(row,key)).length;
+    }
+  }
   function renderMagnets(orders,records){
     const header=greetingHeader();
     const controls=element('nav','mag-controls');controls.setAttribute('aria-label','工单筛选与搜索');
     for(const [key,label] of [['all','全部'],['wait','等我处理'],['active','进行中'],['done','已完成'],['archive','归档']]){
       const b=button('',label,()=>applyFilter(key,true));
+      if (illustrated()) {
+        const glyph={all:'all',wait:'blocked',active:'running',done:'completed',archive:'archive'}[key];
+        b.title=label;
+        b.setAttribute('aria-label',label);
+        b.innerHTML=art.icon(glyph,16);
+        b.append(element('span','mag-label',label),element('span','mag-total'));
+      }
       b.dataset.filter=key;b.setAttribute('aria-pressed',String(filter===key));controls.append(b);
     }
     searchToggle=button('mag-search-toggle','',()=>setSearchOpen(!searchOpen));
@@ -375,6 +447,17 @@
     handle.setAttribute('d','m15.5 15.5 4.25 4.25');searchIcon.append(lens,handle);
     searchToggle.append(searchIcon,element('span','mag-search-label','搜索'));
     controls.append(searchToggle);
+    if (illustrated()) {
+      const toggle=button('mag-list-toggle','',()=>{
+        listView=!listView;
+        save('list',String(listView));
+        refresh(true);
+        surface.querySelector('.mag-list-toggle').focus({preventScroll:true});
+      });
+      iconButton(toggle,listView?'all':'list',listView?'切换为磁贴':'切换为列表');
+      toggle.setAttribute('aria-pressed',String(listView));
+      controls.append(toggle);
+    }
     searchTools.hidden=!searchOpen;
     updateSearchToggle();
     const activity=element('div','mag-ledger');
@@ -382,45 +465,101 @@
     surface.querySelector('.mag-greeting')?.remove();
     surface.querySelector('.mag-controls')?.remove();
     searchTools.before(header, controls);
+    updateCounts(orders);
     ticketRegion.replaceChildren(ticketGrid(orders), activity);
     updateGreeting();
   }
 
+  function showNextOrders() {
+    const first=visibleCount;
+    visibleCount+=5;
+    refresh(true);
+    surface.querySelectorAll('.mag-open')[first]?.focus();
+  }
+
   function ticketGrid(orders) {
-    const all=orders.filter(r=>filter==='archive'||filter==='all'||(filter==='wait'?['blocked','review','interrupted'].includes(r.state):filter==='done'?r.state==='completed':!captions[r.state]));
+    const all=orders.filter(r=>inGroup(r,filter));
     const ranked=[...all].sort((a,b)=>Number(b.id===pin)-Number(a.id===pin));
     const grid=element('div','mag-grid');
+    const styled=illustrated();
+    if (styled) grid.classList.toggle('mag-list',listView);
     const selectedIndex=ranked.findIndex(r=>r.id===expanded);
     if(selectedIndex>=visibleCount)visibleCount=Math.ceil((selectedIndex+1)/5)*5;
     ranked.slice(0,visibleCount).forEach((r,index)=>{
       const card=element('article','mag-note');card.dataset.type=r.state;card.dataset.pinned=String(pin===r.id);
-      const top=element('div','mag-top');const status=element('span','mag-state',captions[r.state]||'进行中');
+      const top=element('div','mag-top');
+      const stateActions=element('div','mag-top-state-actions');
+      const status=element('span','mag-state',captions[r.state]||'进行中');
+      stateActions.append(status);
       const stud=button('mag-stud','',()=>{pin=pin===r.id?'':r.id;save('pin',pin);refresh(true);
         [...surface.querySelectorAll('.mag-stud')].find(b=>b.dataset.order===r.id)?.focus({preventScroll:true});});
       stud.dataset.order=r.id;stud.title=pin===r.id?'取消置顶':'置顶这件事';stud.setAttribute('aria-label',stud.title+' · '+r.title);stud.setAttribute('aria-pressed',String(pin===r.id));
-      top.append(status,stud);
+      if(expanded===r.id){
+        stateActions.append(button('mag-collapse','收起工单 ↑',collapse));
+      }
+      top.append(stateActions,stud);
       const open=button('mag-open',r.title,()=>inspect(r.id));open.dataset.order=r.id;open.setAttribute('aria-expanded',String(expanded===r.id));
       const h=element('h2');h.append(open);
       const foot=element('footer','mag-foot');foot.append(element('span','',pin===r.id?'已置顶':r.source||'工单'),button('mag-enter','打开 ↗',()=>inspect(r.id)));
-      card.append(top,h,element('p','mag-copy',r.reason||r.request),foot);
+      const summary = [r.reason, r.request].map(text => String(text || '').trim())
+        .find(text => text && text !== r.title.trim());
+      card.append(top,h);
+      if (!styled && summary) card.append(element('p','mag-copy',summary));
+      card.append(foot);
+      if (styled) {
+        card.dataset.kind=art.classify(r);
+        if (!listView && !expanded && index%5===0) card.classList.add('mag-lead');
+        const stateIcon={blocked:'blocked',interrupted:'blocked',review:'review',completed:'completed'};
+        const glyph=stateIcon[r.state] || (filter==='archive'?'archive':'running');
+        status.insertAdjacentHTML('afterbegin',art.icon(glyph,16));
+        stud.innerHTML=art.icon('pin');
+        // Let the browser break the title at word boundaries where possible.
+        if (segmenter) {
+          const words = segmenter.segment(r.title);
+          open.replaceChildren(...Array.from(words, part=>element('span','mag-word',part.segment)));
+        }
+        open.title=[r.title, summary].filter(Boolean).join('\n');
+        if (expanded!==r.id) h.insertAdjacentHTML('afterend',art.illustration(document.documentElement.dataset.theme,card.dataset.kind));
+        const origin=foot.firstElementChild;
+        const showFiles=r.artifactCount>0 && ['review','completed'].includes(r.state);
+        origin.title=r.source || '工单';
+        origin.textContent=showFiles?r.artifactCount+' 份文件':origin.title;
+        origin.insertAdjacentHTML('afterbegin',art.icon(showFiles?'file':'inbox',16));
+        iconButton(foot.lastElementChild,'open','打开 · '+r.title);
+      }
       if(expanded===r.id){
         card.classList.add('mag-expanded-ticket');
-        const close=button('mag-collapse','收起工单 ↑',collapse);
-        card.append(close,nativeDetail);
+        card.append(nativeDetail);
       }
-      if(index===visibleCount-1 && ranked.length>visibleCount){
-        card.append(button('mag-load-more','再加载五条 ↓',()=>{
-          const first=visibleCount;visibleCount+=5;refresh(true);
-          surface.querySelectorAll('.mag-open')[first]?.focus();
-        }));
+      if(!styled && index===visibleCount-1 && ranked.length>visibleCount){
+        card.append(button('mag-load-more','再加载五条 ↓',showNextOrders));
       }
       if(expanded===r.id)grid.prepend(card);
       else grid.append(card);
     });
+    if (styled && ranked.length>5) {
+      const actions=element('div','mag-pages');
+      if (ranked.length>visibleCount) {
+        const remaining=ranked.length-visibleCount;
+        const more=button('mag-load-more',remaining>5?'再加载 5 项':'展开其余 '+remaining+' 项',showNextOrders);
+        more.insertAdjacentHTML('afterbegin',art.icon('more',16));
+        actions.append(more);
+      }
+      if (visibleCount>5) actions.append(button('mag-load-less','收起',()=>{
+        expanded=null;
+        nativeGrid.append(nativeDetail);
+        visibleCount=5;
+        refresh(true);
+        surface.querySelector('.mag-open')?.focus();
+      }));
+      grid.append(actions);
+    }
     if (!grid.childElementCount) {
       const message = !api.isExecutionConfigured() ? '正在读取工单…'
         : searchField.value.trim() || channelField.value ? '没有符合条件的工单。' : '这里还没有事务。';
-      grid.append(element('p', 'concept-empty', message));
+      const empty = element('p', 'concept-empty', message);
+      if (!api.isExecutionConfigured()) empty.classList.add('waiting-for-orders');
+      grid.append(empty);
     }
     return grid;
   }
@@ -448,6 +587,7 @@
   window.addEventListener('superdot-show-pending',()=>{
     applyFilter('wait',true,true)?.scrollIntoView({block:'nearest'});
   });
+  window.addEventListener('superdot-theme-change',()=>refresh(true));
   window.addEventListener('superdot-desk-update',refresh);
   function tick(){
     const now=new Date(), today=dayKey(now);

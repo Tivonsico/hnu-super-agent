@@ -40,7 +40,7 @@ class WatchdogScriptContractTests(unittest.TestCase):
         # 健康检查成功分支必须在「读标记」和「拉起」之前 return/exit 0
         health_idx = text.index("if (Test-ServiceAlive -Port $port -TimeoutSeconds $HealthTimeoutSeconds)")
         manual_idx = text.index("if (Test-Path -LiteralPath $manualFlag)")
-        start_idx = text.index("Start-Process -FilePath $exe")
+        start_idx = text.index("Start-Process -FilePath $startFile")
         self.assertLess(health_idx, manual_idx)
         self.assertLess(manual_idx, start_idx)
         self.assertIn("exit 0", text[health_idx:manual_idx])
@@ -48,7 +48,7 @@ class WatchdogScriptContractTests(unittest.TestCase):
     def test_manual_exit_flag_skips_relaunch(self):
         text = source()
         manual_idx = text.index("if (Test-Path -LiteralPath $manualFlag)")
-        start_idx = text.index("Start-Process -FilePath $exe")
+        start_idx = text.index("Start-Process -FilePath $startFile")
         self.assertIn("exit 0", text[manual_idx:start_idx], "有标记时必须退出 0，不许拉起")
 
     def test_flag_path_is_localappdata_not_install_dir(self):
@@ -63,10 +63,17 @@ class WatchdogScriptContractTests(unittest.TestCase):
         self.assertIn("'--from-watchdog'", text)
         self.assertIn("-WindowStyle Hidden", text)
 
+    def test_source_checkout_can_be_relaunched_without_packaged_exe(self):
+        text = source()
+        self.assertIn("$runScript = Join-Path $InstallRoot 'run.ps1'", text)
+        self.assertIn("$startFile = 'powershell.exe'", text)
+        self.assertIn("'-File', $runScript", text)
+        self.assertIn("没找到启动器或源码启动脚本", text)
+
     def test_success_only_after_health_comes_back(self):
         """拉起后必须轮询到健康才退出 0；20 秒内没应答就退 2。"""
         text = source()
-        start_idx = text.index("Start-Process -FilePath $exe")
+        start_idx = text.index("Start-Process -FilePath $startFile")
         tail = text[start_idx:]
         self.assertIn("$deadline = (Get-Date).AddSeconds($WaitSeconds)", tail)
         self.assertIn("if (Test-ServiceAlive", tail)

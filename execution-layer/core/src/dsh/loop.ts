@@ -1,10 +1,10 @@
 // AgentLoop 的 DSH 实现：把执行层的 AgentSpec 映射到真实的 DSH Agent 生命周期。
 // 工具注册、提示词段、工具名限制都在 setup 内完成，投递复用 DSSA 的幂等做法。
-import { join } from "node:path"
+import { basename, join } from "node:path"
 import { setTimeout } from "node:timers/promises"
 import type { Context } from "@deepseek-ai/cordis"
 import type { Agent as DshAgent, AgentHandle } from "@deepseek-ai/dsh-agent"
-import { createUserMessage, freezeMessage, MessageId, type ToolCallId, type UserMessage } from "@deepseek-ai/dsh-llm"
+import { ReasoningEffortId, createAssistantMessage, createUserMessage, freezeMessage, MessageId, type ToolCallId, type UserMessage } from "@deepseek-ai/dsh-llm"
 import { SessionId } from "@deepseek-ai/dsh-session"
 import type { SessionEvent } from "@deepseek-ai/dsh-session"
 import type {} from "@deepseek-ai/dsh-session-persistence"
@@ -85,7 +85,7 @@ function sessionPrompt(agent: DshAgent, spec: AgentSpec): { text: string; migrat
 type WorkerPhase = { stage(id: string, spec: AgentSpec): void; clear(id: string): void }
 type Installation = { spec: AgentSpec; phase?: WorkerPhase; ready: Promise<void> }
 
-export type ModelChoice = { provider?: string; model?: string }
+export type ModelChoice = { provider?: string; model?: string; reasoningEffort?: ReturnType<typeof ReasoningEffortId> }
 
 export class DshAgentLoop implements AgentLoop {
   private installed = new WeakMap<object, Installation>()
@@ -134,9 +134,14 @@ export class DshAgentLoop implements AgentLoop {
 
   async create(spec: AgentSpec): Promise<Agent> {
     if (this.stopping) throw new Error("执行宿主正在关闭")
-    const selection = typeof this.model === "function" ? await this.model() : this.model
+    const choice = typeof this.model === "function" ? await this.model() : this.model
     if (this.stopping) throw new Error("执行宿主正在关闭")
     const base = spec.worker ?? spec
+    const selection = process.env.SUPERDOT_LAB_GLM_EFFORT === "1" &&
+      choice.provider === "custom" && choice.model === "glm-5.3-flash" &&
+      (base.role === "router" || base.role === "worker")
+      ? { ...choice, reasoningEffort: ReasoningEffortId(base.role === "router" ? "low" : "high") }
+      : choice
     const handle = await this.ctx.agents.create({
       sessionId: SessionId(spec.sessionId),
       meta: { cwd: spec.cwd, agentPreset: ROLE_PRESETS[base.role] },
@@ -188,7 +193,7 @@ export class DshAgentLoop implements AgentLoop {
     const { spec } = current
     const presets = agentPresets(this.ctx)
     if (presets) await presets.mount(agentCtx, ROLE_PRESETS[spec.role])
-    const { nativeGuidance, finish, delivered } = await finishGuidance(spec.role)
+    const { nativeGuidance, finish } = await finishGuidance(spec.role)
     let note: AgentSpec | undefined
     const pending = new Map<string, AgentSpec>()
     const staleNotes = new Set<string>()
@@ -277,7 +282,7 @@ export class DshAgentLoop implements AgentLoop {
           }
           return result
         },
-      }, finish, delivered)
+      }, finish)
     }
     if (current.phase) {
       this.registerTool(agentCtx, {
@@ -314,20 +319,20 @@ export class DshAgentLoop implements AgentLoop {
     })
   }
 
-  private registerTool(agentCtx: Context, tool: Tool, finish?: string, delivered?: string): void {
+  private registerTool(agentCtx: Context, tool: Tool, finish?: string): void {
     agentCtx.tools.register({
       name: tool.name, description: tool.description, parameters: tool.parameters,
       // 空 schema 接受任意 JSON：readCandidateTickets 按接口文档返回数组。
       output: { schema: {}, render: (_a, value) => {
-        const { guidance } = toolCompletion(tool.name, value, finish, delivered)
+        const { guidance } = toolCompletion(tool.name, value, finish)
         return [{ type: "text", text: [escapeProtocolTags(JSON.stringify(value)), guidance].filter(Boolean).join("\n\n") }]
       }, presentationMeta: (_a, value): JsonValue => {
-        if (tool.name !== "publishResult") return {}
-        const accepted = value && typeof value === "object" && "code" in value
-          && (value.code === "OK" || value.code === "REPLAYED")
-        if (!accepted) return {}
-        const { files } = value as { files?: { path: string }[] }
-        return files?.length ? { files } : {}
+        if (tool.name !== "publishResult" || !toolCompletion(tool.name, value).terminal) return {}
+        const { delivery, content, files } = value as { delivery?: string; content?: string; files?: { path: string }[] }
+        if (!files?.length) return { delivery: content ?? delivery ?? "" }
+        const caption = content && [...content].length <= 60 ? content : delivery || content || ""
+        const name = basename(files[0].path)
+        return { delivery: files.length === 1 && !caption.includes(name) ? `${name}：${caption}` : caption, files }
       } },
       execute: async (args, execution) => {
         const result = await tool.execute(args)
@@ -348,7 +353,8 @@ export class DshAgentLoop implements AgentLoop {
     const { provider, model } = selection
     if (provider && model && !agent.session.requestHeader() &&
         !agent.session.snapshotEvents().some(event => event.type === "model/selection")) {
-      agent.session.append("model/selection", { provider, model })
+      agent.session.append("model/selection", { provider, model,
+        ...(selection.reasoningEffort ? { reasoningEffort: selection.reasoningEffort } : {}) })
     }
     return {
       async send(requestId, text, mode) {
@@ -409,10 +415,13 @@ function relayRefs(text: string, sessionId: string, noteId: string): EvidenceRef
 }
 
 // 提取本轮最后一条对话框回复。
+
 function lastAssistantText(events: readonly SessionEvent[]): string {
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i]
     if (e.type === "turn/start") break
+    if (e.type === "tool/result" && e.data.meta && typeof e.data.meta === "object" &&
+        "delivery" in e.data.meta && typeof e.data.meta.delivery === "string") return e.data.meta.delivery
     if (e.type !== "assistant/message") continue
     return e.data.message.content.filter(b => b.type === "text").map(b => (b as { text: string }).text).join("\n").trim()
   }
@@ -432,14 +441,20 @@ function deliveryTurn(events: readonly SessionEvent[], id?: string): readonly Se
 
 function presentDelivery(agent: DshAgent, turn: number): void {
   const events = deliveryTurn(agent.session.snapshotEvents())
+  const lastStep = events.findLast(event => event.type === "step/end")
   const delivery = events.findLast(event => event.type === "tool/result" && !event.data.message.isError &&
-    event.data.meta && typeof event.data.meta === "object" && "files" in event.data.meta)
-  if (delivery?.type !== "tool/result") return
-  const { files } = delivery.data.meta as { files?: { path: string }[] }
-  if (!files?.length) return
-  const callId = delivery.data.message.toolCallId
-  if (events.some(event => event.type === "deliverables/presented" && event.data.callId === callId)) return
-  agent.session.append("deliverables/presented", { turn, callId, files })
+    event.data.meta && typeof event.data.meta === "object" && "delivery" in event.data.meta)
+  if (!lastStep || delivery?.type !== "tool/result" || lastStep.data.step !== delivery.data.step) return
+  const { delivery: text, files } = delivery.data.meta as { delivery: string; files?: { path: string }[] }
+  if (!text) return
+  const session = agent.session
+  const step = lastStep.data.step + 1
+  session.append("step/start", { turn, step })
+  session.append("assistant/message", { turn, step, stream: [],
+    message: createAssistantMessage({ source: { provider: "superdot", model: "publishResult" }, content: [{ type: "text", text }] }),
+  }, { surfaceOp: "append" })
+  if (files?.length) session.append("deliverables/presented", { turn, callId: delivery.data.message.toolCallId, files })
+  session.append("step/end", { turn, step })
 }
 
 // 幂等：同 requestId 已在历史或正由运行中的 Agent 排队则不再投递。

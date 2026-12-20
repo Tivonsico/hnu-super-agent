@@ -1748,6 +1748,418 @@ class QrViewportBrowserTest(unittest.TestCase):
             finally:
                 browser.close()
 
+    def test_motion_is_a_single_persistent_switch(self) -> None:
+        with sync_playwright() as runner:
+            browser = runner.chromium.launch(channel=BROWSER_CHANNEL or None, headless=True)
+            try:
+                context = browser.new_context(reduced_motion="no-preference")
+                page = context.new_page()
+                self._open_settings(context, page)
+                open_settings_card(page, "appearance")
+                motion = page.get_by_role("switch", name="轻微动效", exact=True)
+                expect(motion).to_be_checked()
+                panel = page.locator('[data-setting-anchor="appearance"]')
+                self.assertNotIn("保存在本机", panel.inner_text())
+                expect(panel.locator(".settings-card > summary")).to_be_hidden()
+                with page.expect_response("**/api/settings/ui") as saved:
+                    motion.click()
+                self.assertTrue(saved.value.ok)
+                expect(page.locator("html")).to_have_attribute("data-motion", "paused")
+                page.reload()
+                open_settings_card(page, "appearance")
+                expect(motion).not_to_be_checked()
+                with page.expect_response("**/api/settings/ui"):
+                    page.get_by_text("轻微动效", exact=True).click()
+                expect(motion).to_be_checked()
+                page.emulate_media(reduced_motion="reduce")
+                expect(motion).to_have_attribute("title", "系统已开启减少动态效果")
+                page.route("**/api/settings/ui", lambda route: route.fulfill(status=503, json={"ok": False}), times=1)
+                motion.click()
+                expect(page.locator("#feedback-message")).to_have_text("显示设置未保存，请重试。")
+                with page.expect_response("**/api/settings/ui") as retry:
+                    page.locator("#feedback-retry").click()
+                self.assertTrue(retry.value.ok)
+            finally:
+                browser.close()
+
+    def test_console_styles_keep_workbench_and_survive_reload(self) -> None:
+        names = ["经典便签", "手绘贴纸", "像素物语", "雅致静物"]
+        with sync_playwright() as runner:
+            browser = runner.chromium.launch(channel=BROWSER_CHANNEL or None, headless=True)
+            try:
+                context = browser.new_context()
+                page = context.new_page()
+                self._open_settings(context, page)
+                open_settings_card(page, "appearance")
+                expect(page.locator("#pref-theme strong")).to_have_text(names, timeout=2500)
+                with page.expect_response("**/api/settings/ui"):
+                    page.locator('#pref-font-scale input[value="large"]').check()
+                with page.expect_response("**/api/settings/ui"):
+                    page.locator('#pref-notice-tint [data-tint="#5C6B44"]').click()
+                expect(page.get_by_role("radio", name=names[0])).to_be_checked()
+                for theme, label in zip(("doodle", "pixel", "atelier", "cream"), names[1:] + names[:1]):
+                    with self.subTest(theme=theme):
+                        with page.expect_response("**/api/settings/ui") as change:
+                            page.get_by_role("radio", name=label).check()
+                        self.assertTrue(change.value.ok)
+                        expect(page.locator("html")).to_have_attribute("data-theme", theme)
+                        page.reload()
+                        expect(page.locator("html")).to_have_attribute("data-theme", theme)
+                        expect(page.locator("#tab-settings")).to_be_visible()
+                        page.locator("#tab-inbox-button").click()
+                        expect(page.locator("#tab-inbox")).to_be_visible()
+                        page.locator("#tab-tasks-button").click()
+                        page.locator(".mag-search-toggle").click()
+                        expect(page.locator("#mag-ticket-search")).to_be_visible()
+                        page.locator("#tab-settings-button").click()
+                        open_settings_card(page, "appearance")
+                        expect(page.get_by_role("radio", name=label)).to_be_checked()
+                        expect(page.locator('#pref-font-scale input[value="large"]')).to_be_checked()
+                        expect(page.locator('#pref-notice-tint [data-tint="#5C6B44"]')).to_have_attribute("aria-checked", "true")
+            finally:
+                browser.close()
+
+    def test_illustrated_styles_show_real_orders_and_keep_detail_controls(self) -> None:
+        titles = ["网络实验报告", "课堂录音", "整理音频", "预约研讨室", "数据结构复习笔记",
+                  "修复课程表代码", "汇总报名表", "回复面试邀请", "核对调研行程", "临时安排"]
+        kinds = ["report", "slides", "audio", "room", "notes", "code", "sheet", "mail", "travel", "generic"]
+        stamp = "2026-12-07T09:00:00+08:00"
+        tickets = {str(i): {"ticket_id": str(i), "title": title, "description": {"text": title, "visible": 1},
+                   "created_at": stamp, "package_refs": [], "note_refs": [],
+                   "nodes": [{"node_id": f"{i}/0", "kind": "requirement", "text": title,
+                              "created_at": stamp, "refs": []}]} for i, title in enumerate(titles)}
+        tickets["1"]["nodes"][0]["text"] = "把课堂录音做成答辩 PPT"
+        tickets["4"]["nodes"].append({"node_id": "4/1", "kind": "result", "text": "已整理",
+                                      "created_at": stamp, "refs": [{"kind": "artifact", "id": "4/notes.pdf"}]})
+        with sync_playwright() as runner:
+            browser = runner.chromium.launch(channel=BROWSER_CHANNEL or None, headless=True)
+            try:
+                context = browser.new_context()
+                page = context.new_page()
+                page.set_default_timeout(4500)
+                page.route("**/api/execution/status", lambda r: r.fulfill(json={"configured": True}))
+                page.route("**/api/tickets", lambda r: r.fulfill(json={
+                    "code": "OK", "items": [{"ticket": item} for item in tickets.values()]}))
+                page.route("**/api/tickets/*", lambda r: r.fulfill(json={
+                    "code": "OK", "ticket": tickets[r.request.url.rsplit("/", 1)[1]]}))
+                self._open_settings(context, page)
+                for theme in ("doodle", "pixel", "atelier"):
+                    open_settings_card(page, "appearance")
+                    page.locator(f'#pref-theme input[value="{theme}"]').check()
+                    page.locator("#tab-tasks-button").click()
+                    cards = page.locator(".mag-note")
+                    expect(cards).to_have_count(5)
+                    page.locator(".mag-quote-toggle").click()
+                    expect(page.locator(".mag-epigraph")).to_be_visible()
+                    page.locator(".mag-quote-toggle").click()
+                    page.locator(".mag-load-more").click()
+                    expect(cards).to_have_count(10)
+                    fonts = cards.first.evaluate("""async card => {
+                        const first = el => getComputedStyle(el).fontFamily.split(',')[0].trim();
+                        const names = [
+                            first(document.querySelector('#brand-home .brand-text strong')),
+                            first(document.querySelector('.mag-quote-toggle')),
+                            first(card.querySelector('.mag-open')), first(card.querySelector('.mag-state')),
+                            first(card.querySelector('.mag-foot'))
+                        ];
+                        await document.fonts.ready;
+                        return [names, Array.from(document.fonts, f => f.status === 'loaded' ? f.family : '')];
+                    }""")
+                    display = {"doodle": "SuperDotHand", "pixel": "SuperDotPixel", "atelier": "SuperDotSerif"}[theme]
+                    title_face = "SuperDotSans" if theme == "pixel" else display
+                    self.assertEqual(fonts[0], [display, display, title_face, "SuperDotSans", "SuperDotSans"])
+                    self.assertTrue(set(fonts[0]).issubset(fonts[1]), fonts)
+                    shapes = cards.evaluate_all("rows=>rows.map(row=>row.querySelector('.art').innerHTML)")
+                    self.assertEqual(len({re.sub(r"obj\d+", "obj", shape) for shape in shapes}), 10)
+                    # Measure the painted silhouette, including transparent padding in the SVG.
+                    bounds = cards.evaluate_all("""rows => Promise.all(rows.map(async row => {
+                        const svg = row.querySelector('.art').cloneNode(true);
+                        const canvas = document.createElement('canvas');
+                        canvas.width = canvas.height = 96;
+                        svg.setAttribute('width', 96);
+                        svg.setAttribute('height', 96);
+                        const img = new Image();
+                        img.src = 'data:image/svg+xml,' + encodeURIComponent(new XMLSerializer().serializeToString(svg));
+                        await img.decode();
+                        const ctx = canvas.getContext('2d');
+                        ctx.drawImage(img, 0, 0);
+                        const pixels = ctx.getImageData(0, 0, 96, 96).data;
+                        let left=96, top=96, right=0, bottom=0;
+                        for (let i=0; i<96*96; i++) {
+                            if (pixels[i*4+3] < 128) continue;
+                            const x=i%96, y=Math.floor(i/96);
+                            left=Math.min(left,x); right=Math.max(right,x);
+                            top=Math.min(top,y); bottom=Math.max(bottom,y);
+                        }
+                        return [row.dataset.kind, left, top, right, bottom];
+                    }))""")
+                    for kind, x0, y0, x1, y1 in bounds:
+                        with self.subTest(theme=theme, kind=kind):
+                            self.assertLessEqual(abs((x0 + x1) / 2 - 47.5), 4)
+                            self.assertLessEqual(abs((y0 + y1) / 2 - 47.5), 5)
+                            self.assertTrue(72 <= ((x1 - x0 + 1) * (y1 - y0 + 1)) ** .5 <= 88)
+                    # Ordinary cards share a slot even when a long title stretches the row.
+                    slots = page.locator(".mag-note:not(.mag-lead)").evaluate_all("""rows => rows.map(row => {
+                        const r = row.getBoundingClientRect(), a = row.querySelector('.art').getBoundingClientRect();
+                        return [a.width, a.height, r.right - a.right, (a.top + a.bottom - r.top - r.bottom)/2];
+                    })""")
+                    for width, height, inset, offset in slots:
+                        self.assertAlmostEqual(width, height, delta=1)
+                        self.assertAlmostEqual(offset, 0, delta=1)
+                        self.assertAlmostEqual(inset, slots[0][2], delta=1)
+                    desktop = page.viewport_size
+                    page.set_viewport_size({"width": 390, "height": 844})
+                    levels = page.locator(".mag-note:not(.mag-lead)").evaluate_all("""rows => rows.map(row => {
+                        const r = row.getBoundingClientRect(), a = row.querySelector('.art').getBoundingClientRect();
+                        return [r.top, a.top, (a.left + a.right - r.left - r.right)/2];
+                    })""")
+                    by_row = {}
+                    for top, art_top, offset in levels:
+                        self.assertAlmostEqual(art_top, by_row.setdefault(top, art_top), delta=1)
+                        self.assertAlmostEqual(offset, 0, delta=1)
+                    page.set_viewport_size(desktop)
+                    for title, kind in zip(titles, kinds):
+                        expect(cards.filter(has_text=title)).to_have_attribute("data-kind", kind)
+                    expect(cards.filter(has_text=titles[4]).locator(".mag-foot")).to_contain_text("1 份文件")
+                    page.locator(".mag-load-less").click()
+                    expect(cards).to_have_count(5)
+                    page.locator(".mag-list-toggle").click()
+                    expect(page.locator(".mag-list-toggle")).to_have_attribute("aria-pressed", "true")
+                    page.locator(".mag-open").first.click()
+                    detail = page.locator(".mag-expanded-ticket .wb-detail")
+                    expect(detail).to_be_visible()
+                    expect(detail.get_by_role("button", name="归档", exact=True)).to_be_visible()
+                    page.locator(".mag-collapse").click()
+                    page.locator(".mag-list-toggle").click()
+                    card = cards.first
+                    card.locator(".mag-stud").click()
+                    expect(card.locator(".mag-stud")).to_have_attribute("aria-pressed", "true")
+                    selected = card.locator(".mag-open").text_content()
+                    card.locator(".mag-open").click()
+                    detail.get_by_role("button", name="归档", exact=True).click()
+                    expect(cards.filter(has_text=selected)).to_have_count(0)
+                    page.locator('.mag-controls [data-filter="archive"]').click()
+                    expect(cards).to_have_count(1)
+                    card.locator(".mag-open").click()
+                    detail.get_by_role("button", name="移出归档").click()
+                    page.locator('.mag-controls [data-filter="all"]').click()
+                    expect(card.locator(".mag-open")).to_have_text(selected)
+                    card.locator(".mag-stud").click()
+                    page.locator("#tab-settings-button").click()
+            finally:
+                browser.close()
+
+    def test_removed_console_palettes_open_classic_without_resetting_preferences(self) -> None:
+        with sync_playwright() as runner:
+            browser = runner.chromium.launch(channel=BROWSER_CHANNEL or None, headless=True)
+            try:
+                context = browser.new_context()
+                page = context.new_page()
+                open_authed_page(context, page, self.base, TOKEN)
+                for old in ("light", "dark", "sage"):
+                    response = context.request.post(self.base + "/api/settings/ui", headers={"Origin": self.base},
+                                                    data={"patch": {"theme": old, "font_scale": "large"}})
+                    self.assertTrue(response.ok)
+                    page.reload()
+                    expect(page.locator("html")).to_have_attribute("data-theme", "cream")
+                    expect(page.locator("html")).to_have_attribute("data-font-scale", "large")
+            finally:
+                browser.close()
+
+    def test_missing_art_preserves_classic_controls_and_restores_saved_style(self) -> None:
+        with sync_playwright() as runner:
+            browser = runner.chromium.launch(channel=BROWSER_CHANNEL or None, headless=True)
+            try:
+                context = browser.new_context()
+                page = context.new_page()
+                self._open_settings(context, page)
+                open_settings_card(page, "appearance")
+                with page.expect_response("**/api/settings/ui") as change:
+                    page.get_by_role("radio", name="像素物语").check()
+                self.assertTrue(change.value.ok)
+                page.route("**/js/ticket-art.js", lambda r: r.abort())
+                page.reload()
+                expect(page.locator("#theme-load-warning")).to_be_visible()
+                expect(page.locator("html")).to_have_attribute("data-theme", "cream")
+                open_settings_card(page, "appearance")
+                expect(page.get_by_role("radio", name="像素物语")).to_be_disabled()
+                page.locator("#tab-tasks-button").click()
+                expect(page.locator(".concept-new")).to_have_text("＋ 新事务")
+                page.unroute("**/js/ticket-art.js")
+                page.reload()
+                expect(page.locator("html")).to_have_attribute("data-theme", "pixel")
+                expect(page.locator("#theme-load-warning")).to_be_hidden()
+            finally:
+                browser.close()
+
+    def test_reload_keeps_the_last_tab_after_channel_deep_link(self) -> None:
+        with sync_playwright() as runner:
+            browser = runner.chromium.launch(channel=BROWSER_CHANNEL or None, headless=True)
+            try:
+                context = browser.new_context()
+                page = context.new_page()
+                open_authed_page(context, page, self.base, TOKEN)
+                page.goto(self.base + "/?nowiz=1&view=settings#settings?wechat")
+                expect(page.locator("#tab-settings")).to_be_visible()
+                for tab in ("inbox", "tasks", "settings"):
+                    with self.subTest(tab=tab):
+                        page.locator(f"#tab-{tab}-button").click()
+                        page.reload()
+                        expect(page.locator(f"#tab-{tab}")).to_be_visible(timeout=2000)
+                        self.assertNotIn("wechat", page.url)
+                        self.assertIn("nowiz=1", page.url)
+            finally:
+                browser.close()
+
+    def test_configuration_secrets_are_masked_without_login_fields(self) -> None:
+        with sync_playwright() as runner:
+            browser = runner.chromium.launch(channel=BROWSER_CHANNEL or None, headless=True)
+            try:
+                context = browser.new_context()
+                page = context.new_page()
+                open_authed_page(context, page, self.base, TOKEN)
+                open_settings(page)
+                page.wait_for_selector("#llm-key", state="attached")
+                expect(page.locator("input[type=password]")).to_have_count(0, timeout=1500)
+                fields = page.locator('#guide-qq-token, #guide-api-key, [data-guide-setting="wechat_key"], '
+                                      'input[name=token], #wx-key, #llm-key, #push-wxpusher_key, '
+                                      '#push-serverchan_keys, #push-pushplus_key, #push-robot-urls')
+                self.assertEqual(fields.count(), 10)
+                for field in fields.all():
+                    self.assertEqual(field.get_attribute("autocomplete"), "off")
+                    self.assertEqual(field.evaluate("el => getComputedStyle(el).webkitTextSecurity"), "disc")
+            finally:
+                browser.close()
+
+    def test_service_errors_keep_their_cause_and_action_on_small_screens(self) -> None:
+        with sync_playwright() as runner:
+            browser = runner.chromium.launch(channel=BROWSER_CHANNEL or None, headless=True)
+            try:
+                context = browser.new_context(viewport={"width": 390, "height": 844})
+                page = context.new_page()
+                page.route("**/api/qq/groups/status", lambda route: route.fulfill(json={
+                    "last_error": "Connection refused", "next_run_at": "2026-02-03T12:34:00",
+                }))
+                page.route("**/api/pair/pending", lambda route: route.fulfill(status=403, body="Denied"))
+                failure = "getaddrinfo ENOTFOUND " + "x" * 180
+                hint = "请重新授权微信数据目录。" + "目录名" * 25 + "（授权码 -60007）"
+                page.route("**/api/channel-health", lambda route: route.fulfill(json={
+                    "alerts": {"chaoxing": {"message": failure}},
+                }))
+                page.route("**/api/execution/status", lambda route: route.fulfill(json={
+                    "configured": False, "startup": "failed",
+                }))
+                page.route("**/api/selfcheck", lambda route: route.fulfill(json={"ok": True, "items": [
+                    {"key": "wechat", "label": "微信", "state": "bad", "value": "授权失败", "hint": hint},
+                    {"key": "chaoxing", "state": "bad", "value": failure, "hint": "检查 Cookie 后重试"},
+                ]}))
+                open_authed_page(context, page, self.base, TOKEN)
+                home = page.locator("#workbench > aside[role=status]")
+                expect(home).to_contain_text("网络连接异常", timeout=2000)
+                expect(home).not_to_contain_text("ENOTFOUND")
+                expect(page.locator("#wb-reconnect")).to_be_visible()
+                self.assertLess(page.locator("#wb-reconnect").bounding_box()["y"], 844)
+                expect(page.get_by_text("正在读取工单…", exact=True).filter(visible=True)).to_have_count(0, timeout=1500)
+                open_settings(page)
+                open_settings_card(page, "health")
+                report = page.locator("#rail-health-list")
+                expect(report).to_contain_text(hint)
+                expect(report).to_contain_text("网络连接异常")
+                expect(report).not_to_contain_text("检查 Cookie")
+                for width in (390, 1280):
+                    page.set_viewport_size({"width": width, "height": 844})
+                    self.assertTrue(report.evaluate(
+                        "el => [...el.querySelectorAll('.health-hint, .health-value')].every(node => "
+                        "node.clientWidth > 0 && node.scrollWidth <= node.clientWidth + 1 && "
+                        "node.scrollHeight <= node.clientHeight + 1 && node.getBoundingClientRect().right <= innerWidth)"))
+                report.get_by_role("button", name="设置微信").click()
+                expect(page.locator("#wx-status")).to_be_attached()
+                expect(page.locator("#wx-load-groups")).to_be_visible()
+                open_settings_card(page, "groups")
+                group_status = page.locator("#group-pull-status")
+                expect(group_status).to_be_visible()
+                expect(group_status).to_contain_text("连接被拒绝")
+                expect(group_status).to_contain_text("下次重试")
+                open_settings_card(page, "mobile")
+                pending = page.locator("#pair-pending-status")
+                expect(pending).to_be_visible()
+                expect(pending).to_contain_text("没有访问权限")
+                page.unroute("**/api/pair/pending")
+                page.evaluate("refreshPair()")
+                expect(pending).to_be_empty()
+            finally:
+                browser.close()
+
+    def test_channel_failures_stay_beside_the_triggering_controls(self) -> None:
+        with sync_playwright() as runner:
+            browser = runner.chromium.launch(channel=BROWSER_CHANNEL or None, headless=True)
+            try:
+                context = browser.new_context(viewport={"width": 390, "height": 844})
+                page = context.new_page()
+
+                def settings(route):
+                    if route.request.method == "POST":
+                        route.fulfill(status=503, body="<html>Unavailable</html>")
+                    else:
+                        data = route.fetch().json()
+                        data["chaoxing_status"] = {"has_cookie": True, "validation": "有效",
+                                                   "ok": False, "last_error": "getaddrinfo failed"}
+                        route.fulfill(json=data)
+
+                def meta(route):
+                    data = route.fetch().json()
+                    data["channels"] = ["pushplus", "serverchan"]
+                    route.fulfill(json=data)
+
+                page.route("**/api/meta", meta)
+                page.route("**/api/settings", settings)
+                page.route("**/api/wechat/status", lambda route: route.fulfill(json={
+                    "state": "已订阅", "running": True, "manual_key": True, "enabled": True,
+                }))
+                page.route("**/api/wechat/groups?setup=1", lambda route: route.abort())
+                page.route("**/api/dingtalk/groups", lambda route: route.fulfill(json={
+                    "ok": False, "error": "钉钉读取失败", "detail": "请先登录本机钉钉。",
+                }))
+                page.route("**/api/settings/test-push", lambda route: route.fulfill(json={
+                    "ok": False, "results": [{"channel": "pushplus", "ok": False, "error": "ECONNRESET"},
+                                             {"channel": "serverchan", "ok": False, "error": "发送密钥无效"}],
+                }))
+                open_authed_page(context, page, self.base, TOKEN)
+                open_settings(page)
+                for key in ("wechat", "dingtalk"):
+                    with self.subTest(key=key):
+                        open_settings_card(page, key + "-subscriptions")
+                        card = page.locator(f'[data-setting-anchor="{key}-subscriptions"]')
+                        card.locator(".scope-manual input").fill("test-group")
+                        card.locator(".scope-manual button").click()
+                        expect(card.get_by_text("已添加，保存后生效。")).to_be_visible(timeout=1500)
+                        save = card.locator("#wx-save" if key == "wechat" else "#dt-save")
+                        save.click()
+                        expect(card.locator(".mag-subscription [role=status]").filter(
+                            has_text="服务暂时不可用")).to_be_visible(timeout=2000)
+                        expect(card.get_by_text("已添加，保存后生效。")).to_have_count(0)
+                        card.get_by_role("button", name="保存", exact=True).click()
+                        expect(card.locator("[data-screening-channel]").get_by_text(
+                            "服务暂时不可用", exact=False)).to_be_visible(timeout=2000)
+                open_settings_card(page, "wechat")
+                page.locator("#wx-load-groups").click()
+                expect(page.locator("#wx-status")).to_contain_text("网络连接异常", timeout=2000)
+                open_settings_card(page, "dingtalk")
+                page.get_by_role("button", name="检测本机钉钉并连接").click()
+                expect(page.locator("#dt-result")).to_contain_text("请先登录本机钉钉", timeout=2000)
+                open_settings_card(page, "chaoxing")
+                expect(page.locator("#cx-hint")).to_contain_text("网络连接异常", timeout=2000)
+                open_settings_card(page, "chaoxing-subscriptions")
+                page.locator("#cx-enabled").click()
+                expect(page.locator("#cx-result")).to_be_visible()
+                expect(page.locator("#cx-result")).to_contain_text("服务暂时不可用")
+                open_settings_card(page, "push")
+                page.locator("#push-test").click()
+                expect(page.locator("#push-result")).to_contain_text("PushPlus · 网络连接异常", timeout=2000)
+                expect(page.locator("#push-result")).to_contain_text("Server酱 · 发送密钥无效")
+            finally:
+                browser.close()
+
     def test_channel_links_open_the_matching_settings_card(self) -> None:
         """渠道配置出问题的提醒带着 #settings?<渠道> 进来（首页那条提醒、桌宠气泡）：要展开那个渠道的连接卡片。
         顺带盯住月历、置顶日程那几块隐藏面板不再白取 /api/tasks。"""

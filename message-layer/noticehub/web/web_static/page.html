@@ -6,10 +6,11 @@
 <script>
 var uiPreferences = /* SERVER_UI_PREFERENCES */{};
 var uiPreferenceMigration = {};
-var CONSOLE_THEMES = {cream:['奶白','#F5F1E8'],light:['淡蓝','#F7F8FA'],dark:['深色','#111318'],sage:['鼠尾草绿','#EDF2EC']};
+var CONSOLE_THEMES = {cream:['经典便签','#F5F1E8'],doodle:['手绘贴纸','#F5F6EF'],pixel:['像素物语','#F5F5EB'],atelier:['雅致静物','#F8F7F3']};
 function applyConsoleTheme(theme) {
   var selected = Object.hasOwn(CONSOLE_THEMES, theme) ? theme : 'cream';
   document.documentElement.dataset.theme = selected;
+  document.documentElement.toggleAttribute('data-illustrated', selected !== 'cream');
   document.querySelector('meta[name="theme-color"]').content = CONSOLE_THEMES[selected][1];
 }
 function storedPreference(key) {
@@ -69,6 +70,7 @@ if (uiPreferences.notice_tint) document.documentElement.style.setProperty('--not
   --line:rgba(22,32,50,.16);--line-strong:rgba(22,32,50,.30);
   --selection-bg:var(--teal-soft);--selection-edge:var(--accent-strong);
   --ink:#161A23;--text:#161A23;--muted:#535E70;--dim:#526075;--faint:rgba(22,32,50,.75);
+  --focus-indicator:color-mix(in srgb,var(--ink) 62%,transparent);
   /* 品牌标记两色：标记大圆用 --brand-ink，挖空的圆点与对勾用 --brand-cut（等于纸色，暗色下跟着翻）。
      以前这两个变量没定义，SVG 只能吃写死的深墨色，暗色主题下大圆和纸面几乎同色，整个标记只剩一个飘着的勾。 */
   --brand-ink:var(--accent-strong);--brand-cut:#F7F8FA;
@@ -85,7 +87,7 @@ if (uiPreferences.notice_tint) document.documentElement.style.setProperty('--not
   /* 兼容旧变量名（JS / settings.js 仍引用） */
   --page:#F7F8FA;--surface:#FFFFFF;--surface-2:#F1F4F9;--paper-alt:#F1F4F9;
   /* 字体 */
-  --font-sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+  --font-sans:SuperDotSans,-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
   --font-serif:var(--font-sans);
   /* 字号阶梯：对齐原型 --t-* 表（34 / 28 / 22 / 20 / 16 / 15 / 13 / 12 / 11 / 9）。
      相邻两级不再强行拉开 15%——原型用的是 HIG 命名阶梯，靠语义分档，不靠比值。
@@ -194,10 +196,9 @@ input,select,textarea{font:inherit;color:inherit;font-size:var(--fs-3)}
 a{color:var(--teal);text-decoration:none}
 ::selection{background:var(--selection-bg);color:var(--ink)}
 :focus:not(:focus-visible){outline:none}
-:focus-visible{outline:2px solid var(--focus-indicator,#2459D3);outline-offset:2px}
-html[data-theme=dark]{--focus-indicator:#9DBAFF}
+:focus-visible{outline:1px solid var(--focus-indicator);outline-offset:1px}
 :is(summary,[role=tab]):focus-visible{
-  outline:none;box-shadow:inset 0 0 0 2px var(--focus-indicator,#2459D3);
+  outline:none;box-shadow:inset 0 0 0 1px var(--focus-indicator);
 }
 button:disabled,input:disabled,select:disabled{cursor:not-allowed;opacity:.5}
 summary::-webkit-details-marker{display:none}
@@ -393,7 +394,7 @@ body[data-tab]:not([data-tab=tasks]) .bento{display:none}
 .pinned-deadline{font-family:var(--font-serif);color:var(--teal);white-space:nowrap;font-size:var(--fs-3)}
 .pinned-resize{display:flex;align-items:center;justify-content:center;position:relative;width:100%;height:18px;margin-top:var(--space-2);border-top:1px dashed var(--line);color:transparent;cursor:ns-resize;background:none;border-radius:0}
 .pinned-resize::before{content:"";position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:32px;height:4px;border-radius:var(--r-full);background:var(--sand)}
-.pinned-resize:focus-visible::before{background:var(--selection-edge)}
+.pinned-resize:focus-visible::before{background:var(--focus-indicator)}
 .rail-stats{display:flex;gap:var(--space-4);align-items:baseline}
 .rail-stat{display:flex;flex-direction:column}
 .rail-stat strong{font-family:var(--font-serif);font-size:var(--fs-7);line-height:1;font-variant-numeric:tabular-nums}
@@ -541,7 +542,8 @@ details.section[open]>summary::after{transform:rotate(90deg)}
 .field>input[type=checkbox]{width:42px;min-width:42px;max-width:42px;flex:none;margin-left:auto}
 .field>textarea{width:100%;min-height:72px;flex:1 1 100%;resize:vertical}
 .field>input:hover,.field>select:hover,.field>textarea:hover{border-color:var(--faint)}
-.field>input:focus,.field>select:focus,.field>textarea:focus{border-color:var(--selection-edge)}
+.field>input:focus,.field>select:focus,.field>textarea:focus{border-color:var(--focus-indicator)}
+.field>input:focus-visible,.field>select:focus-visible,.field>textarea:focus-visible{outline:none}
 .field>.btn,.field>a.btn{margin:0;flex:none}
 .field>.btn+.btn,.field>a.btn+.btn{margin-left:var(--space-2)}
 .field>.btn,.field>a.btn{margin:0;flex:none}
@@ -715,7 +717,7 @@ input[type=checkbox]:disabled{opacity:.42;cursor:not-allowed}
   .wx-alias{flex:1 1 100%;width:auto;max-width:none;box-sizing:border-box;margin-top:var(--space-1)}
 }
 .gsel-search{box-sizing:border-box;width:100%;margin:0 0 var(--space-2);padding:6px var(--space-3);border:1px solid var(--line);border-radius:var(--r-2);background:var(--paper-raise);color:var(--ink);font:inherit;font-size:var(--fs-3)}
-.gsel-search:focus{border-color:var(--selection-edge)}
+.gsel-search:focus{border-color:var(--focus-indicator)}
 .gsel-empty{padding:var(--space-3) 0;color:var(--dim);font-size:var(--fs-3)}
 .gsel-empty ol{margin:var(--space-2) 0;padding-left:var(--space-5);color:var(--faint);font-size:var(--fs-2);line-height:1.7}
 .gsel-empty .btn{margin-top:var(--space-1)}
@@ -924,7 +926,7 @@ html[data-theme=dark] .settings-subnav button:hover{background:var(--paper-sink)
   border-radius:var(--r-2);color:var(--ink);font-size:var(--fs-3);
 }
 .settings-subnav button.is-active{background:var(--selection-bg);font-weight:600}
-.settings-subnav button:focus-visible{outline:0;box-shadow:inset 0 0 0 2px var(--focus-indicator,#2459D3)}
+.settings-subnav button:focus-visible{outline:0;box-shadow:inset 0 0 0 1px var(--focus-indicator)}
 .settings-subnav button[hidden]{display:none}
 .settings-subnav button[data-settings-group]::after{content:"";width:6px;height:6px;margin-inline-start:auto;border-inline-end:1px solid;border-block-end:1px solid;transform:rotate(45deg)}
 .settings-subnav button[data-settings-group][aria-expanded=true]::after{transform:rotate(225deg)}
@@ -969,10 +971,6 @@ html[data-theme=dark] .settings-subnav button:hover{background:var(--paper-sink)
   margin:0;padding:var(--space-2) var(--settings-card-inset) var(--space-1);
   font-size:var(--fs-5);line-height:1.35;color:var(--ink);
 }
-#tab-settings .settings-group-note{
-  margin:0;padding:0 var(--settings-card-inset) var(--space-2);
-  font-size:var(--fs-2);line-height:1.45;color:var(--dim);
-}
 #tab-settings .settings-group-body{padding-inline:var(--settings-card-inset)}
 #tab-settings .settings-group-body>[data-setting-anchor]{
   border:0;box-shadow:none;margin:0;padding:0;background:transparent;border-radius:0;
@@ -1012,11 +1010,28 @@ html[data-theme=dark] .settings-subnav button:hover{background:var(--paper-sink)
   background:var(--paper-raise);color:var(--ink);font-size:var(--fs-3);
   transition:border-color 200ms var(--ease-in),box-shadow 200ms var(--ease-in);
 }
-.settings-search .input:focus{border-color:var(--selection-edge)}
+.settings-search .input:focus{border-color:var(--focus-indicator)}
 .settings-search-count{margin:0;padding-left:var(--space-3);color:var(--faint);font-size:var(--fs-3);min-height:1.2em}
 .settings-search-empty{margin:0}
 #tab-settings .health-list{grid-template-columns:minmax(0,1fr)}
-#rail-health .health-row{min-height:38px;flex-wrap:wrap}
+#rail-health .health-row{min-height:38px;min-width:0;flex-wrap:wrap;padding-block:10px}
+#rail-health .health-value{flex:1 1 9em;min-width:0}
+#rail-health .health-row[data-state=bad] .health-value{color:var(--bad)}
+#rail-health .health-hint{line-height:1.55}
+:is([role=status],[role=alert],.health-row,.setup-checkup-row,.sync-status,.wb-status,.tunnel-error){
+  min-width:0;overflow-wrap:anywhere;white-space:normal
+}
+#feedback-retry{flex:none}
+#push-result{white-space:pre-line}
+#workbench>.channel-alerts:not([hidden]){
+  background:var(--paper-raise);border:1px solid var(--line);border-radius:var(--r-2);padding:0 14px;margin-top:12px
+}
+.channel-alerts p{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 14px;padding:10px 0;margin:0}
+.channel-alerts p+p{border-top:1px solid var(--line)}
+.channel-alerts span{flex:1 1 18em;min-width:0}
+.channel-alerts a{color:var(--teal);white-space:nowrap}
+#workbench>.wb-status:not(:empty){margin-block:12px 6px;line-height:1.55}
+#workbench>.wb-status:not(:empty)~.concept-workspace .waiting-for-orders{display:none}
 #rail-health .health-hint{display:block;flex-basis:100%;padding-inline-start:15px}
 #rail-health .health-row .btn{flex:none}
 #rail-health .panel-heading{align-items:center;justify-content:space-between;gap:var(--space-2)}
@@ -1184,7 +1199,9 @@ input[type=date],input[type=datetime-local],input[type=month],input[type=time]{p
 .start-guide a{color:var(--teal)}
 .start-guide-model{display:grid;gap:6px;margin-top:9px}
 .start-guide-model input{width:min(100%,440px)}
-.start-guide :is(input[type=text],input[type=password],input[type=number],textarea){min-height:36px;padding:6px 11px;border:1px solid var(--line-strong);border-radius:var(--r-2);background:var(--paper-raise);color:var(--ink);font:inherit}
+/* 配置密钥只在本页输入，避免把保存配置识别成登录。 */
+input[data-secret]{-webkit-text-security:disc}
+.start-guide :is(input[type=text],input[type=number],textarea){min-height:36px;padding:6px 11px;border:1px solid var(--line-strong);border-radius:var(--r-2);background:var(--paper-raise);color:var(--ink);font:inherit}
 .start-guide-sources{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 20px;margin-top:6px}
 .start-guide-source-heading{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .start-guide-source-heading .whale-context-art{inline-size:clamp(48px,7vw,72px)}
@@ -1951,7 +1968,7 @@ html[data-theme=cream] #pref-accent{display:none}
             <img id="guide-qq-qr" width="152" height="152" alt="QQ 登录二维码" hidden>
           </div>
           <details id="guide-qq-manual"><summary>手动连接</summary>
-            <div class="package-rule-windows"><label>本机端口<input id="guide-qq-port" type="number" min="1" max="65535" placeholder="NapCat 的 HTTP 端口"></label><label>连接令牌（可选）<input id="guide-qq-token" type="password" autocomplete="new-password"></label></div>
+            <div class="package-rule-windows"><label>本机端口<input id="guide-qq-port" type="number" min="1" max="65535" placeholder="NapCat 的 HTTP 端口"></label><label>连接令牌（可选）<input id="guide-qq-token" type="text" data-secret autocapitalize="off" autocorrect="off" data-1p-ignore data-lpignore="true" autocomplete="off" spellcheck="false"></label></div>
             <button id="guide-qq-connect" class="btn" type="button">连接</button>
           </details>
 
@@ -1967,7 +1984,7 @@ html[data-theme=cream] #pref-accent{display:none}
 
           <details id="guide-wechat-connection" hidden><summary>本机连接设置</summary>
             <p class="cx-hint">Windows 可自动读取。macOS 请先用 <a href="https://github.com/TANGandXUE/wcdb-key-tool" target="_blank" rel="noopener noreferrer">wcdb-key-tool</a> 按工具说明取得密钥，再填入下方重试。</p>
-            <div class="package-rule-windows"><label>解密密钥（可选）<input data-guide-setting="wechat_key" type="password" autocomplete="new-password" placeholder="留空时自动读取" disabled></label></div>
+            <div class="package-rule-windows"><label>解密密钥（可选）<input data-guide-setting="wechat_key" type="text" data-secret autocapitalize="off" autocorrect="off" data-1p-ignore data-lpignore="true" autocomplete="off" placeholder="留空时自动读取" disabled spellcheck="false"></label></div>
             <details><summary>手动指定数据目录</summary><div class="package-rule-windows"><label>微信数据目录<input data-guide-setting="wechat_dir" type="text" placeholder="留空时自动检测" disabled></label></div></details>
           </details>
           <div class="guide-scope"><div class="guide-scope-head"><h5>订阅会话</h5><button type="button" class="btn" data-select-list="#guide-wechat-list" hidden>全选</button></div><div id="guide-wechat-list" class="start-guide-choices" aria-label="微信会话"></div><p class="guide-scope-empty">连接后可选择会话。</p></div>
@@ -2029,7 +2046,7 @@ html[data-theme=cream] #pref-accent{display:none}
         <p>默认使用 DeepSeek，直接粘贴 DeepSeek API Key 即可。使用其他模型，可前往设置更改。</p>
         <div class="start-guide-model">
           <label class="sr-only" for="guide-api-key">API Key</label>
-          <input id="guide-api-key" type="password" autocomplete="new-password" spellcheck="false" placeholder="粘贴 DeepSeek API Key" aria-describedby="guide-model-hint guide-model-status">
+          <input id="guide-api-key" type="text" data-secret autocapitalize="off" autocorrect="off" data-1p-ignore data-lpignore="true" autocomplete="off" spellcheck="false" placeholder="粘贴 DeepSeek API Key" aria-describedby="guide-model-hint guide-model-status">
           <p id="guide-model-hint"><a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener noreferrer">打开 DeepSeek API Key 页面 ↗</a></p>
           <small id="guide-model-status" hidden>已保存 API Key，留空保留现有配置。</small>
         </div>
@@ -2055,6 +2072,7 @@ html[data-theme=cream] #pref-accent{display:none}
     <div class="masthead-tools"><button id="announce-bell" class="announce-bell" type="button" aria-label="通知" aria-haspopup="dialog" aria-controls="announce-panel" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M10 21h4"/></svg></button></div>
   </div>
 </header>
+<p id="theme-load-warning" class="setting-note" role="status" hidden>工单插图加载失败，暂时使用经典便签。请刷新页面重试。</p>
 <div id="notice-modal" class="notice-modal" role="dialog" aria-modal="true" aria-labelledby="notice-modal-title" hidden>
   <div class="notice-modal-card">
     <div class="notice-modal-head"><h2 id="notice-modal-title" class="notice-modal-title"></h2><button id="notice-modal-close" class="notice-modal-close" type="button" aria-label="关闭">×</button></div>
@@ -2107,6 +2125,13 @@ html[data-theme=cream] #pref-accent{display:none}
           </dialog>
         </div>
         <script src="/js/workbench.js"></script>
+        <script src="/js/ticket-art.js"></script>
+        <script>
+          if (!window.superdotArt) {
+            applyConsoleTheme('cream');
+            document.getElementById('theme-load-warning').hidden = false;
+          }
+        </script>
         <script src="/js/workspaces.js" defer></script>
         <script src="/js/magnet-pages.js" defer></script>
         <details id="task-extras" class="surface secondary-disclosure"><summary>置顶日程与本周小结</summary>
@@ -2170,7 +2195,6 @@ html[data-theme=cream] #pref-accent{display:none}
             </div>
         <section id="inbox-history" class="surface" aria-labelledby="history-title" hidden>
             <div class="panel-heading"><h3 id="history-title">补采历史</h3><button id="history-close" class="btn" type="button">收起</button></div>
-            <p class="history-status">选定日期和会话后导入原文，供你在收件箱查阅。</p>
           <div class="history-grid">
             <div>
               <p id="history-group-note" class="history-status" role="status" aria-live="polite"></p>
@@ -2266,6 +2290,7 @@ html[data-theme=cream] #pref-accent{display:none}
               <div class="memory-tabs" role="tablist" aria-label="记忆管理分区">
                 <button type="button" role="tab" id="memory-tab-overview" aria-selected="true" aria-controls="memory-panel-overview" data-memory-tab="overview">我的记忆</button>
                 <button type="button" role="tab" id="memory-tab-rules" aria-selected="false" aria-controls="memory-panel-rules" data-memory-tab="rules">整理规则</button>
+
               </div>
               <button class="btn" id="memory-refresh" type="button">重新读取</button>
             </div>
@@ -2358,7 +2383,7 @@ html[data-theme=cream] #pref-accent{display:none}
                 <summary>手动连接</summary>
                 <form id="framework-form">
                   <label class="field">NapCat 的 HTTP 端口 <input name="port" type="number" min="1" max="65535" required></label>
-                  <label class="field">连接令牌 <input name="token" type="password" autocomplete="off"></label>
+                  <label class="field">连接令牌 <input name="token" type="text" data-secret autocapitalize="off" autocorrect="off" data-1p-ignore data-lpignore="true" autocomplete="off" spellcheck="false"></label>
                   <button class="btn" type="submit">连接</button>
                 </form>
               </details>
@@ -2399,7 +2424,7 @@ html[data-theme=cream] #pref-accent{display:none}
     <section id="calendar-panel" class="surface calendar-panel" aria-labelledby="calendar-title">
        <div class="panel-heading"><div><h2 id="calendar-title">月历</h2></div><div class="month-controls"><button id="calendar-toggle" class="btn calendar-toggle" type="button" aria-expanded="true" aria-controls="calendar">收起月历</button><button id="cal-prev" class="mini-btn" type="button" aria-label="上一月" title="上一月"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button><button id="cal-next" class="mini-btn" type="button" aria-label="下一月" title="下一月"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button><button id="cal-today" class="btn tinted sm" type="button">今天</button></div></div><div class="weekday-row" aria-hidden="true"><span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span></div>
        <div id="calendar" aria-label="工单月历"></div>
-       <p class="calendar-note">日历中标有圆点的日期代表当天有工单，每天最多显示三个圆点。点击日期或按回车键，可查看当天的全部工单及截止时刻。</p>
+       <p class="calendar-note">日历中标有圆点的日期代表当天有工单，每天最多显示三个圆点。<span class="sr-only">点击日期或按回车键，可查看当天的全部工单及截止时刻。</span></p>
        <div id="calendar-detail" class="calendar-detail" role="region" aria-live="polite" aria-label="当天全部工单" hidden></div>
      </section>
   </div>
@@ -2450,7 +2475,7 @@ function scrollTargetIntoView(target, behavior) {
     {key: "ai", title: "AI API Key 配置", anchors: ["llm"]},
     {key: "channels", title: "渠道与规则", anchors: ["rules","qq","groups","wechat","wechat-subscriptions","dingtalk","dingtalk-subscriptions","chaoxing","chaoxing-subscriptions","setup"]},
     {key: "memory", title: "记忆管理", anchors: ["memory"]},
-    {key: "push", title: "手机通知设置（测试功能）", note: "连接手机、外部推送与日历订阅目前均为测试功能，尚在试验阶段，不影响电脑端正常使用。", anchors: ["push","calendar","mobile"]},
+    {key: "push", title: "手机通知设置（测试功能）", anchors: ["push","calendar","mobile"]},
     {key: "appearance", title: "外观设置", anchors: ["appearance"]},
     {key: "system", title: "系统设置", anchors: ["onboarding","health","backup","hosting"]},
   ];
@@ -2479,6 +2504,10 @@ function scrollTargetIntoView(target, behavior) {
     detail.open = cardOpen[anchor] === true;
     var summary = document.createElement('summary');
     summary.textContent = heading.textContent.trim();
+    // 手机通知的测试标记已在分组标题显示。
+    if (groupKeyFor(anchor) === 'push') {
+      summary.textContent = summary.textContent.replace(/（测试功能）$/, '');
+    }
     detail.appendChild(summary);
     heading.classList.add('sr-only');
     heading.setAttribute('data-settings-heading', '');
@@ -2541,12 +2570,6 @@ function scrollTargetIntoView(target, behavior) {
         heading.className = 'settings-category-title';
         heading.textContent = spec.title;
         group.appendChild(heading);
-        if (spec.note) {
-          var note = document.createElement('p');
-          note.className = 'settings-group-note';
-          note.textContent = spec.note;
-          group.appendChild(note);
-        }
       }
       var box = document.createElement('div');
       box.className = 'settings-group-body';
@@ -2761,7 +2784,7 @@ function scrollTargetIntoView(target, behavior) {
       if (button) button.hidden = !hit;
     });
     empty.hidden = matched !== 0;
-    if (!matched) empty.textContent = '没有匹配「' + search.value.trim() + '」的设置项。可以换一个关键词，例如「主题」「推送」。';
+    if (!matched) empty.textContent = '未找到与「' + search.value.trim() + '」相关的设置';
     setGroupsFiltered(true);
     filterNavGroups(true);
     navGroups.forEach(function (group) {
@@ -2770,7 +2793,7 @@ function scrollTargetIntoView(target, behavior) {
       document.getElementById(toggle.getAttribute('aria-controls')).hidden = false;
       toggle.setAttribute('aria-expanded', 'true');
     });
-    if (countLabel) countLabel.textContent = matched ? '匹配 ' + matched + ' 项' : '没有匹配项';
+    if (countLabel) countLabel.textContent = matched ? '匹配 ' + matched + ' 项' : '';
     var first = panels.filter(function (panel) { return !panel.hidden; })[0];
     if (first) setActive(buttonFor(first.getAttribute('data-setting-anchor')));
     // 丢掉自己刚造成的 mutation 记录，避免观察者把自己再拉起来一遍。
@@ -2838,8 +2861,15 @@ motionPreferencePaused = uiPreferences.motion === 'paused';
 if (motionPreferencePaused) document.documentElement.setAttribute('data-motion', 'paused');
 function motionIsPaused() { return motionPreferencePaused || reducedMotionQuery.matches; }
 function updateMotionNote() {
-  var note = document.getElementById('pref-motion-note');
-  if (note) note.textContent = reducedMotionQuery.matches ? '系统减少动态效果设置已生效' : '保存在本机 SuperDot';
+  var toggle = document.getElementById('pref-motion-enabled');
+  if (!toggle) return;
+  if (reducedMotionQuery.matches && toggle.checked) {
+    toggle.title = '系统已开启减少动态效果';
+    toggle.setAttribute('aria-description', toggle.title);
+  } else {
+    toggle.removeAttribute('title');
+    toggle.removeAttribute('aria-description');
+  }
 }
 function setMotionPreference(enabled) {
   motionPreferencePaused = !enabled;
@@ -2847,9 +2877,8 @@ function setMotionPreference(enabled) {
   else document.documentElement.removeAttribute('data-motion');
   updateMotionNote();
   saveUiPreference({motion: motionPreferencePaused ? 'paused' : 'on'});
-
 }
-reducedMotionQuery.addEventListener('change', function () { updateMotionNote(); });
+reducedMotionQuery.addEventListener('change', updateMotionNote);
 
 let petPaletteWrite = Promise.resolve();
 function syncPetPalette() {
@@ -2933,9 +2962,11 @@ function initConsoleThemePreference() {
   if (!fieldset) return;
   fieldset.querySelectorAll('[name="pref-theme"]').forEach(function (input) {
     input.checked = input.value === document.documentElement.dataset.theme;
+    input.disabled = input.value !== 'cream' && !window.superdotArt;
     input.onchange = function () {
       if (!input.checked) return;
       applyConsoleTheme(input.value);
+      window.dispatchEvent(new Event('superdot-theme-change'));
       void saveUiPreference({theme:input.value});
       syncPetPalette();
     };
@@ -2956,8 +2987,6 @@ function initFontScalePreference() {
       // 先记下这张字号卡相对视口的位置，重排完按差值补回滚动，让视线停在原处。
       var anchorTop = fieldset.getBoundingClientRect().top;
       setFontScale(input.value);
-      var note = document.getElementById('pref-font-scale-note');
-      if (note) note.textContent = '当前：' + input.closest('.theme-option').querySelector('strong').textContent + '（保存在本机 SuperDot）';
       var delta = fieldset.getBoundingClientRect().top - anchorTop;
       // 用 instant 而不是默认的 smooth（html 上写了 scroll-behavior:smooth），否则又滑一段。
       if (Math.abs(delta) >= 1) window.scrollBy({top: delta, behavior: 'instant'});
@@ -2970,11 +2999,17 @@ function initFontScalePreference() {
 // 避免「读取群列表失败：<urlopen error [WinError 10061] 由于目标计算机积极拒绝，无法连接。>」这类消息漏到各个面板。
 function friendlyError(raw) {
   var text = String(raw == null ? '' : raw).trim();
-  if (/10061|积极拒绝|Connection refused|ECONNREFUSED/i.test(text)) return '连接被拒绝：对方服务没有在运行，或没有监听这个地址。';
-  if (/10060|timed out|超时/i.test(text)) return '请求超时，请稍后重试。';
   if (/Chaoxing login session is invalid or expired/i.test(text)) return '学习通登录状态无效或已过期，请更新登录凭证后重试。';
+  if (/^HTTP 401$/.test(text)) return '登录已失效，请重新打开 SuperDot。';
+  if (/^HTTP 403$/.test(text)) return '没有访问权限，请检查授权后重试。';
+  if (/^HTTP 429$/.test(text)) return '请求过于频繁，请稍后重试。';
+  if (/^HTTP 5\d\d$/.test(text)) return '服务暂时不可用，请稍后重试。';
   if (/^HTTP \d+$/.test(text)) return '请求失败（' + text.slice(5) + '），请重试。';
-  if (/Failed to fetch|NetworkError|Load failed|不能连接到远程服务器/i.test(text)) return 'SuperDot未响应。请确认服务正在运行后重试。';
+  if (/(?:\b10061|积极拒绝|Connection refused|ECONNREFUSED)(?!\d)/i.test(text)) return '连接被拒绝，请确认服务已启动，地址和端口正确。';
+  if (/CERTIFICATE_VERIFY_FAILED|certificate verify failed|ERR_CERT_|证书验证失败/i.test(text)) return '无法验证服务证书，请检查服务地址和系统时间。';
+  if (/Failed to fetch|NetworkError|Load failed|不能连接到远程服务器|ENOTFOUND|EAI_AGAIN|getaddrinfo|ECONNRESET|ENETUNREACH|EHOSTUNREACH|ETIMEDOUT|Connection reset|Network is unreachable|\b(?:10054|10060)\b|DNS lookup failed|timed out|网络连接异常|网络不可达|网络连接失败|连接超时|网络超时/i.test(text)) {
+    return '网络连接异常，请检查网络和服务连接后重试。';
+  }
   return text || '未知错误';
 }
 // 红队 S1：URL 里的令牌先换一次 HttpOnly 会话 Cookie，换成功就把 token 从地址栏抹掉并重载，
@@ -3045,10 +3080,15 @@ function setupApi(path, options) {
     if (timer !== null) window.clearTimeout(timer);
     if (externalSignal) externalSignal.removeEventListener('abort', relayAbort);
   };
-  return fetch(path, Object.assign({}, options, {signal: controller.signal})).then(function(r){ return r.json().then(function(x){ if(x && typeof x.error === 'string' && x.error) x.error = friendlyError(x.error); if(!r.ok) { var failure = new Error(x.error || '请求失败'); failure.restartAvailable = x.restart_available === true; throw failure; } return x; }); }).then(function (x) { finish(); return x; }, function (error) {
+  return fetch(path, Object.assign({}, options, {signal: controller.signal})).then(function(r){ return r.json().then(function(x){ if(x && typeof x.error === 'string' && x.error) x.error = friendlyError(x.error); if(!r.ok) { var failure = new Error(x && x.error || friendlyError('HTTP ' + r.status)); failure.restartAvailable = !!x && x.restart_available === true; throw failure; } return x; }, function(error) {
+      if (!r.ok) throw new Error(friendlyError('HTTP ' + r.status));
+      throw error;
+    }); }).then(function (x) { finish(); return x; }, function (error) {
     finish();
     if (timedOut) { var timeoutError = new Error('请求超时，请重试'); timeoutError.requestTimeout = true; throw timeoutError; }
     if (externalSignal && externalSignal.aborted) { var cancelError = new Error('已取消'); cancelError.requestCancelled = true; throw cancelError; }
+    if (error instanceof TypeError) throw new Error(friendlyError(error.message));
+    if (error instanceof SyntaxError) throw new Error('服务返回的内容不完整，请稍后重试。');
     throw error;
   });
 }
@@ -3170,7 +3210,7 @@ function api(path, options) {
         requestError.code = body && body.code;
         throw requestError;
       }).catch(function (error) {
-        if (error && error.message && error.message !== 'Unexpected end of JSON input') throw error;
+        if (!(error instanceof SyntaxError)) throw error;
         throw new Error(friendlyError('HTTP ' + response.status));
       });
     }
@@ -3229,7 +3269,11 @@ function setupGroupPull(config) {
     }, 1000);
     api(config.path, {signal: controller.signal, timeoutMs: 600000}).then(function (v) {
       if (!v.ok) {
-        if (!config.renderError) throw new Error(v.error || '群读取失败');
+        if (!config.renderError) {
+          var reason = v.error_hint || v.error || '群读取失败';
+          var detail = typeof v.detail === 'string' ? friendlyError(v.detail) : '';
+          throw new Error(detail && !reason.includes(detail) ? reason + '（' + detail + '）' : reason);
+        }
         config.renderError(v);
       } else {
         config.render(v);
@@ -3237,6 +3281,7 @@ function setupGroupPull(config) {
       if (config.after) config.after();
     }).catch(function (e) {
       box.textContent = (e && e.requestCancelled) ? '已取消。' : '拉取失败：' + e.message;
+      if (config.onFailure) config.onFailure(box.textContent);
       // 拉取失败同样要刷新状态行：否则「未找到数据目录」之类的引导不会出现，用户只看一句拉取失败。
       if (config.after) config.after();
     }).then(function () { reset(); });
@@ -3809,7 +3854,9 @@ function renderInboxItem(item) {
   inboxField(fields, '会话', conversation, item.group_name || item.group_id ? '' : 'inbox-context-unknown');
   var sender = inboxHitSender(item);
   var systemSender = item.source === 'manual' && sender === 'user';
-  inboxField(fields, '发件人', sender, systemSender ? 'inbox-field-sender inbox-local-author' : 'inbox-field-sender');
+  var senderClass = systemSender ? 'inbox-field-sender inbox-local-author' : 'inbox-field-sender';
+  if ((item.group_name || item.group_id) && sender && sender === conversation) senderClass += ' sr-only';
+  inboxField(fields, '发件人', sender, senderClass);
   inboxField(fields, '收录时间', recordedClock);
   var workOrder = null;
   if (item.package_id || item.task_id) {
@@ -3987,6 +4034,10 @@ function loadInbox(append, entry) {
 }
 
 function openInboxEntryFromHash() {
+  if (location.hash === '#inbox') {
+    document.getElementById('tab-inbox-button').click();
+    return;
+  }
   if (!location.hash.startsWith('#inbox?')) return;
   var query = new URLSearchParams(location.hash.slice(7));
   var kind = query.has('package_id') ? 'package_id' : 'msg_id';
@@ -3996,6 +4047,10 @@ function openInboxEntryFromHash() {
 }
 window.addEventListener('hashchange', openInboxEntryFromHash);
 function openDesktopPetTicket() {
+  if (location.hash === '#settings') {
+    document.getElementById('tab-settings-button').click();
+    return;
+  }
   // 渠道配置出问题的提醒带着 #settings?<渠道> 进来（桌宠和首页的提醒）：展开那个渠道的连接卡片。
   // 连接卡片是进了设置页才建出来的，所以等它出现再滚过去。
   const channelCard = /^#settings\?(qq|wechat|dingtalk|chaoxing)$/.exec(location.hash);
@@ -4072,7 +4127,7 @@ window.addEventListener('hashchange', openDesktopPetTicket);
 window.addEventListener('load', openDesktopPetTicket, {once:true});
 document.addEventListener('DOMContentLoaded', openInboxEntryFromHash);
 document.getElementById('inbox-entry-back').onclick = function () {
-  if (location.hash.startsWith('#inbox?')) history.replaceState(history.state, '', location.pathname + location.search);
+  if (location.hash.startsWith('#inbox?')) history.replaceState(history.state, '', location.pathname + location.search + '#inbox');
   loadInbox(false);
 };
 
@@ -4128,7 +4183,7 @@ inboxArrivalOpen.onclick = async function () {
   document.querySelectorAll('[data-inbox-source]').forEach(button => {
     button.setAttribute('aria-pressed', String(!button.dataset.inboxSource));
   });
-  if (location.hash.startsWith('#inbox?')) history.replaceState(history.state, '', location.pathname + location.search);
+  if (location.hash.startsWith('#inbox?')) history.replaceState(history.state, '', location.pathname + location.search + '#inbox');
   if (await loadInbox(false)) {
     const heading = document.getElementById('inbox-results-heading');
     heading.tabIndex = -1;
@@ -4324,6 +4379,11 @@ document.querySelectorAll('.tabs button[role="tab"]').forEach(function (button) 
     var oldTab = oldButton ? oldButton.getAttribute('data-tab') : '';
     var tab = button.getAttribute('data-tab');
     var order = ['tasks', 'inbox', 'settings'];
+    // 切页时替换旧入口，保留当前页的工单、原始消息和渠道深链接。
+    var url = new URL(location.href);
+    if (url.hash.split('?')[0] !== '#' + tab) url.hash = tab;
+    if (url.searchParams.has('view')) url.searchParams.delete('view');
+    if (url.href !== location.href) history.replaceState(history.state, '', url);
     document.querySelectorAll('.tabs button[role="tab"]').forEach(function (other) {
       other.classList.remove('active');
       other.removeAttribute('aria-current');
@@ -4549,8 +4609,10 @@ function renderRailHealth(metaRequest) {
       item.dataset.state = row.state === 'warn' && rank(row) === 2 ? 'optional' : row.state;
       var dot = el('span', 'health-dot');
       dot.setAttribute('aria-hidden', 'true');
+      var value = valueNames[row.value] || row.value;
+      if (row.state !== 'ok') value = friendlyError(value);
       item.append(dot, el('span', 'health-label', names[row.key] || row.label),
-        el('span', 'health-value', valueNames[row.value] || row.value));
+        el('span', 'health-value', value));
       var destination = labels[row.key];
       if (destination && row.state !== 'ok') {
         var action = el('button', 'btn sm', destination[1]);
@@ -4560,8 +4622,15 @@ function renderRailHealth(metaRequest) {
           if (link) link.click();
         };
         item.appendChild(action);
-      } else if (row.state !== 'ok' && row.hint) {
-        item.appendChild(el('span', 'health-hint', row.hint));
+      }
+      // 网络故障有自己的重试提示，避免引导用户重新录入有效凭据。
+      if (row.state !== 'ok' && row.hint && !value.startsWith('网络连接异常')) {
+        var hint = friendlyError(row.hint);
+        if (row.key === 'wechat') hint = hint.replace(/「立即扫描(?:一次)?」/g, '「检测本机微信并连接」');
+        if (row.key === 'dingtalk') hint = hint.replace(/「立即扫描(?:一次)?」/g, '「扫描新消息」');
+        if (row.key === 'chaoxing') hint = hint.replace(/(?:去设置里|重新)读取学习通 Cookie/g, '打开「连接学习通」重新登录'); // copy-ok: 匹配旧版服务返回的登录提示
+        if (row.key === 'calendar' && row.value === '只有局域网地址') hint = '使用移动流量时，请先在手机配对设置里开通外网访问。';
+        if (hint !== value) item.appendChild(el('span', 'health-hint', hint));
       }
       list.appendChild(item);
     });
@@ -4589,7 +4658,12 @@ window.setInterval(fetchHostingStatus, 10000);
 </script>
 <script>(function(){
 function tok(){return token;}
-function get(p){return fetch(p,{headers:{'X-Token':tok()},cache:'no-store'}).then(function(r){return r.json();});}
+function get(p){
+  return api(p,{cache:'no-store'}).then(function(data){
+    if(!data || data.ok===false)throw new Error(data && data.error || '服务没有返回状态，请重试。');
+    return data;
+  });
+}
 // 「还有 N 项待配置」不再挤在页头横幅里：走右上角悬浮通知，点开是体检弹窗。
 // 体检列表在弹窗里按需渲染（同一份 renderCheckupRow，行内动作照旧）。
 var SETUP_NOTICE_ID='setup-checkup';
@@ -4666,7 +4740,7 @@ function postCheckupApi(row,button,action){
     .catch(function(e){
       // 失败只在那一行报错、按钮恢复可点：不整块重渲染，用户刚看到的错误不能被冲掉。
       button.disabled=false;button.textContent=label;
-      if(err){err.textContent='没成功：'+(e&&e.message?e.message:'未知原因')+'。可以再点一次。';err.hidden=false;}
+      if(err){err.textContent='没成功：'+friendlyError(e.message);err.hidden=false;}
     });
 }
 function runCheckupAction(row,button){
@@ -4686,7 +4760,7 @@ function renderCheckupRow(row,into){
   var li=document.createElement('li');
   li.className='setup-checkup-row';li.dataset.platform=row.key;
   var name=document.createElement('strong');name.textContent=row.name;li.appendChild(name);
-  var text=document.createElement('span');text.className='setup-checkup-headline';text.textContent=row.headline;li.appendChild(text);
+  var text=document.createElement('span');text.className='setup-checkup-headline';text.textContent=friendlyError(row.headline);li.appendChild(text);
   var action=row.action;
   if(action&&action.label){
     var button=document.createElement('button');
@@ -4726,6 +4800,7 @@ function openCheckupModal(){
 function refreshSetupCheckup(){
   if(!window.NHNotify)return;
   get('/api/setup/status').then(function(d){
+    NHNotify.dismiss('setup-read-error');
     setupRows=platformRows(d);
     if(!setupRows.length){NHNotify.dismiss(SETUP_NOTICE_ID);return;}
     NHNotify.push({
@@ -4737,7 +4812,12 @@ function refreshSetupCheckup(){
       onOpen:openCheckupModal,
       sticky:true
     });
-  }).catch(function(){NHNotify.dismiss(SETUP_NOTICE_ID);});
+  }).catch(function(error){
+    NHNotify.push({
+      id:'setup-read-error',level:'warn',title:'渠道状态暂时无法更新',
+      body:error.message,actionLabel:'重新检测',onOpen:refreshSetupCheckup,sticky:true
+    });
+  });
 }
 function fmt(ts){try{var d=new Date(ts);return d.toLocaleString('zh-CN',{hour12:false,month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'});}catch(e){return ts||'';}}
 function refreshGroupPull(){
@@ -4745,10 +4825,10 @@ function refreshGroupPull(){
   if(!el)return;
   get('/api/qq/groups/status').then(function(d){
     if(d.is_fetching){el.textContent='正在拉取群列表…';el.dataset.state='busy';return;}
-    if(d.last_error){el.textContent='自动刷新失败'+(d.next_run_at?'，下次重试 '+fmt(d.next_run_at):'');el.dataset.state='error';return;}
+    if(d.last_error){el.textContent='自动刷新失败：'+friendlyError(d.last_error)+(d.next_run_at?'，下次重试 '+fmt(d.next_run_at):'');el.dataset.state='error';return;}
     if(d.last_success_at){el.textContent='上次更新 '+fmt(d.last_success_at)+' · '+(d.group_count||0)+' 个群'+(d.next_run_at?' · 下次 '+fmt(d.next_run_at):'');el.dataset.state='ok';return;}
     el.textContent='';el.dataset.state='idle';
-  }).catch(function(){el.textContent='群列表状态获取失败';el.dataset.state='error';});
+  }).catch(function(error){el.textContent='群列表状态获取失败：'+error.message;el.dataset.state='error';});
 }
 document.addEventListener('click',function(e){if(e.target&&e.target.closest&&e.target.closest('#platform-setup-rerun'))window.openSuperDotStartGuide();});
 document.getElementById('announce-bell').addEventListener('click',refreshSetupCheckup);

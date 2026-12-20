@@ -59,7 +59,7 @@ Web 路由以 [routes.py](../../../noticehub/web/routes.py) 为准。精确路�
 
 工单操作支持 `supplement`、`feedback`、`stop`、`resume`、`recover`、`merge`、`confirm`。请求超时后用相同的 `operation_id` 和原内容重试。对于新任务和浏览器上传，复用操作 ID 提交不同内容会返回 409。待下载的 QQ 附件需由执行宿主核对用户许可后发送 `authorized: true`。
 
-`POST /api/router/notify` 由执行宿主提供。消息层只传 `{package_ref:{id}}`。看门狗收到 HTTP 200 且回执包 ID 匹配、`code` 为 `OK` 或 `REPLAYED` 时才结束排队。部署和权限细节见 [Day 2 联调](../guides/day2-integration.md)。
+`POST /api/router/notify` 由执行宿主提供。看门狗优先整批传入 `{batch_id,package_refs:[{id}]}`，执行端须回相同 `batch_id`、完整同序的 `package_refs` 以及 `OK` 或 `REPLAYED`，消息层才结束这一批排队。执行端接收后向 Router 绑定内部的 `kind:"package_batch"`。兼容旧执行端时会在收到 `INVALID_INPUT` 后回退为原来的单包 `{package_ref:{id}}`。部署和权限细节见 [Day 2 联调](../guides/day2-integration.md)。
 
 ## 1. 通用约定
 

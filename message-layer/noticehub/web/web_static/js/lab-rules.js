@@ -160,13 +160,13 @@
   // 标签和 × 都是 44px 高，手机上点得准，不会挤成一行小字。
   var CHIP_STYLE = [
     '.nh-chips{display:flex;flex-wrap:wrap;align-items:center;gap:6px;width:100%;max-width:420px;min-height:52px;padding:4px;border:1px solid var(--line,#b0b8bd);border-radius:6px;background:var(--paper,#fff);color:var(--ink,#172722)}',
-    '.nh-chips:focus-within{border-color:var(--selection-edge)}',
+    '.nh-chips:focus-within{border-color:var(--focus-indicator)}',
     '.nh-chip-list{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:0;padding:0;list-style:none}',
     '.nh-chip{display:inline-flex;align-items:center;max-width:100%;min-height:44px;padding:0 2px 0 12px;border:1px solid var(--line,#b0b8bd);border-radius:8px;background:var(--surface-2,#f2f4f6);font-size:13px;line-height:1.2}',
     '.nh-chip-text{overflow-wrap:anywhere;word-break:break-word}',
     '.nh-chips .nh-chip-x{flex:none;min-width:44px;min-height:44px;margin:0;padding:0;border:0;border-radius:6px;background:transparent;color:inherit;font:inherit;font-size:17px;line-height:1;cursor:pointer}',
     '.nh-chips .nh-chip-x:hover{background:var(--red-soft,#ffeeed);color:var(--red,#a5312d)}',
-    '.nh-chips .nh-chip-x:focus-visible{outline:2px solid var(--selection-edge);outline-offset:-2px}',
+    '.nh-chips .nh-chip-x:focus-visible{outline:none;box-shadow:inset 0 0 0 1px var(--focus-indicator)}',
     '.nh-chips>input{flex:1 1 8em;width:auto;min-width:6em;max-width:none;min-height:44px;margin:0;padding:0 8px;border:0!important;border-radius:0;background:transparent!important;box-shadow:none!important;color:inherit;font:inherit;font-size:13px;outline:none}'
   ].join('\n');
 

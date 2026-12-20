@@ -148,7 +148,7 @@ class SetupGuidanceTests(unittest.TestCase):
         # 状态行先给人话原因，拉群失败的真实原因留在状态行直到下次检测成功。
         self.assertIn("(value.scan_state === 'error' ? (value.error_hint || value.state)", PAGE_SOURCE)  # 扫描出错：人话原因进状态行
         self.assertIn("lastWechatError=note?note.textContent:'';", PAGE_SOURCE)  # 拉群失败：原因记下来
-        self.assertIn(": lastWechatError))))", PAGE_SOURCE)  # …并显示在接入卡片的状态行
+        self.assertIn("status.textContent = lastWechatError ||", PAGE_SOURCE)  # …并显示在接入卡片的状态行
         self.assertIn("idleButtonText:'检测本机微信并连接'", PAGE_SOURCE)  # 重试入口就是这张卡的主按钮
         self.assertIn("after:refreshWechatStatus,", PAGE_SOURCE)  # 拉完（成败都算）刷新状态行
         # 扫描错误行要人话优先（error_hint），人话缺了依次退 last_error/scan_stage，详情追加。
@@ -157,7 +157,9 @@ class SetupGuidanceTests(unittest.TestCase):
             PAGE_SOURCE,
         )
         # issue #5：手填密钥的入口要写在页面上，别只活在文档里。
-        self.assertIn('id="wx-key" type="password"', PAGE_SOURCE)
+        self.assertIn('id="wx-key" type="text" data-secret', PAGE_SOURCE)
+        self.assertIn('input[data-secret]{-webkit-text-security:disc}', PAGE_SOURCE)
+        self.assertNotIn('type="password"', PAGE_SOURCE)
         self.assertIn('id="wx-key-save"', PAGE_SOURCE)
         self.assertIn("'解密密钥已配置。'", PAGE_SOURCE)  # 用的是手填的密钥时，状态行如实说明
 

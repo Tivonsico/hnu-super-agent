@@ -175,13 +175,21 @@ if ($registered -contains 'NoticeHub') {
 if ($registered.Count -gt 0) {
     # 手机走局域网访问待办台时，需要 Windows 防火墙放行该入站端口。
     $webPort = 8766
+    $portFound = $false
     $envFile = Join-Path $root '.env'
     if (Test-Path -LiteralPath $envFile) {
-        foreach ($line in Get-Content -LiteralPath $envFile -Encoding UTF8 -ErrorAction SilentlyContinue) {
-            if ($line -match '^\s*QQ_DIGEST_WEB_PORT\s*=\s*"?(\d+)"?\s*$') {
-                $parsedPort = [int]$Matches[1]
-                if ($parsedPort -ge 1 -and $parsedPort -le 65535) { $webPort = $parsedPort }
+        foreach ($key in @('NOTICEHUB_WEB_PORT', 'QQ_DIGEST_WEB_PORT')) {
+            foreach ($line in Get-Content -LiteralPath $envFile -Encoding UTF8 -ErrorAction SilentlyContinue) {
+                if ($line -match ('^\s*' + $key + '\s*=\s*"?(\d+)"?\s*$')) {
+                    $parsedPort = [int]$Matches[1]
+                    if ($parsedPort -ge 1 -and $parsedPort -le 65535) {
+                        $webPort = $parsedPort
+                        $portFound = $true
+                        break
+                    }
+                }
             }
+            if ($portFound) { break }
         }
     }
     $firewallRuleName = "群务台 $webPort"

@@ -45,20 +45,16 @@ SuperDot 是一个校园消息助手。它从订阅的 QQ、微信、钉钉会�
 
 工单节点以 JSONL 追加保存。同一工单复用一个 Worker 会话并顺序处理输入，不同工单可并行执行。
 
-## 从源码启动
+## 下载后启动
 
-以下为 macOS 源码启动方式。先安装 Git、Python 3.12、Node.js 24.9 或更高版本、npm 和 DeepSeek Harness Web CLI。
+从 GitHub 下载或克隆仓库后，直接打开仓库根目录的启动文件即可。启动器会自动准备 Python、Node、DSH 和项目依赖。
 
-```sh
-git clone https://github.com/Tivonsico/hnu-super-agent.git
-cd hnu-super-agent/message-layer
-python3.12 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
-test -e .env || cp .env.example .env
-.venv/bin/python main.py run
-```
+- macOS 双击 `SuperDot.command`，也可以双击 `00_双击启动_SuperDot.command`。
+- Windows 双击 `SuperDot.cmd`。
 
-在浏览器打开日志中的控制台地址。首次启动会安装并构建执行插件；在 DSH 中配置模型后，连接一个消息渠道，在设置中勾选会话或课程并保存。
+首次启动需要联网，可能需要几分钟。启动完成后浏览器会自动打开工作台。按照首次配置向导填写模型密钥，连接消息渠道，勾选要监听的会话或课程并保存。
+
+如果下载卡住，关闭启动器后在仓库根目录运行 `./SuperDot.command --mirror`，启动器会优先使用国内镜像。
 
 ### 联调检查
 

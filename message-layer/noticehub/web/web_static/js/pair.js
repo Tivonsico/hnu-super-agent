@@ -63,16 +63,20 @@ function refreshPair() {
   api('/api/pair/pending', {cache: 'no-store'}).then(function (data) {
     var list = document.getElementById('pair-pending');
     if (!list) return;
+    if (!data || !Array.isArray(data.pending)) throw new Error(data && data.error || '服务没有返回配对请求列表。');
+    document.getElementById('pair-pending-status').textContent = '';
     list.textContent = '';
-    var items = (data && data.pending) || [];
+    var items = data.pending;
     // 有挂起请求才露出「清空待配对」：平时不占地方，被陌生人塞满时一眼能找到。
     var clear = document.getElementById('pair-pending-clear');
     if (clear) clear.hidden = !items.length;
     document.getElementById('pair-requests').hidden = !items.length;
     items.forEach(function (item) { list.appendChild(pairRow(item)); });
     setPairState(items.length ? items.length + ' 台手机等待确认' : '暂无待确认请求', items.length ? 'warn' : 'ok');
-  }).catch(function () {
+  }).catch(function (error) {
     setPairState('读取失败', 'error');
+    var status = document.getElementById('pair-pending-status');
+    if (status) status.textContent = '待确认请求读取失败：' + error.message;
   });
 }
 // 红队 S6：挂起的配对请求会把槽位占满，机主要能一键清掉（旁边没有手机时也能脱身）。
@@ -94,11 +98,11 @@ function pairCard() {
   card.dataset.settingAnchor = 'mobile';
   card.setAttribute('aria-labelledby', 'pair-title');
   card.innerHTML = `<div class="section-head"><h2 id="pair-title" class="section-title">用手机 App 看工单（测试功能）</h2><span id="pair-state" class="count-pill" hidden></span></div>
-    <p class="setting-note">测试功能：手机 App 连接与外网访问尚在试验阶段，不影响电脑端正常使用。先在手机上安装 SuperDot App，并让电脑上的 SuperDot 保持运行。下面按手机当前用的网络选一种连接方式。</p>
+    <p class="setting-note">请保持电脑端 SuperDot 运行。</p>
     <details class="settings-extra"><summary>同一 Wi-Fi（局域网）</summary>
-      <p>手机和电脑连着同一个 Wi-Fi 时，用局域网地址直接连电脑。需要手动连接时，把下面的地址复制到 App。</p>
-      <label for="pair-candidate">选择网络地址</label>
-      <select id="pair-candidate" class="sync-url"></select>
+      <p class="sr-only">手机和电脑连着同一个 Wi-Fi 时，用局域网地址直接连电脑。</p>
+      <label for="pair-candidate" hidden>选择网络地址</label>
+      <select id="pair-candidate" class="sync-url" hidden></select>
       <input id="pair-url" class="sync-url" type="text" readonly aria-label="当前配对地址">
       <div class="hosting-actions"><button id="pair-copy" class="btn" type="button">复制地址</button></div>
       <div id="pair-firewall" hidden>
@@ -108,15 +112,16 @@ function pairCard() {
       </div>
     </details>
     <details class="settings-extra" id="sync-public-block"><summary>移动流量或不同 Wi-Fi（外网）</summary>
-      <p>手机在外面时，需要先给电脑上的 SuperDot 开通一个外网地址。连接后，手机可以用移动流量或其他 Wi-Fi 查看工单。</p>
+      <p>手机在外面时，需要先给电脑上的 SuperDot 开通一个外网地址。</p>
       <div class="settings-rows" id="tunnel-card" role="status" aria-live="polite">正在读取外网访问状态…</div>
     </details>
     <div class="settings-subsection">
       <h3 class="settings-group-title">扫码或手动配对</h3>
-      <p>连通后，用 SuperDot App 扫下面的二维码。也可以在 App 输入电脑地址，发起配对后在这台电脑确认 6 位数字。</p>
+      <p>用 SuperDot App 扫码或输入电脑地址，再到电脑上核对配对码。</p>
       <img id="pair-qr" class="sync-qr" alt="手机配对二维码" hidden>
       <p id="pair-qr-msg" class="sync-status" role="status" aria-live="polite"></p>
     </div>
+    <p id="pair-pending-status" class="sync-status" role="status" data-state="error"></p>
     <div id="pair-requests" class="settings-subsection" hidden>
       <h3 class="settings-group-title">确认手机配对</h3>
       <p>下面的 6 位数字和手机上显示的一致时，点「允许」。</p>
@@ -158,7 +163,9 @@ function pollPairInfo() {
       option.textContent = label + ' · ' + item.url;
       candidateSelect.appendChild(option);
     });
-    candidateSelect.hidden = !candidates.length;
+    var needsChoice = candidates.length > 1 || (candidates.length === 1 && candidates[0].url !== pairUrl);
+    candidateSelect.hidden = !needsChoice;
+    candidateSelect.labels[0].hidden = !needsChoice;
     if (candidates.some(function (item) { return item.url === pairUrl; })) candidateSelect.value = pairUrl;
     input.value = pairUrl;
     var qr = document.getElementById('pair-qr');

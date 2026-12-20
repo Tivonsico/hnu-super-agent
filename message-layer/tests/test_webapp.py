@@ -549,10 +549,9 @@ class DashboardMotionTest(unittest.TestCase):
         self.assertNotRegex(css, r"summary\{[^}]*min-height:44px")
         self.assertNotRegex(css, r"\.login-choice label\{[^}]*min-height:44px")
         self.assertNotRegex(css, r"#groups label\{[^}]*min-height:44px")
-        # 焦点环不再借用 --selection-edge（它现在跟着用户选的强调色走），改用专用的 --focus-indicator：
-        # 浅色主题用品牌蓝，暗色主题单独给一档浅蓝——两条都要在，焦点环在两套主题下才都看得清。
-        self.assertIn(":focus-visible{outline:2px solid var(--focus-indicator,#2459D3);outline-offset:2px}", css)
-        self.assertIn("html[data-theme=dark]{--focus-indicator:#9DBAFF}", css)
+        # 焦点反馈保持可见，但使用页面墨色的细线，不再画浏览器风格的蓝色外框。
+        self.assertIn("--focus-indicator:color-mix(in srgb,var(--ink) 62%,transparent)", css)
+        self.assertIn(":focus-visible{outline:1px solid var(--focus-indicator);outline-offset:1px}", css)
         self.assertNotIn("outline:3px solid", PAGE_SOURCE)
         self.assertNotIn("outline-offset:3px", PAGE_SOURCE)
         self.assertIn("min-width:0", css)
@@ -1077,14 +1076,22 @@ class DashboardThemeTest(unittest.TestCase):
             self.assertIn(selector, css)
         self.assertIn("transition:background 200ms var(--ease-in)", css)
         self.assertIn("button:disabled,input:disabled,select:disabled{cursor:not-allowed;opacity:.5}", css)
-        # 焦点环改用专用的 --focus-indicator，不再借用跟着强调色走的 --selection-edge。
-        self.assertIn("outline:2px solid var(--focus-indicator,#2459D3);outline-offset:2px", css)
+        # 焦点环改成页面墨色的细线，不再使用蓝色外框。
+        self.assertIn("outline:1px solid var(--focus-indicator);outline-offset:1px", css)
         self.assertIn("html[data-motion=paused]", css)
         # 旧待办卡（taskNode）已被工作台取代：卡上的「紧急」开关（aria-pressed → sendUrgentOverride →
         # /api/tasks/urgent）随之从网页端下线（后端旧路由仍在 routes.py）。这里只剩日历订阅的接线。
         self.assertIn("/api/sync/info", PAGE_SOURCE)
         self.assertIn("/api/sync/qr.png?text=", PAGE_SOURCE)
         self.assertIn("webcal:", PAGE_SOURCE)
+
+    def test_focus_feedback_has_no_blue_outer_frame(self) -> None:
+        studio = (PROJECT_ROOT / "web" / "web_static" / "studio" / "studio.css").read_text(encoding="utf-8")
+        lab_rules = (PROJECT_ROOT / "web" / "web_static" / "js" / "lab-rules.js").read_text(encoding="utf-8")
+        self.assertIn("input:not([type=checkbox],[type=radio],[type=range],[type=color]),textarea,select):focus-visible{\n outline:none;box-shadow:inset 0 0 0 1px var(--focus-indicator)", studio)
+        self.assertIn(".nh-chip-x:focus-visible{outline:none;box-shadow:inset 0 0 0 1px var(--focus-indicator)}", lab_rules)
+        for blue in ("#467eca", "#244b7c", "#a83cdd"):
+            self.assertNotIn(blue, studio)
 
     def test_calendar_mounts_below_the_workbench_in_a_single_column(self) -> None:
         css = self._current_stylesheet()
@@ -1740,7 +1747,7 @@ class DashboardThemeTest(unittest.TestCase):
         self.assertIn(".pinned-resize{display:flex", css)
         self.assertIn(".pinned-resize::before{content:\"\";position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:32px;height:4px;border-radius:var(--r-full);background:var(--sand)}", css)
         # 焦点态换把手颜色（沙色 → 鼠尾草）；拖动中的类由 JS 打，样式层不再靠描边变色提示。
-        self.assertIn(".pinned-resize:focus-visible::before{background:var(--selection-edge)}", css)
+        self.assertIn(".pinned-resize:focus-visible::before{background:var(--focus-indicator)}", css)
         self.assertIn("panel.classList.add('is-resizing')", PAGE_SOURCE)
         self.assertNotIn(".pinned-panel.is-resizing .pinned-resize{", css)
 
@@ -1841,7 +1848,8 @@ class DashboardThemeTest(unittest.TestCase):
         self.assertNotIn("/api/sync/info", render_health)
         self.assertNotIn("/api/wechat/status", render_health)
         self.assertIn("item.dataset.state = row.state === 'warn' && rank(row) === 2 ? 'optional' : row.state;", render_health)
-        self.assertIn("else if (row.state !== 'ok' && row.hint) {", render_health)
+        self.assertIn("if (row.state !== 'ok' && row.hint && !value.startsWith('网络连接异常')) {", render_health)
+        self.assertNotIn("else if (row.state !== 'ok' && row.hint", render_health)
         self.assertIn(
             ".catch(function (error) {\n    if (request === latestHealthCheck) message.textContent = error.message + '。可点「重新检测」再试。';",
             render_health,
@@ -3178,6 +3186,18 @@ class TaskApiTest(unittest.TestCase):
         ):
             info = self._get("/api/pair/info", token="secret")
         self.assertEqual(info["firewall"], {**diagnosis, "supported": os.name == "nt"})
+
+    def test_dingtalk_status_keeps_scan_failure_and_last_read_time(self) -> None:
+        self.settings.dingtalk_status = {
+            "scan_state": "error", "scan_stage": "失败：无法读取数据库",
+            "last_error": "无法读取数据库 token=do-not-display", "last_read_at": "2026-12-01 10:10:10",
+            "last_read_seconds": 2.5,
+        }
+        with mock.patch.multiple(self.settings, dingtalk_enabled=True, dingtalk_group_whitelist=("g1",)):
+            payload = self._get("/api/dingtalk/status", "secret")
+        self.assertEqual(payload["last_error"], "无法读取数据库 token=***")
+        self.assertEqual(payload["last_read_at"], "2026-12-01 10:10:10")
+        self.assertEqual(payload["last_read_seconds"], 2.5)
 
     def test_dingtalk_status_asks_to_pick_groups_when_whitelist_empty(self) -> None:
         # 空群白名单以前落到「钉钉已启用，监听未启动」，用户不知道要去勾群。
@@ -8696,7 +8716,9 @@ chain.then(function () {
     def test_wechat_key_saves_from_page(self) -> None:
         """微信连接参数里填 64 位十六进制密钥可直接保存，不回显密钥内容。"""
         self.assertIn('<details id="wx-connection"><summary>连接参数</summary>', PAGE_SOURCE)
-        self.assertIn('id="wx-key" type="password"', PAGE_SOURCE)
+        self.assertIn('id="wx-key" type="text" data-secret', PAGE_SOURCE)
+        self.assertIn('input[data-secret]{-webkit-text-security:disc}', PAGE_SOURCE)
+        self.assertNotIn('type="password"', PAGE_SOURCE)
         self.assertIn("api('/api/settings', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({wechat_key: key})})", PAGE_SOURCE)
         self.assertNotIn("wx-key').value=v.wechat_key", PAGE_SOURCE)
         self._assert_scenario("wechat_key_save_validates_and_posts")
