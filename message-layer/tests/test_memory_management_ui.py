@@ -622,9 +622,18 @@ class MemoryManagementUiTests(unittest.TestCase):
             "html[data-studio=magnets]:not([data-motion=paused]) "
             "#tab-settings:not(.mag-searching)>.settings-group:has(.mag-folder-button):not(.mag-expanded)"
         )
+        note_selector = "html[data-studio=magnets]:not([data-motion=paused]) .mag-note:not(.mag-expanded-ticket)"
+        inbox_selector = (
+            "html[data-studio=magnets]:not([data-motion=paused]) "
+            "#tab-inbox .inbox-item:not(:has(.inbox-content[open]))"
+        )
         self.assertIn(collapsed_selector + ":hover", css)
         self.assertIn(collapsed_selector + ":active", css)
+        self.assertIn(note_selector + ":hover", css)
+        self.assertIn(note_selector + ":active", css)
+        self.assertIn(inbox_selector + ":hover", css)
         self.assertIn("transform: translateY(-4px);", css)
+        self.assertIn("transform: translateY(-2.5px);", css)
         self.assertIn("@media (hover:hover) and (pointer:fine) and (prefers-reduced-motion:no-preference)", css)
 
     def test_memory_settings_client_interactions(self) -> None:
