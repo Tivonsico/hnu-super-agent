@@ -442,7 +442,7 @@ html[data-studio=magnets] #workbench .mag-expanded-ticket .wb-detail-head{backgr
 html[data-studio=magnets]{
  --edit-tint:#f5e6d8;--edit-ink:#773e2c;--edit-edge:#ad684c;
 }
-html[data-studio=magnets] #tab-settings:not(.mag-searching) [data-group=ai].mag-expanded .settings-card[open]>summary{display:none}
+html[data-studio=magnets] #tab-settings:not(.mag-searching) :is([data-group=ai],[data-group=memory]).mag-expanded .settings-card[open]>summary{display:none}
 html[data-studio=magnets] #tab-settings .settings-card[open]>summary{
  background:var(--edit-tint);color:var(--edit-ink);box-shadow:inset 3px 0 var(--edit-edge);padding-inline:15px;border-radius:4px
 }
@@ -627,6 +627,9 @@ html[data-studio=magnets] #onboarding .start-guide-footer {
   html[data-studio=magnets]:not([data-motion=paused]) :is(.tabs button,.mag-controls button,.btn,.mag-enter,.mag-folder-button::after,[data-inbox-source]) {
     transition: background-color 140ms ease-out, color 140ms ease-out, transform 140ms var(--press-ease);
   }
+  html[data-studio=magnets]:not([data-motion=paused]) #tab-settings:not(.mag-searching)>.settings-group:has(.mag-folder-button):not(.mag-expanded) {
+    transition: transform 180ms var(--press-ease), box-shadow 180ms var(--press-ease);
+  }
   html[data-studio=magnets]:not([data-motion=paused]) :is(.btn,.mag-enter,.concept-new,.mag-stud):enabled:active {
     transform: translateY(1px);
   }
@@ -636,6 +639,19 @@ html[data-studio=magnets] #onboarding .start-guide-footer {
   @keyframes desk-open {
     from { opacity: .65; transform: translateY(3px) }
     to { opacity: 1; transform: translateY(0) }
+  }
+}
+@media (hover:hover) and (pointer:fine) and (prefers-reduced-motion:no-preference) {
+  html[data-studio=magnets]:not([data-motion=paused]) #tab-settings:not(.mag-searching)>.settings-group:has(.mag-folder-button):not(.mag-expanded):hover {
+    transform: translateY(-4px);
+    box-shadow: 0 5px 0 #545a4928, 0 14px 24px -12px #262e2352;
+  }
+  html[data-studio=magnets][data-theme=dark]:not([data-motion=paused]) #tab-settings:not(.mag-searching)>.settings-group:has(.mag-folder-button):not(.mag-expanded):hover {
+    box-shadow: 0 5px 0 rgba(0,0,0,.28), 0 16px 28px -10px rgba(0,0,0,.55);
+  }
+  html[data-studio=magnets]:not([data-motion=paused]) #tab-settings:not(.mag-searching)>.settings-group:has(.mag-folder-button):not(.mag-expanded):active {
+    transform: translateY(-1px);
+    box-shadow: 0 3px 0 #545a492a, 0 8px 14px -10px #262e2348;
   }
 }
 @media (hover:hover) and (pointer:fine) {
@@ -1014,4 +1030,40 @@ html[data-studio=magnets] #onboarding #guide-chaoxing-list > label:has(:checked)
 html[data-studio=magnets] #onboarding #guide-chaoxing-list > :is(p, button) { grid-column: 1 / -1; }
 @media (max-width: 640px) {
   html[data-studio=magnets] #onboarding #guide-chaoxing-list { grid-template-columns: 1fr; }
+}
+html[data-studio=magnets] #settings-memory .memory-tabs {
+  background: color-mix(in srgb, var(--base) 55%, var(--sheet));
+  border-color: var(--line);
+}
+html[data-studio=magnets] #settings-memory .memory-tabs [role=tab][aria-selected=true] {
+  background: var(--edit-tint);
+  color: var(--edit-ink);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--edit-ink) 22%, transparent);
+}
+html[data-studio=magnets] #settings-memory .memory-section {
+  background: color-mix(in srgb, var(--base) 38%, var(--sheet));
+  border-radius: var(--desk-radius);
+}
+html[data-studio=magnets] #settings-memory :is(.memory-entry-card, .memory-ability-card, .memory-empty) {
+  background: var(--sheet);
+  border-radius: var(--desk-radius);
+}
+html[data-studio=magnets] #settings-memory .memory-ability-card>summary::after {
+  content: '';
+  width: 15px;
+  height: 15px;
+  flex: none;
+  background: currentColor;
+  mask: var(--fold-arrow) center / contain no-repeat;
+  transform: rotate(var(--arrow-angle, 180deg));
+}
+html[data-studio=magnets] #settings-memory .memory-ability-card[open]>summary {
+  background: var(--edit-tint);
+  color: var(--edit-ink);
+}
+html[data-studio=magnets] #settings-memory .memory-ability-card[open]>summary .memory-ability-count {
+  color: inherit;
+}
+html[data-studio=magnets] #tab-settings #settings-memory :is(.memory-raw-editor, .memory-inline-editor) {
+  max-width: none;
 }
