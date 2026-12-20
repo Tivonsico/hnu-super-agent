@@ -77,6 +77,11 @@ def run(profile: Path) -> None:
                 if probe(settings, key) != "ready":
                     if process.poll() is None:
                         process.terminate()
+                        try:
+                            process.wait(timeout=2)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                            process.wait()
                     time.sleep(RETRY_SECONDS)
             finally:
                 if service_lock is not None:

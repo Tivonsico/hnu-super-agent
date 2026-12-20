@@ -241,11 +241,15 @@ def start_source_watchdog(profile):
     env["SUPERDOT_LAUNCHER_HOME"] = str(profile)
     env["SUPERDOT_SOURCE_WATCHDOG"] = "1"
     with open(os.open(log, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600), "ab") as output:
-        subprocess.Popen(
+        process = subprocess.Popen(
             [sys.executable, str(Path(__file__).with_name("watchdog.py")), "--profile", str(profile)],
             cwd=PROJECT, env=env, stdin=subprocess.DEVNULL, stdout=output, stderr=output,
             start_new_session=True,
         )
+    # Popen 返回只代表进程创建成功。给看门狗一个短暂的启动窗口，尽早暴露路径或配置错误。
+    time.sleep(0.1)
+    if process.poll() is not None:
+        raise RuntimeError(f"看门狗启动失败。请查看 {log}，处理后重新打开 SuperDot。")
 
 
 def main():

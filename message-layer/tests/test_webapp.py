@@ -1086,8 +1086,8 @@ class DashboardThemeTest(unittest.TestCase):
         self.assertIn("webcal:", PAGE_SOURCE)
 
     def test_focus_feedback_has_no_blue_outer_frame(self) -> None:
-        studio = (PROJECT_ROOT / "web" / "web_static" / "studio" / "studio.css").read_text(encoding="utf-8")
-        lab_rules = (PROJECT_ROOT / "web" / "web_static" / "js" / "lab-rules.js").read_text(encoding="utf-8")
+        studio = (PROJECT_ROOT / "noticehub" / "web" / "web_static" / "studio" / "studio.css").read_text(encoding="utf-8")
+        lab_rules = (PROJECT_ROOT / "noticehub" / "web" / "web_static" / "js" / "lab-rules.js").read_text(encoding="utf-8")
         self.assertIn("input:not([type=checkbox],[type=radio],[type=range],[type=color]),textarea,select):focus-visible{\n outline:none;box-shadow:inset 0 0 0 1px var(--focus-indicator)", studio)
         self.assertIn(".nh-chip-x:focus-visible{outline:none;box-shadow:inset 0 0 0 1px var(--focus-indicator)}", lab_rules)
         for blue in ("#467eca", "#244b7c", "#a83cdd"):

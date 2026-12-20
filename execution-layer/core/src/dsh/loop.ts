@@ -193,7 +193,7 @@ export class DshAgentLoop implements AgentLoop {
     const { spec } = current
     const presets = agentPresets(this.ctx)
     if (presets) await presets.mount(agentCtx, ROLE_PRESETS[spec.role])
-    const { nativeGuidance, finish } = await finishGuidance(spec.role)
+    const { nativeGuidance, finish, delivered } = await finishGuidance(spec.role)
     let note: AgentSpec | undefined
     const pending = new Map<string, AgentSpec>()
     const staleNotes = new Set<string>()
@@ -282,7 +282,7 @@ export class DshAgentLoop implements AgentLoop {
           }
           return result
         },
-      }, finish)
+      }, finish, delivered)
     }
     if (current.phase) {
       this.registerTool(agentCtx, {
@@ -319,24 +319,26 @@ export class DshAgentLoop implements AgentLoop {
     })
   }
 
-  private registerTool(agentCtx: Context, tool: Tool, finish?: string): void {
+  private registerTool(agentCtx: Context, tool: Tool, finish?: string, delivered?: string): void {
     agentCtx.tools.register({
       name: tool.name, description: tool.description, parameters: tool.parameters,
       // 空 schema 接受任意 JSON：readCandidateTickets 按接口文档返回数组。
       output: { schema: {}, render: (_a, value) => {
-        const { guidance } = toolCompletion(tool.name, value, finish)
+        const { guidance } = toolCompletion(tool.name, value, finish, delivered)
         return [{ type: "text", text: [escapeProtocolTags(JSON.stringify(value)), guidance].filter(Boolean).join("\n\n") }]
       }, presentationMeta: (_a, value): JsonValue => {
-        if (tool.name !== "publishResult" || !toolCompletion(tool.name, value).terminal) return {}
+        const accepted = !!value && typeof value === "object" && "code" in value &&
+          (((value as { code?: unknown }).code) === "OK" || (value as { code?: unknown }).code === "REPLAYED")
+        if (tool.name !== "publishResult" || !accepted) return {}
         const { delivery, content, files } = value as { delivery?: string; content?: string; files?: { path: string }[] }
-        if (!files?.length) return { delivery: content ?? delivery ?? "" }
         const caption = content && [...content].length <= 60 ? content : delivery || content || ""
+        if (!files?.length) return caption ? { delivery: caption } : {}
         const name = basename(files[0].path)
         return { delivery: files.length === 1 && !caption.includes(name) ? `${name}：${caption}` : caption, files }
       } },
       execute: async (args, execution) => {
         const result = await tool.execute(args)
-        if (toolCompletion(tool.name, result).terminal) execution.concludeTurn()
+        if (toolCompletion(tool.name, result, finish, delivered).terminal) execution.concludeTurn()
         return result
       },
     })
@@ -417,15 +419,19 @@ function relayRefs(text: string, sessionId: string, noteId: string): EvidenceRef
 // 提取本轮最后一条对话框回复。
 
 function lastAssistantText(events: readonly SessionEvent[]): string {
+  const hasPresentedDelivery = events.some(event => event.type === "assistant/message" &&
+    event.data.message.source.model === "publishResult")
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i]
     if (e.type === "turn/start") break
     if (e.type === "tool/result" && e.data.meta && typeof e.data.meta === "object" &&
-        "delivery" in e.data.meta && typeof e.data.meta.delivery === "string") return e.data.meta.delivery
+        !hasPresentedDelivery && "delivery" in e.data.meta && typeof e.data.meta.delivery === "string") return e.data.meta.delivery
     if (e.type !== "assistant/message") continue
-    return e.data.message.content.filter(b => b.type === "text").map(b => (b as { text: string }).text).join("\n").trim()
+    if (e.data.message.source.model === "publishResult") continue
+    const text = e.data.message.content.filter(b => b.type === "text").map(b => (b as { text: string }).text).join("\n").trim()
+    if (text) return text
   }
-  return ""
+  return "完成"
 }
 
 function deliveryTurn(events: readonly SessionEvent[], id?: string): readonly SessionEvent[] {
@@ -444,9 +450,9 @@ function presentDelivery(agent: DshAgent, turn: number): void {
   const lastStep = events.findLast(event => event.type === "step/end")
   const delivery = events.findLast(event => event.type === "tool/result" && !event.data.message.isError &&
     event.data.meta && typeof event.data.meta === "object" && "delivery" in event.data.meta)
-  if (!lastStep || delivery?.type !== "tool/result" || lastStep.data.step !== delivery.data.step) return
+  if (!lastStep || delivery?.type !== "tool/result") return
   const { delivery: text, files } = delivery.data.meta as { delivery: string; files?: { path: string }[] }
-  if (!text) return
+  if (!text || !files?.length) return
   const session = agent.session
   const step = lastStep.data.step + 1
   session.append("step/start", { turn, step })
