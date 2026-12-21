@@ -4,7 +4,7 @@
 
 SuperDot 是一个校园消息助手。它从订阅的 QQ、微信、钉钉会话和学习通课程中收集任务，按你的习惯自动处理，把原消息、后续补充和交付成果放进同一张工单。
 
-![课程群通知转为期末论文工单](docs/readme/chat-to-ticket.webp)
+![](docs/readme/chat-to-ticket.webp)
 
 ## 工单工作台
 
@@ -24,19 +24,17 @@ SuperDot 是一个校园消息助手。它从订阅的 QQ、微信、钉钉会�
 
 订阅范围决定从哪些会话或课程取消息。关键词、发送者和收集时间决定何时触发、哪些上下文随包投递。
 
-![监听规则](docs/readme/subscriptions.webp)
+![](docs/readme/subscriptions.webp)
 
 ### 补充与接续
 
 如果原消息缺少关键要求或材料，Worker 会在工单中标出等待补充的卡点。群里后来补发的公告可以归入这张工单，也可以点「补充工单」继续推进。
 
-![补充与接续](docs/readme/follow-up.webp)
+![](docs/readme/follow-up.webp)
 
 ### 成果交付
 
 在「交付成果」里直接预览或下载生成好的文件。内容没问题就点「确认完成」；需要改动时，点「还有问题」在原工单里补充意见。
-
-<p align="center"><a href="docs/readme/delivery.webp"><img width="760" alt="成果交付" src="docs/readme/delivery.webp"></a></p>
 
 ## 执行与存储
 
