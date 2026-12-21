@@ -656,7 +656,9 @@ html[data-studio=magnets] #onboarding .start-guide-footer {
   html[data-studio=magnets]:not([data-motion=paused]) :is(.tabs button,.mag-controls button,.btn,.mag-enter,.mag-folder-button::after,[data-inbox-source]) {
     transition: background-color 140ms ease-out, color 140ms ease-out, transform 140ms var(--press-ease);
   }
-  html[data-studio=magnets]:not([data-motion=paused]) #tab-settings:not(.mag-searching)>.settings-group:has(.mag-folder-button):not(.mag-expanded) {
+  html[data-studio=magnets]:not([data-motion=paused]) #tab-settings:not(.mag-searching)>.settings-group:has(.mag-folder-button):not(.mag-expanded),
+  html[data-studio=magnets]:not([data-motion=paused]) .mag-note:not(.mag-expanded-ticket),
+  html[data-studio=magnets]:not([data-motion=paused]) #tab-inbox .inbox-item:not(:has(.inbox-content[open])) {
     transition: transform 180ms var(--press-ease), box-shadow 180ms var(--press-ease);
   }
   html[data-studio=magnets]:not([data-motion=paused]) :is(.btn,.mag-enter,.concept-new,.mag-stud):enabled:active {
@@ -671,16 +673,26 @@ html[data-studio=magnets] #onboarding .start-guide-footer {
   }
 }
 @media (hover:hover) and (pointer:fine) and (prefers-reduced-motion:no-preference) {
-  html[data-studio=magnets]:not([data-motion=paused]) #tab-settings:not(.mag-searching)>.settings-group:has(.mag-folder-button):not(.mag-expanded):hover {
+  html[data-studio=magnets]:not([data-motion=paused]) #tab-settings:not(.mag-searching)>.settings-group:has(.mag-folder-button):not(.mag-expanded):hover,
+  html[data-studio=magnets]:not([data-motion=paused]) .mag-note:not(.mag-expanded-ticket):hover {
     transform: translateY(-4px);
     box-shadow: 0 5px 0 #545a4928, 0 14px 24px -12px #262e2352;
   }
-  html[data-studio=magnets][data-theme=dark]:not([data-motion=paused]) #tab-settings:not(.mag-searching)>.settings-group:has(.mag-folder-button):not(.mag-expanded):hover {
+  html[data-studio=magnets][data-theme=dark]:not([data-motion=paused]) #tab-settings:not(.mag-searching)>.settings-group:has(.mag-folder-button):not(.mag-expanded):hover,
+  html[data-studio=magnets][data-theme=dark]:not([data-motion=paused]) .mag-note:not(.mag-expanded-ticket):hover {
     box-shadow: 0 5px 0 rgba(0,0,0,.28), 0 16px 28px -10px rgba(0,0,0,.55);
   }
-  html[data-studio=magnets]:not([data-motion=paused]) #tab-settings:not(.mag-searching)>.settings-group:has(.mag-folder-button):not(.mag-expanded):active {
+  html[data-studio=magnets]:not([data-motion=paused]) #tab-settings:not(.mag-searching)>.settings-group:has(.mag-folder-button):not(.mag-expanded):active,
+  html[data-studio=magnets]:not([data-motion=paused]) .mag-note:not(.mag-expanded-ticket):active {
     transform: translateY(-1px);
     box-shadow: 0 3px 0 #545a492a, 0 8px 14px -10px #262e2348;
+  }
+  html[data-studio=magnets]:not([data-motion=paused]) #tab-inbox .inbox-item:not(:has(.inbox-content[open])):hover {
+    transform: translateY(-2.5px);
+    box-shadow: 0 4px 0 #545a4926, 0 10px 18px -10px #262e2352;
+  }
+  html[data-studio=magnets][data-theme=dark]:not([data-motion=paused]) #tab-inbox .inbox-item:not(:has(.inbox-content[open])):hover {
+    box-shadow: 0 4px 0 rgba(0,0,0,.24), 0 12px 22px -10px rgba(0,0,0,.48);
   }
 }
 @media (hover:hover) and (pointer:fine) {
