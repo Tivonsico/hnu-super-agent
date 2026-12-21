@@ -1071,7 +1071,7 @@ window.superdotWorkbench = (function () {
       }).catch(showExecutionError);
     });
     var actions = node('span', 'wb-file-actions');
-    var openButton = button('打开 ' + filename, 'btn', function () {
+    var openButton = button('打开 ' + filename, 'btn wb-file-button', function () {
       var headers = typeof token === 'string' && token ? {'X-Token': token} : {};
       fetch(url + '?open=1', {headers: headers}).then(function (response) {
         return response.json().catch(function () { return {}; }).then(function (result) {

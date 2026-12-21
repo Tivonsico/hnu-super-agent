@@ -172,12 +172,18 @@ def open_artifact_in_default_app(
     try:
         file_path = (data_root.resolve(strict=True) / "artifacts" / ticket_id / filename).resolve(strict=True)
         if sys.platform == "darwin":
-            subprocess.Popen(["open", str(file_path)], stdin=subprocess.DEVNULL,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            # 不把服务进程所在的中文项目目录传给默认应用。部分 JetBrains
+            # 启动器会把继承的 cwd 按 Latin-1 显示，最终变成「è®¾è®¡」。
+            # 文件路径仍使用绝对路径，确保从任意启动位置都能打开正确成果。
+            launch_env = os.environ.copy()
+            launch_env["PWD"] = "/"
+            subprocess.Popen(["open", str(file_path)], cwd="/", env=launch_env,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
         elif os.name == "nt":
             os.startfile(str(file_path))  # type: ignore[attr-defined]
         else:
-            subprocess.Popen(["xdg-open", str(file_path)], stdin=subprocess.DEVNULL,
+            subprocess.Popen(["xdg-open", str(file_path)], cwd="/", stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except (OSError, RuntimeError) as error:
         return 503, {"code": "ARTIFACT_OPEN_FAILED", "error": str(error)}

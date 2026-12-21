@@ -616,6 +616,25 @@ class Day2HttpTest(TestCase):
             self.assertIn("下载原件", raised.exception.read().decode())
             raised.exception.close()
 
+    def test_opening_unicode_artifact_does_not_inherit_project_cwd(self):
+        folder = self.store.path.parent / "artifacts" / "B"
+        folder.mkdir(parents=True)
+        filename = "计算机网络大纲.md"
+        (folder / filename).write_text("正文", encoding="utf-8")
+        self.tickets["pkg"] = {"ticket_id": "B", "nodes": [{"kind": "result", "refs": [
+            {"kind": "artifact", "id": "B/" + filename},
+        ]}]}
+        path = "/api/artifacts/B/" + quote(filename, safe="")
+        with patch("noticehub.execution.web.subprocess.Popen") as launch:
+            with urlopen(Request(self.base_url + path + "?open=1",
+                                 headers={"X-Token": "web-secret"}), timeout=3) as response:
+                self.assertEqual(json.loads(response.read()), {"code": "OK", "filename": filename})
+        command, kwargs = launch.call_args
+        self.assertEqual(command[0][0], "open")
+        self.assertEqual(command[0][1], str((folder / filename).resolve()))
+        self.assertEqual(kwargs["cwd"], "/")
+        self.assertEqual(kwargs["env"]["PWD"], "/")
+
     def test_workbench_can_read_the_note_referenced_by_a_ticket(self):
         note = {"note_id": "n-B", "ticket_id": "B", "session_id": "worker-B",
                 "created_at": "2026-11-23T09:00:00+08:00", "content": "正式笔记\n保留原话。",

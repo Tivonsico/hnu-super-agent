@@ -198,6 +198,14 @@ html[data-theme=dark] #workbench { --wb-blue: #a9c0ff; }
 }
 #workbench .wb-stage-result { background: color-mix(in srgb, var(--accent) 3%, var(--paper)); }
 .wb-file-actions { display: inline-flex; flex-wrap: wrap; gap: .4rem; }
+#workbench .wb-file-actions > .wb-file-button {
+  font-family: inherit;
+  font-size: var(--fs-3);
+  font-weight: 400;
+  line-height: 1.2;
+  color: var(--ink);
+  text-decoration: none;
+}
 .wb-file-preview { width: min(44rem, 90vw); max-height: 78vh; background: var(--paper); color: var(--ink); border: 1px solid var(--line); border-radius: 14px; padding: 1.3rem; }
 .wb-file-preview h3 { display: inline-block; margin: 0 1rem .8rem 0; overflow-wrap: anywhere; }
 .wb-file-preview pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.65; }
