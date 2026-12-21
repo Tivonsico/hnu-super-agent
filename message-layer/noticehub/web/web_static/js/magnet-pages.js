@@ -62,7 +62,8 @@
       const graphic=document.createElement('i');
       graphic.className='mag-file-symbol';graphic.setAttribute('aria-hidden','true');
       title.textContent=label;
-      if(subtitle){
+      // 记忆管理的文件夹标题已经足够明确，不再重复展示说明行。
+      if(subtitle && key!=='memory'){
         const hint=document.createElement('span');
         hint.textContent=subtitle;
         button.append(hint);

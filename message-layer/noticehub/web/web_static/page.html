@@ -1864,7 +1864,7 @@ html[data-theme=cream] #pref-accent{display:none}
 #memory-settings-form fieldset{margin:0 0 var(--space-2);padding:0;border:0;min-width:0}
 #memory-settings-form legend{padding:0;margin-bottom:var(--space-2);font-weight:600}
 .memory-toolbar{display:flex;align-items:center;justify-content:space-between;gap:var(--space-2);flex-wrap:wrap;margin-bottom:var(--space-3);padding-bottom:var(--space-2);border-bottom:1px solid var(--line)}
-.memory-tabs{display:inline-flex;align-items:center;gap:4px;padding:3px;border-radius:var(--r-2);background:var(--paper-sink);border:1px solid var(--line)}
+.memory-tabs{display:none;align-items:center;gap:4px;padding:3px;border-radius:var(--r-2);background:var(--paper-sink);border:1px solid var(--line)}
 .memory-tabs [role=tab]{border:0;background:transparent;color:var(--dim);font:inherit;font-size:var(--fs-3);font-weight:600;padding:6px 14px;border-radius:calc(var(--r-2) - 2px);cursor:pointer;min-height:32px}
 .memory-tabs [role=tab][aria-selected=true]{background:var(--paper-raise);color:var(--ink);box-shadow:0 1px 2px rgba(22,32,50,.10)}
 .memory-tabs [role=tab]:hover:not([aria-selected=true]){color:var(--ink)}
@@ -2333,7 +2333,13 @@ html[data-theme=cream] #pref-accent{display:none}
                 <div id="memory-abilities-list" class="memory-abilities-list"></div>
               </section>
             </div>
-            <div id="memory-panel-rules" class="memory-panel" role="tabpanel" aria-labelledby="memory-tab-rules" hidden>
+            <section id="memory-panel-rules" class="memory-section memory-panel" role="tabpanel" aria-labelledby="memory-tab-rules">
+              <div class="memory-section-head">
+                <div>
+                  <h3 id="memory-rules-heading">整理规则</h3>
+                  <p class="memory-section-hint">决定什么时候把已确认的成果整理进长期记忆。</p>
+                </div>
+              </div>
               <form id="memory-settings-form">
                 <fieldset disabled>
                   <legend>自动整理规则</legend>
@@ -2364,7 +2370,7 @@ html[data-theme=cream] #pref-accent{display:none}
                   <p class="connect-hint" id="memory-settings-status" role="status"></p>
                 </div>
               </form>
-            </div>
+            </section>
           </section>
 
           <section class="surface hosting-settings" data-setting-anchor="onboarding" data-setting-static="1">

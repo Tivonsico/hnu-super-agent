@@ -451,8 +451,10 @@ html[data-studio=magnets] :is(#tab-inbox,#tab-settings,.wb-dialog) :is(input:not
 .mag-grid .mag-note.mag-expanded-ticket{grid-column:1/-1;grid-row:auto;padding:18px 22px;min-width:0}
 .mag-note.mag-expanded-ticket::after,.mag-expanded-ticket>.mag-copy,.mag-expanded-ticket>.mag-foot,.mag-expanded-ticket>h2{display:none}
 .mag-top-state-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0}
-.mag-expanded-ticket .mag-collapse{display:inline-flex;align-items:center;min-height:28px;border:1px solid #596152;background:transparent;color:#35392f;border-radius:999px;margin:0;padding:4px 9px;font-size:12px;line-height:1;position:relative;z-index:1}
-.mag-expanded-ticket .mag-collapse:hover{background:#eef0e6;border-color:#35392f}
+.mag-expanded-ticket .mag-collapse{display:inline-flex;align-items:center;gap:7px;min-height:28px;border:0;background:transparent;color:#596152;border-radius:0;margin:0;padding:4px 2px;font-size:12px;font-weight:650;line-height:1;letter-spacing:.01em;position:relative;z-index:1;box-shadow:none}
+.mag-expanded-ticket .mag-collapse:hover{background:transparent;color:#263b30;border-color:#596152}
+.mag-expanded-ticket .mag-collapse:focus-visible{outline:2px solid currentColor;outline-offset:3px}
+.mag-expanded-ticket .mag-collapse svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 html[data-studio=magnets] #workbench .mag-expanded-ticket>.wb-detail{width:100%;max-height:none;height:auto;overflow:visible;box-shadow:none}
 html[data-studio=magnets] #workbench .mag-expanded-ticket .wb-detail-head{background:transparent}
 
@@ -568,6 +570,15 @@ html[data-studio=magnets] #tab-settings [data-group=channels] .qq-scope-bar .gro
 html[data-studio=magnets] #tab-settings [data-group=channels] .qq-scope-bar .group-tools{display:inline-flex;flex-wrap:wrap;align-items:center;gap:2px;margin:0}
 html[data-studio=magnets] #tab-settings [data-group=channels] .qq-scope-bar .group-tools .btn{min-height:28px;padding:2px 7px;font-size:12px}
 html[data-studio=magnets] #tab-settings .settings-card .editor-footer{margin-top:auto}
+html[data-studio=magnets] #tab-settings [data-group=channels] .channel-editor-footer{
+  display:flex;justify-content:flex-end;align-items:center;gap:8px;
+  grid-column:1/-1;justify-self:stretch;
+  margin:12px 0 0;padding:12px 0 0;border-top:1px solid var(--line);
+}
+html[data-studio=magnets] #tab-settings [data-group=channels] .channel-editor-status{
+  flex:1 1 auto;margin:0;color:var(--sub);font-size:13px;line-height:1.4;
+}
+html[data-studio=magnets] #tab-settings [data-group=channels] .channel-editor-footer[hidden]{display:none}
 html[data-studio=magnets] body .brand #brand-mark{display:block;width:36px;height:36px}
 html[data-studio=magnets] #brand-mark .brand-mark{width:100%;height:100%}
 .mag-note .mag-load-more{align-self:flex-end;margin-top:7px;padding:5px 9px;background:#fff7;border:1px solid #3335;border-radius:4px;font-size:13px}
@@ -1160,6 +1171,17 @@ html[data-illustrated][data-studio=magnets] {
     --edit-tint:var(--chosen); --selection-edge:var(--key); --selection-bg:var(--chosen);
     --line:color-mix(in srgb,var(--fg) 17%,transparent); --line-strong:color-mix(in srgb,var(--fg) 34%,transparent);
     --sheet-shadow:var(--relief);
+    /* 工单卡片按任务类型着色，状态继续交给左上角徽标和图标。 */
+    --type-generic:color-mix(in srgb,var(--sheet) 82%,#a99784);
+    --type-code:color-mix(in srgb,var(--sheet) 82%,#c9785c);
+    --type-report:color-mix(in srgb,var(--sheet) 82%,#c89563);
+    --type-sheet:color-mix(in srgb,var(--sheet) 82%,#a5a36f);
+    --type-notes:color-mix(in srgb,var(--sheet) 82%,#b78282);
+    --type-slides:color-mix(in srgb,var(--sheet) 82%,#d29a4b);
+    --type-audio:color-mix(in srgb,var(--sheet) 82%,#a17878);
+    --type-room:color-mix(in srgb,var(--sheet) 82%,#c87852);
+    --type-mail:color-mix(in srgb,var(--sheet) 82%,#c47d86);
+    --type-travel:color-mix(in srgb,var(--sheet) 82%,#9b9a68);
     background:var(--texture) 0 0/16px 16px,var(--base);color:var(--fg);
   }
   & body:is([data-tab],:has(#tab-tasks:not([hidden]))) .top-shell {background:var(--sheet);border-bottom:1px solid var(--line)}
@@ -1201,15 +1223,24 @@ html[data-illustrated][data-studio=magnets] {
   & :is(.mag-note,button,.inbox-item,.settings-group,.mag-ledger>section) {corner-shape:round}
   & .mag-grid {grid-template-columns:1.16fr 1fr 1fr;gap:18px;grid-auto-rows:auto}
   & .mag-grid .mag-note {
-    --ticket:var(--progress-card); --tag:#554483;
+    --ticket:var(--type-generic); --tag:#586572;
     grid-row:auto;grid-column:auto;padding:20px 23px;color:var(--fg);background:var(--ticket);
     border:1px solid #22312b29;border-radius:var(--round);box-shadow:var(--relief);min-height:208px;
     &::after {display:none}
-    &[data-type=review] {--ticket:var(--review-card);--tag:#2d4542}
-    &[data-type=completed] {--ticket:var(--done-card);--tag:#2d4542}
-    &:is([data-type=interrupted],[data-type=blocked]) {--ticket:var(--waiting-card);--tag:#8c3a1b}
-    &:is([data-type=hidden],[data-type=terminated],[data-type=merged],[data-type=ignored]) {--ticket:var(--neutral-card);--tag:var(--fg)}
-    &.mag-lead {grid-row:span 2;--ticket:var(--primary-card);padding:25px 29px 22px}
+    &[data-kind=code] {--ticket:var(--type-code);--tag:#8d4f3d}
+    &[data-kind=report] {--ticket:var(--type-report);--tag:#835d3d}
+    &[data-kind=sheet] {--ticket:var(--type-sheet);--tag:#6f6b3b}
+    &[data-kind=notes] {--ticket:var(--type-notes);--tag:#7c4f55}
+    &[data-kind=slides] {--ticket:var(--type-slides);--tag:#825a24}
+    &[data-kind=audio] {--ticket:var(--type-audio);--tag:#704f51}
+    &[data-kind=room] {--ticket:var(--type-room);--tag:#804532}
+    &[data-kind=mail] {--ticket:var(--type-mail);--tag:#804c55}
+    &[data-kind=travel] {--ticket:var(--type-travel);--tag:#656338}
+    &[data-type=review] {--tag:#2d4542}
+    &[data-type=completed] {--tag:#2d4542}
+    &:is([data-type=interrupted],[data-type=blocked]) {--tag:#8c3a1b}
+    &:is([data-type=hidden],[data-type=terminated],[data-type=merged],[data-type=ignored]) {--tag:var(--fg)}
+    &.mag-lead {grid-row:span 2;padding:25px 29px 22px}
     &.mag-expanded-ticket {grid-area:auto/1/auto/-1;min-height:0;background:var(--sheet);padding:16px}
     &.mag-expanded-ticket>.wb-detail {background:var(--sheet);color:var(--fg)}
     &>h2 {margin:14px 0 18px;max-width:69%;font:720 clamp(20px,1.8vw,27px)/1.32 var(--font-display);
@@ -1439,3 +1470,27 @@ html[data-illustrated][data-studio=magnets] {
   }
 }
 html[data-illustrated] .mag-word {display:inline-block;max-width:100%}
+
+/* Keep the type palette explicit after the legacy state palette. */
+html[data-studio=magnets] body:is([data-tab],:has(#tab-tasks:not([hidden]))) {
+  --type-generic:color-mix(in srgb,var(--sheet) 82%,#a99784);
+  --type-code:color-mix(in srgb,var(--sheet) 82%,#c9785c);
+  --type-report:color-mix(in srgb,var(--sheet) 82%,#c89563);
+  --type-sheet:color-mix(in srgb,var(--sheet) 82%,#a5a36f);
+  --type-notes:color-mix(in srgb,var(--sheet) 82%,#b78282);
+  --type-slides:color-mix(in srgb,var(--sheet) 82%,#d29a4b);
+  --type-audio:color-mix(in srgb,var(--sheet) 82%,#a17878);
+  --type-room:color-mix(in srgb,var(--sheet) 82%,#c87852);
+  --type-mail:color-mix(in srgb,var(--sheet) 82%,#c47d86);
+  --type-travel:color-mix(in srgb,var(--sheet) 82%,#9b9a68);
+}
+html[data-studio=magnets] .mag-grid .mag-note[data-kind=generic] {background:var(--type-generic)}
+html[data-studio=magnets] .mag-grid .mag-note[data-kind=code] {background:var(--type-code)}
+html[data-studio=magnets] .mag-grid .mag-note[data-kind=report] {background:var(--type-report)}
+html[data-studio=magnets] .mag-grid .mag-note[data-kind=sheet] {background:var(--type-sheet)}
+html[data-studio=magnets] .mag-grid .mag-note[data-kind=notes] {background:var(--type-notes)}
+html[data-studio=magnets] .mag-grid .mag-note[data-kind=slides] {background:var(--type-slides)}
+html[data-studio=magnets] .mag-grid .mag-note[data-kind=audio] {background:var(--type-audio)}
+html[data-studio=magnets] .mag-grid .mag-note[data-kind=room] {background:var(--type-room)}
+html[data-studio=magnets] .mag-grid .mag-note[data-kind=mail] {background:var(--type-mail)}
+html[data-studio=magnets] .mag-grid .mag-note[data-kind=travel] {background:var(--type-travel)}

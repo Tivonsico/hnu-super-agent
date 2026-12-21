@@ -430,6 +430,7 @@ function bindChaoxingSettings(card) {
     count.textContent='已选 '+selected.length+' 门';
     result.textContent='已取消更改。';
   };
+  card._cancelSubscription = function () { cancelCourses.click(); };
   async function saveChaoxingSubscription(options = {}) {
     if (subscriptions.hidden) return {skipped: true};
     const data = await send('/api/settings', {
@@ -1356,7 +1357,9 @@ function saveWechatKey() {
     }).catch(error => screeningStatus.textContent = '规则读取失败：'+error.message);
     screeningForm.onsubmit = async event => {
       event.preventDefault();
-      const status = event.submitter?.closest('[data-screening-channel]')?.querySelector('[role=status]') || screeningStatus;
+      const status = event.submitter?.closest('.channel-editor-footer')?.querySelector('[role=status]')
+        || event.submitter?.closest('[data-screening-channel]')?.querySelector('[role=status]')
+        || screeningStatus;
       const channels = Object.fromEntries(screeningChannels.map(([key]) => [key, {
         inherit:!fields[key+'-inherit'].checked, windows:readWindows(key+'-'), enabled:key==='qq'||fields[key+'-enabled'].checked,
         keywords:key==='qq'?[]:screeningWords(fields[key+'-keywords'].value),
@@ -1365,7 +1368,8 @@ function saveWechatKey() {
       const payload = {mode:fields.keyword_mode.value, keywords:Array.from(activeWords), keyword_library:keywordLibrary, windows:readWindows(''), channels};
       const qq = readQQ();
       if (!savedScreening || screeningFields.disabled) return;
-      const channel = event.submitter?.closest('[data-screening-channel]')?.dataset.screeningChannel;
+      const channel = event.submitter?.dataset.screeningChannel
+        || event.submitter?.closest('[data-screening-channel]')?.dataset.screeningChannel;
       if (channel) {
         payload.mode = savedScreening.mode;
         payload.keywords = savedScreening.keywords;
@@ -1374,6 +1378,7 @@ function saveWechatKey() {
         payload.channels = {...savedScreening.channels, [channel]:channels[channel]};
       } else payload.channels = savedScreening.channels;
       if (channel === 'qq' && JSON.stringify(qq) !== savedQQ) payload.qq_rule = qq;
+      if (event.submitter) event.submitter.disabled = true;
       screeningFields.disabled = true;
       try {
         if (channel && channelSubSavers[channel]) {
@@ -1391,25 +1396,24 @@ function saveWechatKey() {
         status.textContent = '保存失败：'+error.message;
       } finally {
         screeningFields.disabled = false;
+        if (event.submitter) event.submitter.disabled = false;
       }
     };
-    function rulesFooter(save, reset) {
-      const footer=el('div','editor-footer');
-      const cancel=el('button','btn','取消更改');
-      cancel.type='button';
-      cancel.onclick=()=>{if(savedScreening && !screeningFields.disabled)reset();};
-      save.before(footer);
-      footer.append(cancel,save);
+    function resetRuleFields(key, status) {
+      if (!savedScreening) return;
+      const rule=savedScreening.channels[key];
+      const qq=key==='qq'?JSON.parse(savedQQ):null;
+      fields[key+'-inherit'].checked=!rule.inherit;
+      for(const [name] of screeningWindows) fields[key+'-'+name].value=(qq || rule.windows || savedScreening.windows)[name];
+      fields[key+'-keywords'].value=(qq?qq.keywords:rule.keywords).join('，');
+      fields[key+'-senders'].value=(qq?qq.sender_ids:rule.senders).join('，');
+      if(qq){
+        channelPanels.qq.querySelectorAll('[name=role]').forEach(input=>input.checked=qq.roles.includes(input.value));
+        fields.include_self.checked=qq.include_self;
+      } else fields[key+'-enabled'].checked=rule.enabled;
+      showInheritance(key);
+      if(status) status.textContent='已取消更改。';
     }
-    rulesFooter(screeningFields.querySelector('button[type=submit]'),()=>{
-      for(const [name] of screeningWindows) fields[name].value=savedScreening.windows[name];
-      fields.keyword_mode.value = savedScreening.mode;
-      showKeywordMode();
-      activeWords.clear();
-      savedScreening.keywords.forEach(word=>activeWords.add(word));
-      categoryReset.forEach(restore=>restore());
-      screeningStatus.textContent='已取消更改。';
-    });
     // 规则编辑器：一条规则一张卡片，用户看不到 JSON。规则存在 <data_dir>/rules.json，页面直接读写。
     // 数据变换（后端规则 <-> 卡片）全在 js/lab-rules.js 的 NhLabRules 里，这里只管渲染和读表单。
     var rulesEditor=document.getElementById('lab-rules-editor');
@@ -1697,27 +1701,68 @@ document.getElementById('wx-save').onclick=function(){saveWechatSettings().catch
       const panel = channelPanels[key];
       panel.hidden = false;
       panel.querySelector('[data-screening-goto]').remove();
-      const save = el('button', 'btn primary', '保存');
-      save.type = 'submit';
-      const status = el('p');
-      status.setAttribute('role', 'status');
-      panel.append(save, status);
-      rulesFooter(save,()=>{
-        const rule=savedScreening.channels[key];
-        const qq=key==='qq'?JSON.parse(savedQQ):null;
-        fields[key+'-inherit'].checked=!rule.inherit;
-        for(const [name] of screeningWindows) fields[key+'-'+name].value=(qq || rule.windows || savedScreening.windows)[name];
-        fields[key+'-keywords'].value=(qq?qq.keywords:rule.keywords).join('，');
-        fields[key+'-senders'].value=(qq?qq.sender_ids:rule.senders).join('，');
-        if(qq){
-          panel.querySelectorAll('[name=role]').forEach(input=>input.checked=qq.roles.includes(input.value));
-          fields.include_self.checked=qq.include_self;
-        } else fields[key+'-enabled'].checked=rule.enabled;
-        showInheritance(key);
-        status.textContent='已取消更改。';
-      });
+      const subscriptionSave = key === 'qq' ? document.getElementById('save')
+        : key === 'wechat' ? document.getElementById('wx-save')
+        : key === 'dingtalk' ? document.getElementById('dt-save')
+        : document.getElementById('cx-save');
+      if (subscriptionSave) {
+        subscriptionSave.textContent = '保存';
+        subscriptionSave.onclick = null;
+        subscriptionSave.type = 'submit';
+        subscriptionSave.setAttribute('form', 'channel-screening');
+        subscriptionSave.dataset.screeningChannel = key;
+      }
       panel.querySelectorAll('input,button').forEach(control => control.setAttribute('form', 'channel-screening'));
       host.append(panel);
+      const footer = el('div', 'editor-footer channel-editor-footer');
+      const status = el('p', 'channel-editor-status');
+      status.setAttribute('role', 'status');
+      status.setAttribute('aria-live', 'polite');
+      const cancel = el('button', 'btn', '取消更改');
+      cancel.type = 'button';
+      cancel.onclick = () => {
+        if (screeningFields.disabled) return;
+        resetRuleFields(key, status);
+        if (key === 'qq' && typeof loadGroups === 'function') loadGroups();
+        if (key === 'wechat' || key === 'dingtalk') {
+          api('/api/settings').then(value => {
+            const prefix = key === 'wechat' ? 'wx' : 'dt';
+            const selected = (value[prefix === 'wx' ? 'wechat_group_whitelist' : 'dingtalk_group_whitelist'] || []).map(String);
+            const box = document.getElementById(prefix + '-groups');
+            if (prefix === 'wx') {
+              wxSelected = selected;
+              wxAliases = value.wechat_group_aliases || {};
+            } else dtSelected = selected;
+            if (box) {
+              const state = {};
+              box.querySelectorAll('input[type=checkbox][value]').forEach(input => {
+                input.checked = selected.includes(String(input.value));
+                state[String(input.value)] = input.checked;
+              });
+              if (prefix === 'wx') box.querySelectorAll('.wx-alias').forEach(input => {
+                input.value = wxAliases[input.getAttribute('data-group')] || '';
+              });
+              box._gselCheckState = state;
+              groupUpdateCount(box);
+            }
+          }).catch(() => {});
+        }
+        if (key === 'chaoxing' && typeof cxBox._cancelSubscription === 'function') cxBox._cancelSubscription();
+      };
+      footer.append(status, cancel, subscriptionSave || (() => {
+        const save = el('button', 'btn primary', '保存');
+        save.type = 'submit';
+        save.setAttribute('form', 'channel-screening');
+        save.dataset.screeningChannel = key;
+        return save;
+      })());
+      host.append(footer);
+      if (key === 'qq') {
+        const controls = document.getElementById('groupbox-controls');
+        const syncFooterVisibility = () => { footer.hidden = !!controls?.hidden; };
+        syncFooterVisibility();
+        if (controls) new MutationObserver(syncFooterVisibility).observe(controls, {attributes:true, attributeFilter:['hidden']});
+      }
     });
 
     var connectingDingtalk=false;

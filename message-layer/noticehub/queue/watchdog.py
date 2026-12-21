@@ -9,7 +9,9 @@ from noticehub.execution.client import ExecutionHost, REQUEST_TIMEOUT
 from noticehub.platform.timeutil import now_local
 
 LOGGER = logging.getLogger(__name__)
-POLL_SECONDS = 5
+# 看门狗按批次唤醒。每次醒来领取当前可投递的整批消息包，
+# 交给 Router 后等待下一轮，避免逐包回执把队列再次拉成串行。
+POLL_SECONDS = 30
 BATCH_LIMIT = 100
 
 
@@ -109,8 +111,6 @@ class PackageWatchdog:
                 if result == "ACCEPTED" and unavailable:
                     LOGGER.info("消息包接管已恢复")
                 unavailable = result == "ACK_UNKNOWN"
-                if result == "ACCEPTED":
-                    continue
             except Exception:
                 LOGGER.exception("读取或更新消息包队列失败")
             stopped.wait(POLL_SECONDS)

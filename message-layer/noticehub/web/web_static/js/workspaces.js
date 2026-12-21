@@ -495,7 +495,11 @@
         [...surface.querySelectorAll('.mag-stud')].find(b=>b.dataset.order===r.id)?.focus({preventScroll:true});});
       stud.dataset.order=r.id;stud.title=pin===r.id?'取消置顶':'置顶这件事';stud.setAttribute('aria-label',stud.title+' · '+r.title);stud.setAttribute('aria-pressed',String(pin===r.id));
       if(expanded===r.id){
-        stateActions.append(button('mag-collapse','收起工单 ↑',collapse));
+        const close = button('mag-collapse','',collapse);
+        close.setAttribute('aria-label','收起工单');
+        close.title = '收起工单';
+        close.innerHTML = '<span>收起</span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 10l5-5 5 5"/></svg>';
+        stateActions.append(close);
       }
       top.append(stateActions,stud);
       const open=button('mag-open',r.title,()=>inspect(r.id));open.dataset.order=r.id;open.setAttribute('aria-expanded',String(expanded===r.id));
@@ -503,11 +507,14 @@
       const foot=element('footer','mag-foot');foot.append(element('span','',pin===r.id?'已置顶':r.source||'工单'),button('mag-enter','打开 ↗',()=>inspect(r.id)));
       const summary = [r.reason, r.request].map(text => String(text || '').trim())
         .find(text => text && text !== r.title.trim());
+      const compactSummary = summary && Array.from(summary).length > 40
+        ? Array.from(summary).slice(0,39).join('') + '…'
+        : summary;
       card.append(top,h);
-      if (!styled && summary) card.append(element('p','mag-copy',summary));
+      if (!styled && compactSummary) card.append(element('p','mag-copy',compactSummary));
       card.append(foot);
+      card.dataset.kind=art.classify(r);
       if (styled) {
-        card.dataset.kind=art.classify(r);
         if (!listView && !expanded && index%5===0) card.classList.add('mag-lead');
         const stateIcon={blocked:'blocked',interrupted:'blocked',review:'review',completed:'completed'};
         const glyph=stateIcon[r.state] || (filter==='archive'?'archive':'running');

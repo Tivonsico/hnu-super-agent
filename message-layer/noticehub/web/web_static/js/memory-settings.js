@@ -846,8 +846,9 @@
   tabRules.addEventListener('keydown', handleTabKeydown);
 
   refreshButton.onclick = function () {
-    if (activeTab === 'overview') void loadOverview();
-    else void loadPolicy();
+    // 三个记忆区现在同时展示，重新读取时一起同步全局记忆和整理规则。
+    void loadOverview();
+    void loadPolicy();
   };
 
   policyRetry.onclick = function () { void loadPolicy(); };

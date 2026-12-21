@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SuperDot 首页改版提案</title>
+<style>
+:root{
+  --ink:#1d2921;
+  --forest:#1d3528;
+  --forest-2:#2d4a37;
+  --paper:#f3f1e8;
+  --sheet:#fcfbf5;
+  --line:#c9cbbf;
+  --muted:#6f756b;
+  --warm:#ead78e;
+  --warm-ink:#6c541b;
+  --danger:#a44834;
+  --danger-soft:#f1ddd3;
+  --ok:#587348;
+  --ok-soft:#e3eadb;
+  --shadow:0 14px 26px rgba(37,49,38,.08),0 2px 0 rgba(37,49,38,.12);
+  --ease:cubic-bezier(.22,1,.36,1);
+}
+*{box-sizing:border-box}
+html{background:var(--paper);color:var(--ink);font-family:"PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;line-height:1.55;-webkit-font-smoothing:antialiased}
+::selection{background:#d8c778;color:var(--ink)}
+body{margin:0;min-height:100dvh;background:var(--paper)}
+button{font:inherit;color:inherit}
+button:focus-visible{outline:2px solid var(--forest-2);outline-offset:3px}
+.shell{display:grid;grid-template-columns:72px minmax(0,1fr);min-height:100dvh}
+.rail{background:var(--forest);color:#edf1e6;padding:22px 12px;display:flex;flex-direction:column;align-items:center;gap:28px}
+.rail-logo{width:42px;height:42px;border-radius:14px;background:var(--warm);color:var(--forest);display:grid;place-items:center;font-weight:850;letter-spacing:-.07em}
+.rail-nav{display:flex;flex-direction:column;gap:12px;width:100%}
+.rail-btn{width:100%;aspect-ratio:1;border:0;border-radius:14px;background:transparent;color:#b9c7b7;display:grid;place-items:center;cursor:pointer;transition:background .28s var(--ease),color .28s var(--ease),transform .28s var(--ease)}
+.rail-btn:hover,.rail-btn[aria-current=true]{background:#426047;color:#fff;transform:translateY(-2px)}
+.rail-icon{font-size:1.25rem;line-height:1}
+.rail-bottom{margin-top:auto;color:#91a08f;font-size:.7rem;writing-mode:vertical-rl;letter-spacing:.12em}
+.canvas{min-width:0;padding:26px clamp(24px,4vw,68px) 54px}
+.topline{display:flex;justify-content:space-between;align-items:center;gap:20px;border-bottom:1px solid var(--line);padding-bottom:20px}
+.brand{display:flex;align-items:center;gap:12px;font-weight:820;font-size:1.35rem;letter-spacing:-.055em}
+.brand-mark{width:30px;height:30px;border-radius:10px;background:var(--forest);color:var(--warm);display:grid;place-items:center;font-size:.78rem}
+.top-actions{display:flex;align-items:center;gap:10px}
+.icon-button{width:38px;height:38px;border:1px solid var(--line);border-radius:12px;background:var(--sheet);display:grid;place-items:center;cursor:pointer;transition:background .28s var(--ease),transform .28s var(--ease)}
+.icon-button:hover{background:var(--warm);transform:translateY(-2px)}
+.main{max-width:1460px;margin:0 auto}
+.greeting{display:grid;grid-template-columns:minmax(0,1fr) minmax(250px,360px);gap:36px;align-items:end;padding:58px 0 34px}
+.kicker{margin:0 0 11px;color:var(--muted);font-size:.85rem}
+.greeting h1{font-size:clamp(3rem,6vw,6.6rem);line-height:.93;letter-spacing:-.085em;margin:0;max-width:8ch}
+.greeting-note{margin:0 0 6px;color:var(--muted);font-size:1.02rem;max-width:30ch}
+.greeting-note strong{color:var(--ink);font-weight:720}
+.command-row{display:flex;justify-content:space-between;align-items:center;gap:14px;border-block:1px solid var(--line);padding:12px 0;margin-bottom:24px}
+.filters{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.filter{border:0;border-radius:999px;background:transparent;padding:8px 14px;color:var(--muted);cursor:pointer;transition:background .28s var(--ease),color .28s var(--ease)}
+.filter:hover{background:#e4e5da;color:var(--ink)}
+.filter[aria-pressed=true]{background:var(--forest);color:#fff}
+.new-task{border:0;border-radius:999px;background:var(--forest);color:#fff;padding:11px 17px;cursor:pointer;white-space:nowrap;transition:transform .28s var(--ease),background .28s var(--ease)}
+.new-task:hover{background:var(--forest-2);transform:translateY(-2px)}
+.new-task span{font-size:1.2rem;vertical-align:-1px;margin-right:5px}
+.focus-layout{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(300px,.75fr);gap:18px;align-items:stretch}
+.focus-card{min-height:458px;background:var(--warm);border:1px solid #d6c276;border-radius:18px;padding:28px 32px 22px;box-shadow:var(--shadow);display:flex;flex-direction:column;position:relative;overflow:hidden}
+.focus-card::after{content:"";position:absolute;width:260px;height:260px;right:8%;bottom:-80px;border-radius:50%;background:repeating-linear-gradient(-35deg,rgba(79,61,18,.8) 0 2px,transparent 2px 8px);mask:radial-gradient(circle,transparent 28%,#000 29%);opacity:.78;pointer-events:none}
+.card-top{display:flex;justify-content:space-between;align-items:center;gap:14px;position:relative;z-index:1}
+.status{display:inline-flex;align-items:center;gap:7px;border-radius:999px;padding:5px 10px;font-size:.78rem;font-weight:750}
+.status::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
+.status.danger{background:var(--danger);color:#fff}
+.status.ok{background:var(--ok-soft);color:var(--ok)}
+.pin{color:var(--warm-ink);font-size:.78rem}
+.focus-card h2{font-size:clamp(2.4rem,4.5vw,5.2rem);line-height:.99;letter-spacing:-.075em;max-width:11ch;margin:65px 0 20px;position:relative;z-index:1}
+.focus-card p{font-size:1.1rem;max-width:32ch;margin:0;color:#54471e;position:relative;z-index:1}
+.focus-foot{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:auto;padding-top:20px;border-top:1px solid rgba(88,71,25,.3);position:relative;z-index:1;color:#54471e;font-size:.88rem}
+.focus-open{border:1px solid rgba(88,71,25,.45);background:rgba(255,252,246,.34);border-radius:999px;padding:8px 13px;cursor:pointer;transition:background .28s var(--ease),transform .28s var(--ease)}
+.focus-open:hover{background:var(--sheet);transform:translateY(-2px)}
+.queue{display:grid;grid-template-rows:repeat(3,1fr);gap:12px}
+.queue-card{min-width:0;background:var(--sheet);border:1px solid var(--line);border-radius:16px;padding:19px 20px;box-shadow:0 5px 14px rgba(37,49,38,.04);display:flex;flex-direction:column;transition:transform .28s var(--ease),border-color .28s var(--ease),box-shadow .28s var(--ease)}
+.queue-card:hover{transform:translateY(-3px);border-color:#899b88;box-shadow:var(--shadow)}
+.queue-card[data-state=waiting]{border-left:5px solid var(--danger)}
+.queue-card[data-state=running]{border-left:5px solid var(--forest-2)}
+.queue-card[data-state=done]{border-left:5px solid var(--ok)}
+.queue-head{display:flex;justify-content:space-between;gap:12px;align-items:center}
+.queue-head .status{font-size:.72rem;padding:4px 8px}
+.queue-title{font-size:1.35rem;font-weight:760;line-height:1.22;letter-spacing:-.04em;margin:16px 0 7px;max-width:20ch}
+.queue-copy{color:var(--muted);font-size:.89rem;margin:0;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.queue-foot{margin-top:auto;padding-top:13px;display:flex;justify-content:space-between;gap:12px;color:var(--muted);font-size:.76rem;border-top:1px solid #e2e3da}
+.guidance{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin-top:18px}
+.guide-panel{background:var(--sheet);border:1px solid var(--line);border-radius:16px;padding:23px 25px}
+.guide-panel h3{font-size:1.1rem;margin:0 0 13px;letter-spacing:-.03em}
+.guide-panel p{color:var(--muted);margin:0;font-size:.88rem;max-width:42ch}
+.guide-panel.primary{background:var(--forest);color:#f4f3e8;border-color:var(--forest)}
+.guide-panel.primary p{color:#c9d7c8}
+.guide-label{font-size:.73rem;color:var(--muted);margin-bottom:7px}
+.primary .guide-label{color:#b7c8b7}
+.route{display:flex;gap:9px;align-items:center;margin-top:18px;font-size:.82rem;color:var(--forest-2)}
+.primary .route{color:var(--warm)}
+.route i{height:1px;flex:1;background:currentColor;opacity:.45}
+.route b{font-weight:740}
+.prototype-note{margin:34px auto 0;max-width:700px;text-align:center;color:var(--muted);font-size:.78rem}
+@media(max-width:980px){.greeting{grid-template-columns:1fr}.greeting-note{margin-bottom:0}.focus-layout{grid-template-columns:1fr}.queue{grid-template-columns:repeat(3,minmax(0,1fr));grid-template-rows:none}.queue-card{min-height:220px}}
+@media(max-width:700px){.shell{grid-template-columns:1fr}.rail{position:sticky;top:0;z-index:10;flex-direction:row;justify-content:space-between;padding:10px 14px}.rail-nav{flex-direction:row;width:auto;gap:4px}.rail-btn{width:42px;aspect-ratio:1}.rail-bottom{display:none}.canvas{padding:18px 16px 38px}.topline{padding-bottom:14px}.greeting{padding:42px 0 24px}.greeting h1{font-size:4rem}.command-row{align-items:flex-start;flex-direction:column}.new-task{align-self:stretch}.queue{grid-template-columns:1fr}.queue-card{min-height:0}.guidance{grid-template-columns:1fr}.focus-card{min-height:410px;padding:22px}.focus-card h2{margin-top:45px;font-size:3rem}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;animation:none!important}}
+</style>
+</head>
+<body>
+<div class="shell">
+  <aside class="rail" aria-label="提案侧栏">
+    <div class="rail-logo" aria-label="SuperDot">SD</div>
+    <nav class="rail-nav" aria-label="主导航">
+      <button class="rail-btn" aria-current="true" aria-label="工单"><span class="rail-icon">□</span></button>
+      <button class="rail-btn" aria-label="收件箱"><span class="rail-icon">⌑</span></button>
+      <button class="rail-btn" aria-label="设置"><span class="rail-icon">⚙</span></button>
+    </nav>
+    <div class="rail-bottom">HOME PROPOSAL</div>
+  </aside>
+  <div class="canvas">
+    <header class="topline">
+      <div class="brand"><span class="brand-mark">SD</span><span>SuperDot</span></div>
+      <div class="top-actions"><button class="icon-button" aria-label="通知">♧</button><button class="icon-button" aria-label="账户">◦</button></div>
+    </header>
+    <main class="main">
+      <section class="greeting" aria-labelledby="greeting-title">
+        <div><p class="kicker">星期日 · 12 月 20 日 · 21:22</p><h1 id="greeting-title">晚上好。</h1></div>
+        <p class="greeting-note"><strong>今天先处理 4 件事。</strong><br>其他消息已经留在收件箱里，不会抢走当前注意力。</p>
+      </section>
+      <div class="command-row">
+        <div class="filters" role="group" aria-label="工单筛选">
+          <button class="filter" aria-pressed="true" data-filter="all">全部 <span>7</span></button>
+          <button class="filter" aria-pressed="false" data-filter="waiting">等我处理 <span>3</span></button>
+          <button class="filter" aria-pressed="false" data-filter="running">进行中 <span>1</span></button>
+          <button class="filter" aria-pressed="false" data-filter="done">已完成 <span>3</span></button>
+        </div>
+        <button class="new-task"><span>＋</span>添加消息</button>
+      </div>
+      <section class="focus-layout" aria-label="今日工单">
+        <article class="focus-card" data-filterable="waiting">
+          <div class="card-top"><span class="status danger">待接续</span><span class="pin">置顶</span></div>
+          <h2>编写植物大战僵尸模拟工程</h2>
+          <p>Worker 异常中断，本次执行已退出。补充说明后可以从这里继续。</p>
+          <div class="focus-foot"><span>QQ · hnu super agent</span><button class="focus-open">打开工单 ↗</button></div>
+        </article>
+        <div class="queue" aria-label="其他工单">
+          <article class="queue-card" data-state="waiting" data-filterable="waiting"><div class="queue-head"><span class="status danger">待确认</span><span class="pin">置顶</span></div><h3 class="queue-title">撰写计算机网络第五次实验大纲文稿</h3><p class="queue-copy">五节大纲约 300 字，按分层体系结构为主线。</p><div class="queue-foot"><span>QQ · hnu super agent</span><span>打开 ↗</span></div></article>
+          <article class="queue-card" data-state="waiting" data-filterable="waiting"><div class="queue-head"><span class="status danger">待确认</span><span class="pin">置顶</span></div><h3 class="queue-title">超星「课程综合实验2」作业</h3><p class="queue-copy">截止时间为 2027-01-10 23:59，详情链接已保留。</p><div class="queue-foot"><span>学习通 · 计算机网络</span><span>打开 ↗</span></div></article>
+          <article class="queue-card" data-state="done" data-filterable="done"><div class="queue-head"><span class="status ok">已完成</span><span class="pin">置顶</span></div><h3 class="queue-title">撰写数据结构复习笔记</h3><p class="queue-copy">复习笔记已写好，文件可直接用 Markdown 阅读器打开。</p><div class="queue-foot"><span>QQ · 测试群</span><span>打开 ↗</span></div></article>
+        </div>
+      </section>
+      <section class="guidance" aria-label="工作引导">
+        <article class="guide-panel primary"><div class="guide-label">当前中心</div><h3>先处理需要你决定的事</h3><p>把“待确认”和“待接续”放在首要位置，已完成的结果退到后面，页面不会同时发出四种颜色的噪声。</p><div class="route"><b>消息</b><i></i><b>工单</b><i></i><b>结果</b></div></article>
+        <article class="guide-panel"><div class="guide-label">仍在收集</div><h3>收件箱里有 17 条原始消息</h3><p>按来源和日期筛选。新消息先留在这里，确认后再进入工单。</p><div class="route"><b>打开收件箱</b><i></i><b>查看原文</b></div></article>
+      </section>
+      <p class="prototype-note">这是首页视觉提案，不会修改现有 SuperDot 页面。重点验证颜色收敛、中心任务和信息层级。</p>
+    </main>
+  </div>
+</div>
+<script>
+const filters=[...document.querySelectorAll('[data-filter]')];
+const items=[...document.querySelectorAll('[data-filterable]')];
+filters.forEach(btn=>btn.addEventListener('click',()=>{
+  const value=btn.dataset.filter;
+  filters.forEach(x=>x.setAttribute('aria-pressed',String(x===btn)));
+  items.forEach(item=>{const show=value==='all'||item.dataset.filterable===value;item.style.display=show?'':'none';});
+}));
+</script>
+</body>
+</html>
