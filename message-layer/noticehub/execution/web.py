@@ -6,6 +6,8 @@ import json
 import os
 import re
 import stat
+import subprocess
+import sys
 from pathlib import Path
 from typing import BinaryIO
 from urllib.parse import parse_qs, quote, unquote, urlsplit
@@ -154,3 +156,29 @@ def open_artifact(
         return 404, {"code": "REF_NOT_FOUND"}
     except OSError:
         return 503, {"code": "STORE_UNAVAILABLE"}
+
+
+def open_artifact_in_default_app(
+    execution, data_root: Path | None, path: str,
+) -> tuple[int, dict]:
+    """验证成果引用后，用当前电脑的文件关联打开原文件。"""
+    status, result = open_artifact(execution, data_root, path)
+    if status != 200:
+        return status, result
+    filename, file, _size = result
+    file.close()
+    parts = path.removeprefix("/api/artifacts/").split("/")
+    ticket_id = unquote(parts[0])
+    try:
+        file_path = (data_root.resolve(strict=True) / "artifacts" / ticket_id / filename).resolve(strict=True)
+        if sys.platform == "darwin":
+            subprocess.Popen(["open", str(file_path)], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        elif os.name == "nt":
+            os.startfile(str(file_path))  # type: ignore[attr-defined]
+        else:
+            subprocess.Popen(["xdg-open", str(file_path)], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, RuntimeError) as error:
+        return 503, {"code": "ARTIFACT_OPEN_FAILED", "error": str(error)}
+    return 200, {"code": "OK", "filename": filename}

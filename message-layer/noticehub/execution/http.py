@@ -90,16 +90,22 @@ class ExecutionRoutes:
 
     def _route_get_artifact(self, path: str) -> None:
         from noticehub.execution.office_preview import OFFICE_EXTENSIONS, OfficePreviewError, open_office_preview
-        from noticehub.execution.web import open_artifact
+        from noticehub.execution.web import open_artifact, open_artifact_in_default_app
 
         if not self._product_host_allowed():
+            return
+        query = urllib.parse.urlsplit(self.path).query.split("&")
+        if "open=1" in query:
+            status, result = open_artifact_in_default_app(
+                self.server.execution, self.server.execution_data_root, path,
+            )
+            self._json(status, result)
             return
         status, result = open_artifact(self.server.execution, self.server.execution_data_root, path)
         if status != 200:
             self._json(status, result)
             return
         filename, file, size = result
-        query = urllib.parse.urlsplit(self.path).query.split("&")
         suffix = Path(filename).suffix.lower()
         if suffix in OFFICE_EXTENSIONS and "preview=1" in query and "download=1" not in query:
             try:

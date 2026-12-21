@@ -1052,7 +1052,7 @@ window.superdotWorkbench = (function () {
       return node('span', '', '成果 ' + (filename || id));
     }
     var url = '/api/artifacts/' + parts.map(encodeURIComponent).join('/');
-    var link = node('a', 'btn wb-file-button', '下载 ' + filename);
+    var link = node('a', 'btn wb-file-button', '另存 ' + filename);
     var downloadUrl = url + '?download=1';
     link.href = downloadUrl;
     link.download = filename;
@@ -1070,66 +1070,18 @@ window.superdotWorkbench = (function () {
         window.setTimeout(function () { URL.revokeObjectURL(download.href); }, 30000);
       }).catch(showExecutionError);
     });
-    var office = /\.(docx?|xlsx?|pptx?)$/i.test(filename);
-    if (office || /\.(pdf|png|jpe?g|gif|webp)$/i.test(filename)) {
-      var browserActions = node('span', 'wb-file-actions');
-      var view = node('a', 'btn wb-file-button', '查看 ' + filename);
-      view.href = office ? url + "?preview=1" : url;
-      view.target = '_blank';
-      view.rel = 'noopener';
-      view.addEventListener('click', function (event) {
-        if (typeof token !== 'string' || !token) return;
-        event.preventDefault();
-        var tab = window.open('about:blank', '_blank');
-        if (!tab) { showExecutionError(new Error('浏览器拦截了预览窗口。')); return; }
-        tab.opener = null;
-        fetch('/api/execution/status', {cache: 'no-store'}).then(function (response) {
-          if (response.ok) return;
-          return fetch('/api/session/exchange', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({token: token})
-          }).then(function (exchange) {
-            if (!exchange.ok) throw new Error('无法登录预览，请刷新工单后重试。');
-          });
-        }).then(function () {
-          tab.location.replace(view.href);
-        }).catch(function (error) { tab.close(); showExecutionError(error); });
-      });
-      browserActions.append(view, link);
-      return browserActions;
-    }
-    if (!/\.(md|markdown|txt|csv|json|log)$/i.test(filename)) return link;
     var actions = node('span', 'wb-file-actions');
-    actions.append(button('预览 ' + filename, 'btn', async function () {
-      var preview = node('dialog', 'wb-file-preview');
-      var content = node('pre', '', '正在读取…');
-      var close = button('关闭', 'btn', function () { preview.close(); });
-      var controller = new AbortController();
-      preview.setAttribute('aria-label', filename);
-      preview.append(node('h3', '', filename), close, content);
-      document.body.append(preview);
-      preview.addEventListener('close', function () { controller.abort(); preview.remove(); }, {once: true});
-      preview.showModal();
-      try {
-        var response = await fetch(url, {headers: typeof token === 'string' && token ? {'X-Token': token} : {}, signal: controller.signal});
-        if (!response.ok) throw new Error();
-        var reader = response.body.getReader();
-        var decoder = new TextDecoder();
-        var remaining = 65536, excerpt = '';
-        while (remaining > 0) {
-          var part = await reader.read();
-          if (part.done) break;
-          var chunk = part.value.subarray(0, remaining);
-          excerpt += decoder.decode(chunk, {stream: true});
-          remaining -= chunk.length;
-        }
-        if (!remaining) await reader.cancel();
-        content.textContent = excerpt + decoder.decode() + (remaining ? '' : '\n（预览上限 64 KB，可下载完整文件。）');
-      } catch (error) {
-        if (!controller.signal.aborted) content.textContent = '读取失败，请关闭后重试。';
-      }
-    }), link);
+    var openButton = button('打开 ' + filename, 'btn', function () {
+      var headers = typeof token === 'string' && token ? {'X-Token': token} : {};
+      fetch(url + '?open=1', {headers: headers}).then(function (response) {
+        return response.json().catch(function () { return {}; }).then(function (result) {
+          if (!response.ok || result.code !== 'OK') {
+            throw new Error(result.error || '成果文件打开失败，请刷新工单后重试。');
+          }
+        });
+      }).catch(showExecutionError);
+    });
+    actions.append(openButton, link);
     return actions;
   }
 
