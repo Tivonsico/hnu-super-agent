@@ -205,13 +205,15 @@ class FrameworkModeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             target = Path(folder) / "napcat-framework"
             settings = Settings.from_env({"NOTICEHUB_ONEBOT_TOKEN": "tok-123"})
-            with patch.object(fw.urllib.request, "urlopen", side_effect=lambda *a, **kw: _Resp(raw_zip)), \
+            with patch.object(fw, "_bundled_windows_framework_archive", return_value=None), \
+                 patch.object(fw.urllib.request, "urlopen", side_effect=lambda *a, **kw: _Resp(raw_zip)), \
                  patch.object(fw, "WINDOWS_FRAMEWORK_SHA256", "0" * 64):
                 with self.assertRaises(RuntimeError):
                     fw.install_windows_framework(target, settings=settings)
             self.assertFalse(target.exists())
 
-            with patch.object(fw.urllib.request, "urlopen", side_effect=lambda *a, **kw: _Resp(raw_zip)), \
+            with patch.object(fw, "_bundled_windows_framework_archive", return_value=None), \
+                 patch.object(fw.urllib.request, "urlopen", side_effect=lambda *a, **kw: _Resp(raw_zip)), \
                  patch.object(fw, "WINDOWS_FRAMEWORK_SHA256", good_sha):
                 installed = fw.install_windows_framework(target, settings=settings)
             self.assertEqual(installed, target.resolve())
@@ -219,6 +221,23 @@ class FrameworkModeTests(unittest.TestCase):
             cfg = json.loads((target / "config" / "onebot11.json").read_text(encoding="utf-8"))
             self.assertEqual(cfg["network"]["httpServers"][0]["port"], 3001)
             self.assertEqual(cfg["network"]["httpServers"][0]["token"], "tok-123")
+
+    def test_windows_install_framework_prefers_bundled_archive_offline(self) -> None:
+        fw = webapp.framework
+        bundled = fw._bundled_windows_framework_archive()
+        self.assertIsNotNone(bundled)
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "napcat-framework"
+            settings = Settings.from_env({"NOTICEHUB_ONEBOT_TOKEN": "offline-tok"})
+            with patch.object(fw.urllib.request, "urlopen") as urlopen_mock:
+                installed = fw.install_windows_framework(target, settings=settings)
+            urlopen_mock.assert_not_called()
+            self.assertEqual(installed, target.resolve())
+            self.assertTrue((target / "napimain.exe").is_file())
+            self.assertTrue((target / "napiloader.dll").is_file())
+            cfg = json.loads((target / "config" / "onebot11.json").read_text(encoding="utf-8"))
+            self.assertEqual(cfg["network"]["httpServers"][0]["port"], 3001)
+            self.assertEqual(cfg["network"]["httpServers"][0]["token"], "offline-tok")
 
     def test_disconnected_framework_does_not_offer_install_or_scan(self) -> None:
         with patch.object(webapp, "_request_napcat_action", side_effect=OSError("offline")):

@@ -72,8 +72,13 @@ def _current_windows_settings():
     return Settings.from_env()
 
 
+def _bundled_windows_framework_archive() -> Path | None:
+    candidate = Path(__file__).resolve().parents[3] / "packaging" / "napcat" / "NapCat.Framework.zip"
+    return candidate if candidate.is_file() else None
+
+
 def install_windows_framework(target_dir: Path | None = None, settings=None) -> Path:
-    """Download, verify SHA-256, extract NapCat.Framework.zip, and align OneBot config."""
+    """Extract bundled (or downloaded) NapCat.Framework.zip, verify SHA-256, and align OneBot config."""
     from noticehub.receivers.qq import napcat_admin
 
     target = (target_dir or _windows_managed_framework_dir()).expanduser().resolve()
@@ -86,16 +91,29 @@ def install_windows_framework(target_dir: Path | None = None, settings=None) -> 
         try:
             total = 0
             hasher = hashlib.sha256()
-            with urllib.request.urlopen(WINDOWS_FRAMEWORK_URL, timeout=60) as response, archive.open("wb") as out:
-                while True:
-                    chunk = response.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    total += len(chunk)
-                    if total > _MAX_FRAMEWORK_BYTES:
-                        raise RuntimeError("NapCat Framework 下载体积超过上限，已中止。")
-                    hasher.update(chunk)
-                    out.write(chunk)
+            bundled = _bundled_windows_framework_archive()
+            if bundled is not None:
+                with bundled.open("rb") as src, archive.open("wb") as out:
+                    while True:
+                        chunk = src.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        total += len(chunk)
+                        if total > _MAX_FRAMEWORK_BYTES:
+                            raise RuntimeError("内置 NapCat Framework 体积超过上限，已中止。")
+                        hasher.update(chunk)
+                        out.write(chunk)
+            else:
+                with urllib.request.urlopen(WINDOWS_FRAMEWORK_URL, timeout=60) as response, archive.open("wb") as out:
+                    while True:
+                        chunk = response.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        total += len(chunk)
+                        if total > _MAX_FRAMEWORK_BYTES:
+                            raise RuntimeError("NapCat Framework 下载体积超过上限，已中止。")
+                        hasher.update(chunk)
+                        out.write(chunk)
             if hasher.hexdigest().lower() != WINDOWS_FRAMEWORK_SHA256:
                 raise RuntimeError("NapCat Framework 安装包校验失败（SHA-256 不符），已丢弃。")
             payload.mkdir()
