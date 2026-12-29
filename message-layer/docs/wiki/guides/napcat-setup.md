@@ -27,7 +27,7 @@ NapCat 是基于 NTQQ 的协议端。官方安装说明的顺序是"安装对应
 
 - **Shell**：无头、资源占用低，适合本项目的后台消息采集；官方文档提供 Windows 手动 Shell 和 Windows OneKey 包：https://napcat.napneko.icu/guide/boot/Shell.html
 - **Framework**：有头、便于人机交互和窥屏；官方文档将其与 Shell 分开说明：https://napcat.napneko.icu/guide/boot/Framework.html
-- 本项目推荐 **Shell**。QQ 安装目录、所需 NTQQ 具体版本和是否必须使用 OneKey 包，官方当前页面未给出可固定的版本矩阵，均未核实。
+- 本项目在源码启动器中默认推荐 **Framework**，这样可以直接连接当前已经打开的桌面 QQ，不需要先退出 QQ。需要让 SuperDot 单独管理 QQ 运行时的场景，再选择 **Shell**。QQ 安装目录、所需 NTQQ 具体版本和是否必须使用 OneKey 包，官方当前页面未给出可固定的版本矩阵，均未核实。
 
 上游停更之后，网上出现不少改过的、重新打包的 NapCat，这些包会直接挂进 QQ 进程里执行。只认本文给出的地址与指纹；对不上就不要装。
 

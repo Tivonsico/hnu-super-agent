@@ -116,6 +116,14 @@ App 是电脑端服务的壳，消息和待办还在电脑上。
 
 ## 源码版 QQ 接入
 
-Windows 双击仓库根目录的 `SuperDot.cmd`，打开「设置 → QQ 接入」，点「一键接入」。首次需要已安装腾讯 QQ。SuperDot 下载并校验 NapCat Shell，把本机 QQ 运行时复制到 SuperDot 数据目录，用独立资料目录启动。按提示扫二维码或确认登录。之后日常 QQ 的应用包更新与这份运行时分开。如果已通过外部 Framework 接入，可以在该配置的 `.env` 中设置 `NOTICEHUB_WINDOWS_QQ_BACKEND=framework`。
+从 GitHub 克隆后，直接双击仓库根目录的 `SuperDot.cmd`（Windows）或
+`SuperDot.command`（macOS）。首次启动只会准备运行环境，系统若需要权限会弹出一次命令行授权。
+
+打开「设置 → QQ 接入」，点击「查找本机 QQ」。SuperDot 会读取本机已经配置的 NapCat
+Framework，自动探测端口和令牌，连接当前桌面 QQ，并把连接信息保存到本地配置。之后直接勾选要监听的群聊即可，**不需要先退出正在使用的 QQ，也不需要手填端口或令牌**。
+
+Windows 源码启动器默认使用这条 Framework 路径。只有明确要让 SuperDot 管理独立的
+NapCat Shell 运行时，才在项目配置中设置 `NOTICEHUB_WINDOWS_QQ_BACKEND=shell`。Shell
+模式会接管独立 QQ 资料目录，可能需要退出当前 QQ，属于备用模式。
 
 macOS 可从 `SuperDot.command` 启动。已部署本机修复程序的安装，可在 `~/Library/Application Support/SuperDot/tools/Restart-NapCat.command` 放置可执行的终端入口。SuperDot 只从本机设置页打开该入口，密码按系统提示在终端输入。当前仓库不附带修改桌面 QQ 应用包的安装器。

@@ -112,8 +112,11 @@ def build_settings(
     if tunnel_provider not in {"cloudflare", "tailscale"}:
         tunnel_provider = "cloudflare"
 
+    # 源码启动器默认复用用户当前打开的桌面 QQ，通过 NapCat Framework 接入。
+    # Shell 会接管独立 QQ 运行时并要求切换/退出当前 QQ，只能由用户显式选择，避免
+    # GitHub 克隆后第一次点击就改变用户正在使用的 QQ。
     windows_napcat = (sys.platform == "win32" and get("SUPERDOT_SOURCE_LAUNCHER") == "1"
-                      and env_value(source, "WINDOWS_QQ_BACKEND", "shell").strip().lower() == "shell")
+                      and env_value(source, "WINDOWS_QQ_BACKEND", "framework").strip().lower() == "shell")
     appid = get("QQ_BOT_APPID").strip()
     secret = get("QQ_BOT_SECRET").strip()
     return cls(

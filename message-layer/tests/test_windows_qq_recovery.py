@@ -13,17 +13,16 @@ from noticehub.runtime.service import DigestService
 
 
 class WindowsQQRecoveryTests(TestCase):
-    def test_source_launcher_enables_shell_with_framework_opt_out(self):
+    def test_source_launcher_defaults_to_framework_and_keeps_shell_as_opt_in(self):
         with patch.object(settings_loader.sys, "platform", "win32"):
             source = {"SUPERDOT_SOURCE_LAUNCHER": "1", "NOTICEHUB_ONEBOT_ENABLED": "1"}
             settings = Settings.from_env(source)
-            self.assertTrue(settings.windows_napcat_managed)
-            self.assertEqual(settings.napcat_mode, "shell")
-            self.assertFalse(settings.onebot_enabled)
-            self.assertEqual(settings.napcat_api_url, "http://127.0.0.1:3001")
-            fallback = Settings.from_env({**source, "NOTICEHUB_WINDOWS_QQ_BACKEND": "framework"})
-            self.assertEqual(fallback.napcat_mode, "framework")
-            self.assertFalse(fallback.windows_napcat_managed)
+            self.assertFalse(settings.windows_napcat_managed)
+            self.assertEqual(settings.napcat_mode, "framework")
+            self.assertTrue(settings.onebot_enabled)
+            fallback = Settings.from_env({**source, "NOTICEHUB_WINDOWS_QQ_BACKEND": "shell"})
+            self.assertEqual(fallback.napcat_mode, "shell")
+            self.assertTrue(fallback.windows_napcat_managed)
 
     def test_private_runtime_survives_desktop_install_update(self):
         with TemporaryDirectory() as temp:
