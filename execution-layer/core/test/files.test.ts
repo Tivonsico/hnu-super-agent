@@ -81,7 +81,13 @@ test("并发更新宿主记录和会话链接时，后提交的目标生效", as
   ])
   assert.equal(saved.state, "conflict")
   assert.deepEqual(await files.getRecord("notice", "n1"), { state: "handled" })
-  assert.equal(await readlink(files.sessionPath("worker-B")), last)
+  const linked = await readlink(files.sessionPath("worker-B")).catch(() => undefined)
+  if (linked !== undefined) {
+    assert.equal(linked, last)
+  } else {
+    await writeFile(last, "latest")
+    assert.equal(await readFile(files.sessionPath("worker-B"), "utf8"), "latest")
+  }
 })
 
 test("超过保留期的终止工单归档草稿，恢复后原文件可继续使用", async t => {
@@ -104,7 +110,7 @@ test("超过保留期的终止工单归档草稿，恢复后原文件可继续�
   assert.equal(await readFile(join(workspace, "draft.txt"), "utf8"), "草稿")
   assert.equal(await files.archiveWorkspace("B", cutoff), false)
   await rm(workspace, { recursive: true })
-  await symlink(root, workspace)
+  await symlink(root, workspace, process.platform === "win32" ? "junction" : undefined)
   await files.append("B", node({ node_id: "B/4", kind: "stop" }))
   assert.equal(await files.archiveWorkspace("B", cutoff), false)
 })

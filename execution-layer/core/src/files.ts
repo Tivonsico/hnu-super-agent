@@ -45,6 +45,7 @@ async function publishStaged(staged: string, path: string): Promise<void> {
 }
 
 async function syncParent(path: string): Promise<void> {
+  if (process.platform === "win32") return
   const dir = await fs.open(dirname(path), "r")
   try { await dir.sync() } finally { await dir.close() }
 }
@@ -598,7 +599,19 @@ export class Files {
       await fs.mkdir(dirname(path), { recursive: true })
       if ((await fs.readlink(path).catch(() => undefined)) === log) return
       const staged = `${path}.${randomUUID()}.tmp`
-      await fs.symlink(log, staged)
+      try {
+        await fs.symlink(log, staged)
+      } catch (e: any) {
+        if (process.platform === "win32" && e?.code === "EPERM") {
+          try { await fs.link(log, staged) }
+          catch (linkErr: any) {
+            if (linkErr?.code === "EXDEV") await fs.copyFile(log, staged)
+            else throw linkErr
+          }
+        } else {
+          throw e
+        }
+      }
       try { await publishStaged(staged, path) }
       finally { await fs.rm(staged, { force: true }) }
     })
