@@ -1590,11 +1590,19 @@ class NapcatAdminTests(unittest.TestCase):
         """注册表没写时，用户正开着的 QQ 进程路径就是最准的来源。"""
         with tempfile.TemporaryDirectory() as td:
             qq = self._make_qq_file(td)
+            empty = str(Path(td) / "empty")
             with (
                 patch.object(na, "_registry_qq_exe", return_value=None),
                 patch.object(na, "_running_qq_exe", return_value=qq),
                 patch.object(na, "_drive_root_qq_candidates", return_value=[]),
-                patch.dict(os.environ, {"QQ_DIGEST_QQ_EXE": ""}, clear=False),
+                patch.dict(os.environ, {
+                    "NOTICEHUB_QQ_EXE": "",
+                    "QQ_DIGEST_QQ_EXE": "",
+                    "ProgramFiles": empty,
+                    "ProgramFiles(x86)": empty,
+                    "LOCALAPPDATA": empty,
+                    "APPDATA": empty,
+                }, clear=False),
             ):
                 found = na.find_qq_exe()
         self.assertIsNotNone(found)

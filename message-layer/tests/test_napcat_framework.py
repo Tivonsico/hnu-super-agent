@@ -99,10 +99,126 @@ class FrameworkModeTests(unittest.TestCase):
             }), encoding="utf-8")
             root = SimpleNamespace(root=Path(folder))
             with patch.object(webapp.framework.sys, "platform", "win32"), \
-                 patch.object(napcat_admin, "find_roots", return_value=[root]):
+                 patch.object(napcat_admin, "find_roots", return_value=[root]), \
+                 patch.object(webapp.framework, "_windows_framework_roots", return_value=[]):
                 self.assertEqual(webapp.framework.local_connections(), [
                     ("http://127.0.0.1:33795", "test-secret"),
                 ])
+
+    def test_windows_local_connections_discovers_standalone_framework_layout(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            fw = base / "SuperDot" / "messages" / "napcat-framework"
+            config = fw / "config"
+            config.mkdir(parents=True)
+            (fw / "napimain.exe").write_bytes(b"MZ")
+            (fw / "napiloader.dll").write_bytes(b"MZ")
+            (fw / "nativeLoader.cjs").write_text("module.exports = {};\n", encoding="utf-8")
+            (config / "napcat.json").write_text("{}", encoding="utf-8")
+            (config / "onebot11.json").write_text(json.dumps({
+                "network": {"httpServers": [{
+                    "enable": True, "host": "127.0.0.1", "port": 3001, "token": "fw-token",
+                }]},
+            }), encoding="utf-8")
+            empty = str(base / "empty")
+            env = {
+                "NOTICEHUB_FRAMEWORK_CONFIG_DIR": "",
+                "NOTICEHUB_NAPCAT_DIR": "",
+                "QQ_DIGEST_NAPCAT_DIR": "",
+                "NOTICEHUB_DATA_DIR": "",
+                "QQ_DIGEST_DATA_DIR": "",
+                "SUPERDOT_LAUNCHER_HOME": "",
+                "APPDATA": empty,
+                "LOCALAPPDATA": str(base),
+                "ProgramFiles": empty,
+                "ProgramFiles(x86)": empty,
+            }
+            with patch.object(webapp.framework.sys, "platform", "win32"), \
+                 patch.object(napcat_admin, "find_roots", return_value=[]), \
+                 patch.object(napcat_admin, "_registry_qq_exe", return_value=None), \
+                 patch.dict(webapp.framework.os.environ, env, clear=False):
+                self.assertEqual(webapp.framework.local_connections(), [
+                    ("http://127.0.0.1:3001", "fw-token"),
+                ])
+
+    def test_windows_desktop_restart_launcher_tracks_qq_and_framework_presence(self) -> None:
+        fw = webapp.framework
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            qq_exe = base / "QQNT" / "QQ.exe"
+            qq_exe.parent.mkdir(parents=True)
+            qq_exe.write_bytes(b"MZ")
+            with patch.object(fw.sys, "platform", "win32"), \
+                 patch.object(napcat_admin, "find_qq_exe", return_value=None):
+                self.assertIsNone(fw.desktop_restart_launcher())
+            with patch.object(fw.sys, "platform", "win32"), \
+                 patch.object(napcat_admin, "find_qq_exe", return_value=qq_exe), \
+                 patch.object(fw, "_windows_framework_roots", return_value=[]), \
+                 patch.dict(fw.os.environ, {"SUPERDOT_LAUNCHER_HOME": str(base)}, clear=False):
+                launcher = fw.desktop_restart_launcher()
+                self.assertEqual(launcher, (base / "messages" / "napcat-framework" / "napimain.exe").resolve())
+
+    def test_windows_open_desktop_restart_launches_napimain_without_console(self) -> None:
+        fw = webapp.framework
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            qq_exe = base / "QQNT" / "QQ.exe"
+            qq_exe.parent.mkdir(parents=True)
+            qq_exe.write_bytes(b"MZ")
+            root = base / "napcat-framework"
+            root.mkdir()
+            (root / "napimain.exe").write_bytes(b"MZ")
+            (root / "napiloader.dll").write_bytes(b"MZ")
+            (root / "nativeLoader.cjs").write_text("", encoding="utf-8")
+            with patch.object(fw.sys, "platform", "win32"), \
+                 patch.object(napcat_admin, "find_qq_exe", return_value=qq_exe), \
+                 patch.object(fw, "install_windows_framework", return_value=root) as installer, \
+                 patch.object(fw, "_stop_windows_qq_processes") as stopper, \
+                 patch.object(fw.subprocess, "Popen") as popen:
+                fw.open_desktop_restart(root / "napimain.exe")
+            installer.assert_called_once_with(root)
+            stopper.assert_called_once_with()
+            popen.assert_called_once()
+            argv = popen.call_args.args[0]
+            self.assertEqual(argv[0], str(root / "napimain.exe"))
+            self.assertEqual(argv[1], str(qq_exe))
+            self.assertEqual(argv[2], str(root / "napiloader.dll"))
+            self.assertEqual(argv[3], (root / "nativeLoader.cjs").as_posix())
+            self.assertEqual(popen.call_args.kwargs["cwd"], str(root))
+
+    def test_windows_install_framework_verifies_sha256_and_writes_config(self) -> None:
+        import hashlib, io, zipfile
+        fw = webapp.framework
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("napimain.exe", b"MZ")
+            zf.writestr("napiloader.dll", b"MZ")
+            zf.writestr("nativeLoader.cjs", "module.exports = {};\n")
+            zf.writestr("config/napcat.json", "{}")
+        raw_zip = buf.getvalue()
+        good_sha = hashlib.sha256(raw_zip).hexdigest()
+
+        class _Resp(io.BytesIO):
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "napcat-framework"
+            settings = Settings.from_env({"NOTICEHUB_ONEBOT_TOKEN": "tok-123"})
+            with patch.object(fw.urllib.request, "urlopen", side_effect=lambda *a, **kw: _Resp(raw_zip)), \
+                 patch.object(fw, "WINDOWS_FRAMEWORK_SHA256", "0" * 64):
+                with self.assertRaises(RuntimeError):
+                    fw.install_windows_framework(target, settings=settings)
+            self.assertFalse(target.exists())
+
+            with patch.object(fw.urllib.request, "urlopen", side_effect=lambda *a, **kw: _Resp(raw_zip)), \
+                 patch.object(fw, "WINDOWS_FRAMEWORK_SHA256", good_sha):
+                installed = fw.install_windows_framework(target, settings=settings)
+            self.assertEqual(installed, target.resolve())
+            self.assertTrue((target / "napimain.exe").is_file())
+            cfg = json.loads((target / "config" / "onebot11.json").read_text(encoding="utf-8"))
+            self.assertEqual(cfg["network"]["httpServers"][0]["port"], 3001)
+            self.assertEqual(cfg["network"]["httpServers"][0]["token"], "tok-123")
 
     def test_disconnected_framework_does_not_offer_install_or_scan(self) -> None:
         with patch.object(webapp, "_request_napcat_action", side_effect=OSError("offline")):

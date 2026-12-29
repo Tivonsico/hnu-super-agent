@@ -83,7 +83,7 @@ def instance_key(profile, settings):
 def probe(settings, key):
     # Prove ownership before passing a browser URL containing the access token.
     nonce = secrets.token_hex(16)
-    conn = http.client.HTTPConnection("127.0.0.1", settings.web_port, timeout=1)
+    conn = http.client.HTTPConnection("127.0.0.1", settings.web_port, timeout=3.5)
     try:
         conn.request("GET", "/api/health", headers={"X-SuperDot-Challenge": nonce})
         response = conn.getresponse()

@@ -8,6 +8,7 @@ var frameworkOnline = false;
 var frameworkCheckPending = false;
 var frameworkRestartOffered = false;
 var frameworkRestartUntil = 0;
+var frameworkRestartTimer = null;
 var frameworkReconnect;
 var frameworkActionPending = false;
 var frameworkActionError = false;
@@ -33,6 +34,7 @@ function initFrameworkControls() {
     setupApi('/api/napcat/connect', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)})
       .then(function(result) {
         frameworkRestartUntil = 0;
+        if (frameworkRestartTimer) { window.clearInterval(frameworkRestartTimer); frameworkRestartTimer = null; }
         frameworkRestartOffered = false;
         if (result.accounts) {
           statusLine.textContent = '选择 QQ 账号';
@@ -72,10 +74,21 @@ function initFrameworkControls() {
     frameworkActionPending = true;
     frameworkActionError = false;
     refresh.disabled = true;
-    setupApi('/api/napcat/framework/restart', {method:'POST'})
-      .then(function() {
+    statusLine.textContent = '正在准备并启动带接入的桌面 QQ…';
+    setupApi('/api/napcat/framework/restart', {method:'POST', body:'{}', timeoutMs:120000})
+      .then(function(result) {
         frameworkRestartUntil = Date.now() + 120000;
-        statusLine.textContent = '请在终端按提示输入 Mac 管理员密码。SuperDot 会检测 QQ 是否已连接。';
+        statusLine.textContent = (result && result.message) || '正在等待 QQ 启动并自动连接…';
+        if (frameworkRestartTimer) window.clearInterval(frameworkRestartTimer);
+        frameworkRestartTimer = window.setInterval(function() {
+          if (frameworkRestartUntil <= Date.now()) {
+            window.clearInterval(frameworkRestartTimer);
+            frameworkRestartTimer = null;
+            updateFrameworkButton();
+            return;
+          }
+          frameworkReconnect();
+        }, 2500);
       })
       .catch(function(error) { frameworkActionError = true; statusLine.textContent = error.message; })
       .finally(function() { frameworkActionPending = false; updateFrameworkButton(); });
@@ -95,7 +108,7 @@ document.getElementById('groups-connect-link').addEventListener('click', functio
 function updateFrameworkButton() {
   var button = document.getElementById('framework-refresh');
   var waiting = frameworkRestartUntil > Date.now();
-  button.textContent = waiting ? '等待终端授权…' : frameworkRestartOffered ? '重启 NapCat' : '检测本机 QQ 并连接';
+  button.textContent = waiting ? '正在等待 QQ 连接…' : frameworkRestartOffered ? '一键启动并连接 QQ' : '检测本机 QQ 并连接';
   button.disabled = waiting || frameworkActionPending;
 }
 
@@ -112,7 +125,10 @@ function checkFrameworkConnection(force) {
     if (online) {
       frameworkActionError = false;
       frameworkRestartUntil = 0;
+      if (frameworkRestartTimer) { window.clearInterval(frameworkRestartTimer); frameworkRestartTimer = null; }
       frameworkRestartOffered = false;
+    } else if (status.restart_available === true) {
+      frameworkRestartOffered = true;
     }
     updateFrameworkButton();
     if (!online && (frameworkActionError || frameworkRestartUntil > Date.now())) return;

@@ -32,6 +32,7 @@ function initOnboarding() {
     if (result.ok === false) {
       const error = Error(result.error || result.next_step || '请求未完成，请重试。');
       error.category = result.category;
+      error.restartAvailable = result.restart_available === true;
       throw error;
     }
     return result;
@@ -369,9 +370,35 @@ function initOnboarding() {
   function detectQQ(selection, button = qq) {
     return runAction(button, 'guide-qq-note', '正在检测本机 QQ…', async () => {
       try {
-        const result = framework
-          ? await request('/api/napcat/connect', selection || {}, 60000)
-          : await request('/api/napcat/status');
+        let result;
+        if (framework) {
+          try {
+            result = await request('/api/napcat/connect', selection || {}, 60000);
+          } catch (error) {
+            if (!selection && error.restartAvailable) {
+              note('guide-qq-note', '正在自动启动带接入的桌面 QQ，请稍候…');
+              const launched = await request('/api/napcat/framework/restart', {}, 120000);
+              note('guide-qq-note', launched.message || '正在等待 QQ 登录并连接…');
+              const deadline = Date.now() + 45000;
+              let lastError = error;
+              while (Date.now() < deadline) {
+                await new Promise((resolve) => setTimeout(resolve, 2500));
+                try {
+                  result = await request('/api/napcat/connect', {}, 15000);
+                  lastError = null;
+                  break;
+                } catch (pollError) {
+                  lastError = pollError;
+                }
+              }
+              if (lastError) throw lastError;
+            } else {
+              throw error;
+            }
+          }
+        } else {
+          result = await request('/api/napcat/status');
+        }
         accounts.replaceChildren();
         if (result.accounts?.length) {
           note('guide-qq-note', '选择要连接的 QQ 账号。');

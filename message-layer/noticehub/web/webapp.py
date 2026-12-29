@@ -1773,6 +1773,15 @@ class _Handler(
             except OSError:
                 pass
 
+    def _drain_unread_body(self) -> None:
+        raw_len = self.headers.get("Content-Length", "") if getattr(self, "headers", None) else ""
+        try:
+            length = int(raw_len)
+        except (TypeError, ValueError):
+            return
+        if length > 0:
+            self._drain_oversized_body(length)
+
     def _reject_oversized_body(self, length: int, error: str = "bad body") -> None:
         self._drain_oversized_body(length)
         self._json(400, {"ok": False, "error": error})
@@ -4358,20 +4367,31 @@ class _Handler(
     def _route_post_api_framework_restart(self, path: str) -> None:
         settings = self.server.settings
         if settings.napcat_mode != "framework" or not self._is_local_framework_request():
+            self._drain_unread_body()
             self._json(403, {"ok": False, "error": "请在本机打开 SuperDot 重启 NapCat。"})
             return
+        self._drain_unread_body()
         launcher = framework.desktop_restart_launcher()
         if launcher is None:
-            self._json(409, {"ok": False, "error": "本机还没有配置 NapCat 终端修复程序。"})
+            self._json(409, {"ok": False, "error": "本机还没有配置 NapCat 启动器（请先安装官方桌面 QQ）。"})
             return
         try:
             framework.open_desktop_restart(launcher)
+        except RuntimeError as error:
+            LOGGER.warning("无法启动 NapCat Framework：%s", error)
+            self._json(503, {"ok": False, "error": str(error)})
+            return
         except (OSError, subprocess.SubprocessError):
-            LOGGER.warning("无法打开 NapCat 修复终端", exc_info=True)
-            self._json(503, {"ok": False, "error": "未能打开终端，请重试。"})
+            LOGGER.warning("无法打开 NapCat 启动器", exc_info=True)
+            self._json(503, {"ok": False, "error": "未能启动桌面 QQ 接入进程，请重试。"})
             return
         _clear_napcat_live_cache()
-        self._json(202, {"ok": True})
+        message = (
+            "正在启动带 NapCat 接入的桌面 QQ，登录完成后会自动连接（若被安全软件拦截请放行）。"
+            if sys.platform == "win32"
+            else "请在终端按提示输入 Mac 管理员密码。SuperDot 会检测 QQ 是否已连接。"
+        )
+        self._json(202, {"ok": True, "message": message})
 
     def _route_post_api_napcat_restart(self, path: str) -> None:  # noqa: N802 - 路由处理
         try:
@@ -4499,10 +4519,12 @@ class _Handler(
     def _allow_managed_napcat_action(self, path: str) -> bool:
         if self.server.settings.windows_napcat_managed:
             if path in {"/api/hosting/start", "/api/hosting/stop", "/api/napcat/connect"}:
+                self._drain_unread_body()
                 self._json(409, {"ok": False, "error": "请在 QQ 接入使用 SuperDot 管理的 NapCat。"})
                 return False
             if path in {"/api/napcat/install", "/api/napcat/launch", "/api/napcat/restart",
                         "/api/napcat/autosetup"} and not self._is_local_framework_request():
+                self._drain_unread_body()
                 self._json(403, {"ok": False, "error": "请在本机打开 SuperDot 管理 NapCat。"})
                 return False
         return True
@@ -4516,21 +4538,25 @@ class _Handler(
             getattr(self, entry[0])(path)
             return
         if not self._authorized():
+            self._drain_unread_body()
             self._json(401, {"ok": False, "error": "invalid token"})
             return
         if getattr(self, "_using_cookie_auth", False):
             origin = self.headers.get("Origin")
             host = self.headers.get("Host", "")
             if origin not in {"http://" + host, "https://" + host}:
+                self._drain_unread_body()
                 self._json(403, {"ok": False, "error": "请求来源无效"})
                 return
             if self.headers.get_content_type() != "application/json":
+                self._drain_unread_body()
                 self._json(415, {"ok": False, "error": "请求必须使用 JSON"})
                 return
         if getattr(self.server.settings, "napcat_mode", "shell") == "framework" and path in {
             "/api/napcat/install", "/api/napcat/launch", "/api/napcat/restart",
             "/api/napcat/autosetup", "/api/hosting/start", "/api/hosting/stop",
         }:
+            self._drain_unread_body()
             self._json(409, {"ok": False, "error": "请登录桌面 QQ 并连接 Framework"})
             return
         if not self._allow_managed_napcat_action(path):
