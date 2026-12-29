@@ -73,28 +73,46 @@ def request_error(error: Exception) -> str:
 
 
 def local_connections() -> list[tuple[str, str]]:
-    root = Path.home() / "Library/Containers/com.tencent.qq/Data/Library/Application Support/QQ/NapCat/config"
+    roots: list[Path] = []
     custom = os.environ.get("NOTICEHUB_FRAMEWORK_CONFIG_DIR")
     if custom:
-        root = Path(custom).expanduser()
+        roots.append(Path(custom).expanduser())
+    if sys.platform == "win32":
+        # Reuse the managed NapCat discovery so Framework mode follows the same
+        # Windows install locations without guessing one QQ directory.
+        from noticehub.receivers.qq import napcat_admin
+
+        roots.extend(item.root / "config" for item in napcat_admin.find_roots())
+    else:
+        roots.append(Path.home() / "Library/Containers/com.tencent.qq/Data/Library/Application Support/QQ/NapCat/config")
     connections: list[tuple[str, str]] = []
-    for file in sorted(root.glob("onebot11_*.json")):
-        try:
-            network = json.loads(file.read_text(encoding="utf-8-sig"))["network"]
-            servers = network.get("httpServers", [])
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    seen_roots: set[str] = set()
+    for root in roots:
+        key = os.path.normcase(str(root))
+        if key in seen_roots:
             continue
-        for server in servers if isinstance(servers, list) else ():
-            if not isinstance(server, dict) or server.get("enable") is not True:
+        seen_roots.add(key)
+        try:
+            files = sorted(root.glob("onebot11*.json"))
+        except OSError:
+            files = []
+        for file in files:
+            try:
+                network = json.loads(file.read_text(encoding="utf-8-sig"))["network"]
+                servers = network.get("httpServers", [])
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 continue
-            if server.get("host") not in {"127.0.0.1", "localhost", "0.0.0.0", "::", "::1", "", None}:
-                continue
-            port = server.get("port")
-            token = server.get("token", "")
-            if type(port) is not int or not 1 <= port <= 65535 or not isinstance(token, str):
-                continue
-            host = "[::1]" if server.get("host") == "::1" else "127.0.0.1"
-            connection = (f"http://{host}:{port}", token)
-            if connection not in connections:
-                connections.append(connection)
+            for server in servers if isinstance(servers, list) else ():
+                if not isinstance(server, dict) or server.get("enable") is not True:
+                    continue
+                if server.get("host") not in {"127.0.0.1", "localhost", "0.0.0.0", "::", "::1", "", None}:
+                    continue
+                port = server.get("port")
+                token = server.get("token", "")
+                if type(port) is not int or not 1 <= port <= 65535 or not isinstance(token, str):
+                    continue
+                host = "[::1]" if server.get("host") == "::1" else "127.0.0.1"
+                connection = (f"http://{host}:{port}", token)
+                if connection not in connections:
+                    connections.append(connection)
     return connections

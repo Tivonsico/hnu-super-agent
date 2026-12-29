@@ -70,6 +70,8 @@
 
 - 源码模式准备桌宠时无需安装 Git。Windows 版会尝试从 LibreOffice 的常用安装目录打开 Office 成果预览。
 
+- 源码启动器默认通过 NapCat Framework 检测并复用本机桌面 QQ。Windows 和 macOS 从 GitHub 克隆后，进入「设置 → QQ 接入」点击「查找本机 QQ」即可连接，Shell 独立 QQ 模式改为显式备用选项。
+
 - 设置页中的「手机通知设置」（外部推送、iPhone 日历订阅与手机 App 连接）统一注明为测试功能。
 
 - 学习通订阅只显示账号的未结课课程。新手引导明确默认使用 DeepSeek，并链接到 API Key 页面。

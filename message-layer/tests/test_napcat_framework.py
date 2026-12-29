@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+from types import SimpleNamespace
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -10,6 +11,7 @@ from unittest.mock import patch
 
 from noticehub.storage.sqlite.store import Store
 from noticehub.platform.config import Settings
+from noticehub.receivers.qq import napcat_admin
 from noticehub.web import webapp
 
 
@@ -85,6 +87,22 @@ class FrameworkModeTests(unittest.TestCase):
             setup = self.read("/api/setup/status")["platforms"]["qq"]
             self.assertTrue(setup["configured"])
             self.assertIsNone(setup["action"])
+
+    def test_windows_local_connections_reads_discovered_napcat_config(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            config = Path(folder) / "config"
+            config.mkdir()
+            (config / "onebot11_42.json").write_text(json.dumps({
+                "network": {"httpServers": [{
+                    "enable": True, "host": "127.0.0.1", "port": 33795, "token": "test-secret",
+                }]},
+            }), encoding="utf-8")
+            root = SimpleNamespace(root=Path(folder))
+            with patch.object(webapp.framework.sys, "platform", "win32"), \
+                 patch.object(napcat_admin, "find_roots", return_value=[root]):
+                self.assertEqual(webapp.framework.local_connections(), [
+                    ("http://127.0.0.1:33795", "test-secret"),
+                ])
 
     def test_disconnected_framework_does_not_offer_install_or_scan(self) -> None:
         with patch.object(webapp, "_request_napcat_action", side_effect=OSError("offline")):
